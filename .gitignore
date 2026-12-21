@@ -1,0 +1,11 @@
+node_modules/
+dist/
+src-tauri/target/
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+SparkleX-local/
+AUTODEV_REPORT.md
+PROJECT_MEMORY.md
