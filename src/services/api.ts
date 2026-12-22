@@ -66,6 +66,76 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
   return invoke<T>(cmd, args)
 }
 
+function parseAndNormalizeHotkeyCombo(raw: string): string | null {
+  const trimmed = (raw || '').trim()
+  if (!trimmed) return null
+  if (trimmed.length > 64 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new Error('快捷键格式非法')
+  }
+  let ctrl = false
+  let alt = false
+  let shift = false
+  let win = false
+  let mainKey: { label: string; isFkey: boolean } | null = null
+  for (const part of trimmed.split('+').map((p) => p.trim()).filter(Boolean)) {
+    const upper = part.toUpperCase()
+    if (upper === 'CTRL' || upper === 'CONTROL') ctrl = true
+    else if (upper === 'ALT') alt = true
+    else if (upper === 'SHIFT') shift = true
+    else if (upper === 'WIN' || upper === 'META' || upper === 'SUPER') win = true
+    else {
+      if (mainKey) throw new Error(`快捷键只能包含一个主键: ${trimmed}`)
+      let label = ''
+      let isFkey = false
+      if (/^[A-Z0-9]$/.test(upper)) {
+        label = upper
+      } else if (/^F([1-9]|1[0-2])$/.test(upper)) {
+        label = upper
+        isFkey = true
+      } else if (upper === 'SPACE') {
+        label = 'Space'
+      } else if (upper === 'INSERT' || upper === 'INS') {
+        label = 'Insert'
+      } else if (upper === 'DELETE' || upper === 'DEL') {
+        label = 'Delete'
+      } else if (upper === 'HOME') {
+        label = 'Home'
+      } else if (upper === 'END') {
+        label = 'End'
+      } else if (upper === 'PAGEUP' || upper === 'PGUP') {
+        label = 'PageUp'
+      } else if (upper === 'PAGEDOWN' || upper === 'PGDN') {
+        label = 'PageDown'
+      } else {
+        throw new Error(`不支持的快捷键按键: ${part}`)
+      }
+      mainKey = { label, isFkey }
+    }
+  }
+  if (!mainKey) throw new Error(`快捷键缺少主键: ${trimmed}`)
+  if (!ctrl && !alt && !shift && !win) {
+    throw new Error(`全局快捷键必须至少包含一个修饰键 (Ctrl/Alt/Shift/Win): ${trimmed}`)
+  }
+  if (!ctrl && !alt && !win && shift && !mainKey.isFkey) {
+    throw new Error(`请勿仅使用 Shift + 字符作为全局快捷键（请搭配 Ctrl / Alt / Win）: ${trimmed}`)
+  }
+  if (
+    ctrl &&
+    !alt &&
+    !shift &&
+    !win &&
+    ['C', 'V', 'X', 'Z', 'A', 'S', 'W', 'Q'].includes(mainKey.label)
+  ) {
+    throw new Error(`快捷键 Ctrl+${mainKey.label} 为系统常用编辑键，请改用组合键`)
+  }
+  const mods: string[] = []
+  if (ctrl) mods.push('Ctrl')
+  if (alt) mods.push('Alt')
+  if (shift) mods.push('Shift')
+  if (win) mods.push('Win')
+  return [...mods, mainKey.label].join('+')
+}
+
 // Rich mock state for Vite browser preview & unit tests
 let mockSettings: AppSettings = {
   uiMode: 'simple',
@@ -106,7 +176,16 @@ let mockSettings: AppSettings = {
   appDefaultProxyGroup: '',
   appTunIntegration: false,
   directBypassLanTargets: [],
-  directBypassExcludeGateway: true
+  directBypassExcludeGateway: true,
+  hotkeys: {
+    toggleWindow: '',
+    cycleSysproxy: '',
+    toggleTun: '',
+    cycleProxyMode: ''
+  },
+  floatingWidgetEnabled: false,
+  floatingWidgetX: null,
+  floatingWidgetY: null
 }
 
 let mockProfiles: ProfileStore = {
@@ -396,7 +475,35 @@ export const api = {
 
   async saveSettings(settings: AppSettings): Promise<AppSettings> {
     if (isTauriEnv()) return tauriInvoke('save_settings_cmd', { settings })
-    mockSettings = structuredClone(settings)
+    const cloned = structuredClone(settings)
+    if (cloned.hotkeys) {
+      const seen = new Set<string>()
+      const fields: Array<[keyof typeof cloned.hotkeys, string]> = [
+        ['toggleWindow', '显隐主窗口'],
+        ['cycleSysproxy', '切换系统代理模式'],
+        ['toggleTun', '切换 TUN 开关'],
+        ['cycleProxyMode', '切换代理模式']
+      ]
+      for (const [k, label] of fields) {
+        const normalized = parseAndNormalizeHotkeyCombo(cloned.hotkeys[k] || '')
+        cloned.hotkeys[k] = normalized ?? ''
+        if (normalized) {
+          if (seen.has(normalized)) {
+            throw new Error(`快捷键冲突：「${label}」的 ${normalized} 已被其他动作占用`)
+          }
+          seen.add(normalized)
+        }
+      }
+    }
+    mockSettings = cloned
+    return structuredClone(mockSettings)
+  },
+
+  async cycleProxyMode(): Promise<AppSettings> {
+    if (isTauriEnv()) return tauriInvoke('cycle_proxy_mode_cmd')
+    const cur = (mockSettings.proxyMode || 'rule').toLowerCase()
+    const next = cur === 'rule' ? 'global' : cur === 'global' ? 'direct' : 'rule'
+    mockSettings = { ...mockSettings, proxyMode: next }
     return structuredClone(mockSettings)
   },
 
@@ -2033,6 +2140,26 @@ export const api = {
       running: mode === 'pac' && mockProxies.coreRunning,
       mode
     }
+  },
+
+  async setFloatingWidgetVisible(visible: boolean): Promise<AppSettings> {
+    if (isTauriEnv()) return tauriInvoke('set_floating_widget_visible_cmd', { visible })
+    mockSettings = { ...mockSettings, floatingWidgetEnabled: visible }
+    return structuredClone(mockSettings)
+  },
+
+  async saveFloatingWidgetPosition(x: number, y: number): Promise<void> {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x <= -30000 || y <= -30000) return
+    if (isTauriEnv()) return tauriInvoke('save_floating_widget_position_cmd', { x, y })
+    mockSettings = {
+      ...mockSettings,
+      floatingWidgetX: Math.max(-16000, Math.min(16000, Math.round(x))),
+      floatingWidgetY: Math.max(-16000, Math.min(16000, Math.round(y)))
+    }
+  },
+
+  async showMainWindow(): Promise<void> {
+    if (isTauriEnv()) return tauriInvoke('show_main_window_cmd')
   }
 }
 

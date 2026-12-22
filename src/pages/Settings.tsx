@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   FolderOpen,
+  Keyboard,
   LayoutGrid,
   Network,
   Palette,
@@ -42,6 +43,7 @@ import {
   type CoreReleaseCheck,
   type EngineMode,
   type FontPreference,
+  type HotkeyConfig,
   type NavPage,
   type PacScriptPreview,
   type SystemProxyMode
@@ -200,6 +202,62 @@ export function parseCustomNameservers(raw: string): {
   return { list, error: null }
 }
 
+const HOTKEY_FIELDS: Array<{ key: keyof HotkeyConfig; label: string; hint: string }> = [
+  { key: 'toggleWindow', label: '显隐主窗口', hint: '显示或隐藏 SparkleX 主窗口' },
+  { key: 'cycleSysproxy', label: '切换系统代理模式', hint: '在关闭 / 手动 / PAC 间循环切换' },
+  { key: 'toggleTun', label: '切换 TUN 开关', hint: '快速开启或关闭按需 TUN 模式' },
+  { key: 'cycleProxyMode', label: '切换代理模式', hint: '在规则 / 全局 / 直连间循环切换' }
+]
+
+function formatKeyboardEventCombo(e: KeyboardEvent): string | null {
+  const code = e.code || ''
+  const key = e.key
+  if (key === 'Control' || key === 'Alt' || key === 'Shift' || key === 'Meta') {
+    return null
+  }
+  const mods: string[] = []
+  if (e.ctrlKey) mods.push('Ctrl')
+  if (e.altKey) mods.push('Alt')
+  if (e.shiftKey) mods.push('Shift')
+  if (e.metaKey) mods.push('Win')
+  if (mods.length === 0) return ''
+
+  let main = ''
+  let isFkey = false
+  if (/^Key([A-Z])$/.test(code)) {
+    main = code.slice(3)
+  } else if (/^Digit([0-9])$/.test(code)) {
+    main = code.slice(5)
+  } else if (/^F([1-9]|1[0-2])$/.test(code)) {
+    main = code
+    isFkey = true
+  } else if (code === 'Space' || key === ' ') {
+    main = 'Space'
+  } else if (['Insert', 'Delete', 'Home', 'End', 'PageUp', 'PageDown'].includes(code || key)) {
+    main = code || key
+  } else if (/^[a-zA-Z0-9]$/.test(key)) {
+    main = key.toUpperCase()
+  } else if (/^F([1-9]|1[0-2])$/i.test(key)) {
+    main = key.toUpperCase()
+    isFkey = true
+  } else {
+    return '__unsupported__'
+  }
+  if (!e.ctrlKey && !e.altKey && !e.metaKey && e.shiftKey && !isFkey) {
+    return '__shift_only__'
+  }
+  if (
+    e.ctrlKey &&
+    !e.altKey &&
+    !e.shiftKey &&
+    !e.metaKey &&
+    ['C', 'V', 'X', 'Z', 'A', 'S', 'W', 'Q'].includes(main)
+  ) {
+    return '__blocked_edit__'
+  }
+  return [...mods, main].join('+')
+}
+
 function validateDelayUrl(raw: string): string | null {
   const trimmed = raw.trim()
   if (!/^https?:\/\/\S+$/i.test(trimmed)) {
@@ -292,6 +350,8 @@ export function SettingsPage() {
   const [pacPreview, setPacPreview] = useState<PacScriptPreview | null>(null)
   const [pacPreviewLoading, setPacPreviewLoading] = useState(false)
   const [pacPreviewErr, setPacPreviewErr] = useState<string | null>(null)
+  const [recordingHotkey, setRecordingHotkey] = useState<keyof HotkeyConfig | null>(null)
+  const [hotkeyErr, setHotkeyErr] = useState<string | null>(null)
   const [customCssDraft, setCustomCssDraft] = useState(adv.customCss)
   const [accentHexDraft, setAccentHexDraft] = useState(adv.accentColor)
   const [showSecret, setShowSecret] = useState(false)
@@ -582,6 +642,71 @@ export function SettingsPage() {
   )
   const pacUrl = `http://127.0.0.1:${pacPortValidation.port ?? settings?.pacPort ?? 17899}/proxy.pac`
   const pacCustomBypass = settings?.pacCustomBypass ?? ['localhost', '127.0.0.1', '*.local', '*.lan']
+  const hotkeyCfg: HotkeyConfig = settings?.hotkeys ?? {
+    toggleWindow: '',
+    cycleSysproxy: '',
+    toggleTun: '',
+    cycleProxyMode: ''
+  }
+
+  useEffect(() => {
+    if (tab !== 'proxy_core' && recordingHotkey !== null) {
+      setRecordingHotkey(null)
+      setHotkeyErr(null)
+    }
+  }, [tab, recordingHotkey])
+
+  useEffect(() => {
+    if (!recordingHotkey) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.repeat) return
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.key === 'Escape') {
+        setRecordingHotkey(null)
+        setHotkeyErr(null)
+        return
+      }
+      const combo = formatKeyboardEventCombo(e)
+      if (combo === null) return
+      if (combo === '') {
+        setHotkeyErr('全局快捷键必须至少包含一个修饰键（Ctrl / Alt / Shift / Win）')
+        return
+      }
+      if (combo === '__shift_only__') {
+        setHotkeyErr('请勿仅使用 Shift + 字符作为全局快捷键（请搭配 Ctrl / Alt / Win）')
+        return
+      }
+      if (combo === '__blocked_edit__') {
+        setHotkeyErr('请勿占用常用编辑快捷键（Ctrl+C/V/X/Z/A/S/W/Q）')
+        return
+      }
+      if (combo === '__unsupported__') {
+        setHotkeyErr('仅支持字母、数字、F1–F12、Space、Insert、Delete、Home、End、PageUp、PageDown')
+        return
+      }
+      const current: HotkeyConfig = useAppStore.getState().settings?.hotkeys ?? {
+        toggleWindow: '',
+        cycleSysproxy: '',
+        toggleTun: '',
+        cycleProxyMode: ''
+      }
+      const dupEntry = HOTKEY_FIELDS.find(
+        (f) => f.key !== recordingHotkey && (current[f.key] || '').toUpperCase() === combo.toUpperCase()
+      )
+      if (dupEntry) {
+        setHotkeyErr(`快捷键 ${combo} 已被「${dupEntry.label}」占用`)
+        return
+      }
+      setHotkeyErr(null)
+      setRecordingHotkey(null)
+      void patchSettings({ hotkeys: { ...current, [recordingHotkey]: combo } })
+        .then(() => notify('ok', `已绑定快捷键：${combo}`))
+        .catch((err) => setHotkeyErr(String(err)))
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [recordingHotkey, patchSettings, notify])
 
   const loadPacPreview = useCallback(async () => {
     const reqId = ++pacPreviewSeqRef.current
@@ -2566,6 +2691,16 @@ export function SettingsPage() {
                   />
                 </div>
               ))}
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-[var(--ink-2)]">悬浮流量状态窗（置顶迷你 HUD）</span>
+                <ToggleSwitch
+                  checked={Boolean(settings.floatingWidgetEnabled)}
+                  ariaLabel="悬浮流量状态窗"
+                  onChange={(next) => {
+                    safePatchSettings({ floatingWidgetEnabled: next })
+                  }}
+                />
+              </div>
               <div className="text-[11px] text-[var(--muted)] border-t border-[var(--line)] pt-2">
                 托管内核会随 SparkleX 自动启动。系统代理与 TUN 仍由各自独立开关控制。
               </div>
@@ -2803,6 +2938,73 @@ export function SettingsPage() {
                 )}
               </div>
             </div>
+
+            <div className="sx-card p-5 space-y-3" data-testid="settings-hotkeys-card">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+                  <Keyboard className="w-4 h-4 text-[var(--brand)]" />
+                  <span>全局快捷键</span>
+                </h2>
+                <span className="text-[11px] text-[var(--muted)]">默认未绑定 · 支持 Ctrl/Alt/Shift/Win</span>
+              </div>
+              {hotkeyErr && (
+                <p role="alert" className="text-[11px] text-[var(--red-ink)]">
+                  {hotkeyErr}
+                </p>
+              )}
+              <div className="space-y-2">
+                {HOTKEY_FIELDS.map((field) => {
+                  const val = hotkeyCfg[field.key] || ''
+                  const isRec = recordingHotkey === field.key
+                  return (
+                    <div
+                      key={field.key}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-2)]/65 border border-[var(--line)] px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-[var(--ink)]">{field.label}</div>
+                        <div className="text-[11px] text-[var(--muted)]">{field.hint}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          data-testid={`settings-hotkey-record-${field.key}`}
+                          aria-pressed={isRec}
+                          className={`sx-btn text-[11px] font-mono min-h-[28px] px-2.5 ${
+                            isRec ? 'border-[var(--brand)] text-[var(--brand-text)] bg-[var(--brand-soft)]' : ''
+                          }`}
+                          onClick={() => {
+                            setHotkeyErr(null)
+                            setRecordingHotkey((cur) => (cur === field.key ? null : field.key))
+                          }}
+                        >
+                          {isRec ? '请按键 (Esc 取消)' : val || '点击录制'}
+                        </button>
+                        {val && (
+                          <button
+                            type="button"
+                            data-testid={`settings-hotkey-clear-${field.key}`}
+                            aria-label={`清除 ${field.label} 快捷键`}
+                            className="sx-btn text-[11px] min-h-[28px] px-2"
+                            onClick={() => {
+                              setHotkeyErr(null)
+                              if (recordingHotkey === field.key) setRecordingHotkey(null)
+                              const cur = useAppStore.getState().settings?.hotkeys ?? hotkeyCfg
+                              safePatchSettings({ hotkeys: { ...cur, [field.key]: '' } })
+                            }}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="text-[11px] text-[var(--muted)]">
+                隔离开发目录或测试模式下自动跳过系统级快捷键注册，不干扰宿主环境。
+              </div>
+            </div>
           </div>
 
           {/* Right Column */}
@@ -2828,7 +3030,7 @@ export function SettingsPage() {
                   size="xs"
                   role="group"
                   ariaLabel="默认分流引擎模式"
-                  value={settings.engineMode}
+                  value={settings.engineMode === 'onDemandTun' ? 'onDemandTun' : 'ruleInject'}
                   onChange={(v) => {
                     void patchSettings({ engineMode: v })
                       .then(() => refreshCore())
@@ -2836,7 +3038,6 @@ export function SettingsPage() {
                   }}
                   options={[
                     { value: 'ruleInject', label: '规则注入 (零驱动)' },
-                    { value: 'winDivert', label: 'WinDivert 透明' },
                     { value: 'onDemandTun', label: '按需 TUN' }
                   ]}
                 />
