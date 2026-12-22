@@ -6706,4 +6706,228 @@ describe('SparkleX core UI & interactions', () => {
       useAppStore.setState({ settings: prevSettings, profiles: prevProfiles })
     }
   })
+
+  it('Round 55: Workspace presets allowlist export/import and Ctrl+K CommandPalette navigation/focus restore', async () => {
+    const {
+      exportWorkspacePresetJson,
+      parseWorkspacePresetJson
+    } = await import('../utils/workspacePresets')
+    const { normalizeAdvancedCustomization } = await import('../types/sparklex')
+    const { Layout } = await import('../components/Layout')
+    const { SettingsPage } = await import('../pages/Settings')
+
+    // 1. Export omits customCss & wallpaperDataPath; import rejects unknown/secret keys & >64 KiB
+    const adv = normalizeAdvancedCustomization({
+      accentColor: '#006FEE',
+      customCss: 'body { color: red; }',
+      wallpaperDataPath: 'C:\\secret.png'
+    })
+    const exported = exportWorkspacePresetJson(adv, 'dark')
+    expect(exported).not.toContain('customCss')
+    expect(exported).not.toContain('secret.png')
+    const parsed = parseWorkspacePresetJson(exported)
+    expect(parsed.theme).toBe('dark')
+    expect(parsed.preset.accentColor).toBe('#006FEE')
+
+    expect(() =>
+      parseWorkspacePresetJson(
+        JSON.stringify({
+          schema: 'sparklex-workspace-preset',
+          version: 1,
+          preset: { customCss: 'evil' }
+        })
+      )
+    ).toThrow(/不允许/)
+    expect(() =>
+      parseWorkspacePresetJson(' '.repeat(65 * 1024))
+    ).toThrow(/64 KiB/)
+
+    const prevSettings = useAppStore.getState().settings
+    const prevPage = useAppStore.getState().page
+    try {
+      await useAppStore.getState().bootstrap()
+
+      // 2. SettingsPage applies named preset & validates bad JSON import inline
+      const sv = render(<SettingsPage />)
+      expect(await sv.findByTestId('settings-workspace-presets-card')).toBeInTheDocument()
+      fireEvent.click(sv.getByTestId('workspace-preset-glass-acrylic'))
+      await waitFor(() =>
+        expect(useAppStore.getState().settings?.advanced?.wallpaperPreset).toBe('aurora')
+      )
+      fireEvent.click(sv.getByTestId('workspace-preset-import-btn'))
+      const badTa = await screen.findByTestId('workspace-preset-import-textarea')
+      fireEvent.change(badTa, { target: { value: '{"schema":"bad"}' } })
+      fireEvent.click(screen.getByTestId('workspace-preset-import-confirm'))
+      expect(await screen.findByTestId('workspace-preset-import-error')).toHaveAttribute(
+        'role',
+        'alert'
+      )
+      fireEvent.keyDown(window, { key: 'Escape' })
+      sv.unmount()
+
+      // 3. Layout Ctrl+K opens CommandPalette, filters, navigates on Enter, and Escape restores focus
+      const lv = render(
+        <Layout>
+          <button type="button" data-testid="palette-origin-btn">
+            origin
+          </button>
+        </Layout>
+      )
+      const origin = lv.getByTestId('palette-origin-btn')
+      origin.focus()
+      fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+      const pInput = await screen.findByTestId('command-palette-input')
+      fireEvent.change(pInput, { target: { value: '规则' } })
+      fireEvent.keyDown(pInput, { key: 'ArrowDown' })
+      fireEvent.keyDown(pInput, { key: 'Enter' })
+      await waitFor(() => expect(useAppStore.getState().page).toBe('rules'))
+      await waitFor(() => expect(screen.queryByTestId('command-palette-dialog')).not.toBeInTheDocument())
+      lv.unmount()
+    } finally {
+      useAppStore.setState({ settings: prevSettings, page: prevPage })
+    }
+  })
+
+  it('Round 56: RuleMatchSimulatorCard in RulesPage and DnsQueryWorkbenchCard in ToolboxPage validate inputs and show structured results', async () => {
+    const prevSettings = useAppStore.getState().settings
+    try {
+      await useAppStore.getState().bootstrap()
+      const { RulesPage } = await import('../pages/Rules')
+      const { ToolboxPage } = await import('../pages/Toolbox')
+
+      // 1. RulesPage rule-match simulator
+      const rv = render(<RulesPage />)
+      expect(await rv.findByTestId('rule-match-simulator-card')).toBeInTheDocument()
+      fireEvent.click(rv.getByTestId('rule-sim-submit'))
+      expect(await rv.findByTestId('rule-sim-error')).toHaveAttribute('role', 'alert')
+
+      fireEvent.change(rv.getByTestId('rule-sim-host'), { target: { value: 'api.openai.com' } })
+      fireEvent.click(rv.getByTestId('rule-sim-submit'))
+      const resBox = await rv.findByTestId('rule-sim-result')
+      expect(resBox).toHaveTextContent('PROXY')
+      expect(resBox).toHaveTextContent('DOMAIN-SUFFIX,openai.com,PROXY')
+      rv.unmount()
+
+      // 2. ToolboxPage DNS query workbench
+      const tv = render(<ToolboxPage />)
+      expect(await tv.findByTestId('dns-query-workbench-card')).toBeInTheDocument()
+      fireEvent.change(tv.getByTestId('dns-wb-domain'), { target: { value: 'bad domain!' } })
+      fireEvent.click(tv.getByTestId('dns-wb-submit'))
+      expect(await tv.findByTestId('dns-wb-error')).toHaveAttribute('role', 'alert')
+
+      fireEvent.change(tv.getByTestId('dns-wb-domain'), { target: { value: 'example.com' } })
+      fireEvent.click(tv.getByRole('button', { name: 'AAAA' }))
+      fireEvent.click(tv.getByTestId('dns-wb-submit'))
+      const dnsRes = await tv.findByTestId('dns-wb-result')
+      expect(dnsRes).toHaveTextContent('NOERROR')
+      expect(dnsRes).toHaveTextContent('2001:db8::10')
+      tv.unmount()
+    } finally {
+      useAppStore.setState({ settings: prevSettings })
+    }
+  })
+
+  it('Round 57: CSV formula neutralization, Connections pause/CSV, Logs safe regex & autoscroll lock, and Proxies regex node tags', async () => {
+    const {
+      NODE_TAG_RULES_KEY,
+      formatConnectionsCsv,
+      neutralizeCsvCell
+    } = await import('../utils/powerFeatures')
+    const { ConnectionsPage } = await import('../pages/Connections')
+    const { LogsPage } = await import('../pages/Logs')
+    const { ProxiesPage } = await import('../pages/Proxies')
+
+    // 1. Strict CSV formula-injection neutralization (incl. leading whitespace)
+    expect(neutralizeCsvCell('=CMD("calc")')).toBe('"\'=CMD(""calc"")"')
+    expect(neutralizeCsvCell('+1+1')).toBe('"\'+1+1"')
+    expect(neutralizeCsvCell('-10')).toBe('"\'-10"')
+    expect(neutralizeCsvCell('@SUM(A1)')).toBe('"\'@SUM(A1)"')
+    expect(neutralizeCsvCell('\tevil')).toBe('"\'\tevil"')
+    expect(neutralizeCsvCell('\revil')).toBe('"\'\revil"')
+    expect(neutralizeCsvCell('  =1+1')).toBe('"\'  =1+1"')
+    const csv = formatConnectionsCsv([
+      {
+        host: '=HYPERLINK("https://evil.test")',
+        process: 'app.exe',
+        ip: '192.0.2.1',
+        port: '443',
+        network: 'tcp',
+        rule: 'MATCH',
+        chain: 'PROXY',
+        uploadBytes: 12,
+        downloadBytes: 34,
+        durationSecs: 5
+      }
+    ])
+    expect(csv).toContain('"\'=HYPERLINK(""https://evil.test"")"')
+
+    const prevSettings = useAppStore.getState().settings
+    try {
+      localStorage.removeItem(NODE_TAG_RULES_KEY)
+      await useAppStore.getState().bootstrap()
+
+      // 2. ConnectionsPage pause toggle + CSV export button
+      const cv = render(<ConnectionsPage />)
+      const pauseBtn = await cv.findByTestId('connections-pause-btn')
+      expect(cv.getByTestId('connections-export-csv-btn')).toBeInTheDocument()
+      fireEvent.click(pauseBtn)
+      expect(await cv.findByTestId('connections-paused-badge')).toBeInTheDocument()
+      cv.unmount()
+
+      // 3. LogsPage safe regex toggle + invalid regex + >128 cap + autoscroll lock
+      const lv = render(<LogsPage />)
+      fireEvent.click(await lv.findByTestId('logs-regex-toggle'))
+      const logInput = lv.getByLabelText('过滤日志关键字')
+      fireEvent.change(logInput, { target: { value: '[unclosed' } })
+      expect(await lv.findByTestId('logs-regex-error')).toHaveAttribute('role', 'alert')
+      fireEvent.change(logInput, { target: { value: 'a'.repeat(129) } })
+      expect(await lv.findByTestId('logs-regex-error')).toHaveTextContent('128')
+      fireEvent.change(logInput, { target: { value: 'info|warn' } })
+      expect(lv.queryByTestId('logs-regex-error')).not.toBeInTheDocument()
+      const scrollBtn = lv.getByTestId('logs-autoscroll-toggle')
+      expect(scrollBtn).toHaveAttribute('aria-pressed', 'false')
+      fireEvent.click(scrollBtn)
+      expect(scrollBtn).toHaveAttribute('aria-pressed', 'true')
+      lv.unmount()
+
+      // 4. ProxiesPage custom regex node tags modal
+      const pv = render(<ProxiesPage />)
+      fireEvent.click(await pv.findByTestId('proxies-tags-btn'))
+      expect(await screen.findByTestId('proxies-tags-modal')).toBeInTheDocument()
+      fireEvent.change(screen.getByTestId('proxies-tag-label-input'), { target: { value: 'HK' } })
+      fireEvent.change(screen.getByTestId('proxies-tag-pattern-input'), { target: { value: '[bad' } })
+      fireEvent.click(screen.getByTestId('proxies-tag-add-btn'))
+      expect(await screen.findByTestId('proxies-tag-error')).toHaveAttribute('role', 'alert')
+      fireEvent.change(screen.getByTestId('proxies-tag-pattern-input'), { target: { value: '香港|HK' } })
+      fireEvent.click(screen.getByTestId('proxies-tag-add-btn'))
+      expect(await screen.findByTestId('proxies-tag-filter-bar')).toHaveTextContent('HK')
+      fireEvent.keyDown(window, { key: 'Escape' })
+      pv.unmount()
+    } finally {
+      localStorage.removeItem(NODE_TAG_RULES_KEY)
+      useAppStore.setState({ settings: prevSettings })
+    }
+  })
+
+  it('R91-R92: Settings portable mode & HKCU URL scheme card renders status and toggles cleanly', async () => {
+    const prevSettings = useAppStore.getState().settings
+    try {
+      await useAppStore.getState().bootstrap()
+      const { SettingsPage } = await import('../pages/Settings')
+      const sv = render(<SettingsPage />)
+      fireEvent.click(await sv.findByRole('tab', { name: '代理与内核' }))
+      expect(await sv.findByTestId('settings-portable-scheme-card')).toBeInTheDocument()
+      expect(sv.getByTestId('settings-portable-badge')).toHaveTextContent('标准模式')
+      const sw = sv.getByRole('switch', { name: '注册 clash 与 mihomo 协议关联' })
+      await waitFor(() => expect(sw).not.toBeDisabled())
+      expect(sw).toHaveAttribute('aria-checked', 'false')
+      fireEvent.click(sw)
+      await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
+      fireEvent.click(sw)
+      await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'false'))
+      sv.unmount()
+    } finally {
+      useAppStore.setState({ settings: prevSettings })
+    }
+  })
 })

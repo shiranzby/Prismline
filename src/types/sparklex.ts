@@ -1596,3 +1596,41 @@ export interface OverrideDiffPreview {
   appliedIds: string[]
   skipped: string[]
 }
+
+export interface RuleMatchResult {
+  matched: boolean
+  ruleIndex: number | null
+  ruleLine: string | null
+  ruleType: string | null
+  payload: string | null
+  target: string | null
+  reason: string
+  skippedDynamicRules: number
+}
+
+export type DnsQueryType = 'A' | 'AAAA' | 'CNAME' | 'TXT' | 'MX' | 'HTTPS'
+
+export interface DnsQueryAnswer {
+  name: string
+  rtype: string
+  ttl: number
+  data: string
+}
+
+export interface DnsQueryResponse {
+  status: number
+  question: string
+  qtype: DnsQueryType
+  answers: DnsQueryAnswer[]
+  elapsedMs: number
+}
+
+export interface UrlSchemeStatus {
+  clashRegistered: boolean
+  mihomoRegistered: boolean
+  registeredExe: string | null
+  currentExe: string
+  portableMode: boolean
+  dataDir: string
+  canManage: boolean
+}

@@ -26,6 +26,7 @@ pub mod sysproxy;
 pub mod toolbox;
 pub mod traffic_stats;
 pub mod tray;
+pub mod url_scheme;
 pub mod wallpaper;
 pub mod windivert;
 pub mod yaml_engine;
@@ -670,6 +671,10 @@ pub fn run() {
             commands::reorder_overrides_cmd,
             commands::preview_overrides_diff_cmd,
             commands::save_override_rendered_yaml_cmd,
+            commands::simulate_rule_match_cmd,
+            commands::query_mihomo_dns_cmd,
+            commands::get_url_scheme_status_cmd,
+            commands::set_url_scheme_enabled_cmd,
         ]);
 
     match builder.build(tauri::generate_context!()) {
