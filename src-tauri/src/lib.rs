@@ -11,6 +11,7 @@ pub mod net_monitor;
 pub mod net_probes;
 pub mod node_monitor;
 pub mod overlay_mesh;
+pub mod pac_server;
 pub mod probe_worker;
 pub mod proxy_pool;
 pub mod rate_limiter;
@@ -171,6 +172,7 @@ pub fn run() {
     let traffic_for_exit = app_state.traffic_stats.clone();
     let mux_for_exit = app_state.multipath_mux.clone();
     let overlay_for_exit = app_state.overlay_mesh.clone();
+    let pac_for_exit = app_state.pac_server.clone();
     let base_for_setup = base_dir.clone();
     let base_for_exit = base_dir.clone();
     let primary_wv2_for_setup = primary_wv2_dir.clone();
@@ -304,6 +306,7 @@ pub fn run() {
                                 &settings,
                                 false,
                             );
+                            state.pac_server.stop();
                             tray::refresh_tray(&app_handle_for_conn);
                             let _ = app_handle_for_conn
                                 .emit("sparklex://state-changed", "core-stopped");
@@ -388,6 +391,7 @@ pub fn run() {
                     let base = storage::app_data_dir();
                     let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base, &s, false);
                     let state = window.app_handle().state::<AppState>();
+                    state.pac_server.stop();
                     let _ = state.traffic_stats.flush_if_dirty();
                     state.overlay_mesh.stop();
                     state.multipath_mux.stop();
@@ -515,6 +519,7 @@ pub fn run() {
             commands::set_managed_easytier_running_cmd,
             commands::ping_overlay_peer_cmd,
             commands::preview_overlay_yaml_rules_cmd,
+            commands::get_pac_script_preview_cmd,
         ]);
 
     match builder.build(tauri::generate_context!()) {
@@ -523,6 +528,7 @@ pub fn run() {
                 if is_primary_for_exit.load(std::sync::atomic::Ordering::Acquire) {
                     let s = storage::load_settings(&base_for_exit);
                     let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base_for_exit, &s, false);
+                    pac_for_exit.stop();
                     let _ = traffic_for_exit.flush_if_dirty();
                     overlay_for_exit.stop();
                     mux_for_exit.stop();

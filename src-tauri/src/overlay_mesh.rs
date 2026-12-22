@@ -28,6 +28,93 @@ const EASYTIER_PROCESSES: &[&str] = &["easytier-core.exe", "easytier-gui.exe"];
 const PING_TIMEOUT: Duration = Duration::from_secs(3);
 const TAILSCALE_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 
+pub fn build_mode_a_firewall_command(port: u16) -> String {
+    let safe_port = if (1024..=65534).contains(&port) {
+        port
+    } else {
+        DEFAULT_OVERLAY_SOCKS5_PORT
+    };
+    format!(
+        "netsh advfirewall firewall delete rule name=\"SparkleX EasyTier SOCKS5 Block Non-Loopback\"\n\
+         netsh advfirewall firewall add rule name=\"SparkleX EasyTier SOCKS5 Block Non-Loopback\" dir=in action=block protocol=TCP localport={0} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255\n\
+         netsh advfirewall firewall add rule name=\"SparkleX EasyTier SOCKS5 Block Non-Loopback\" dir=in action=block protocol=TCP localport={0} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff\n\
+         netsh advfirewall firewall add rule name=\"SparkleX EasyTier SOCKS5 Block Non-Loopback\" dir=in action=block protocol=UDP localport={0} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255\n\
+         netsh advfirewall firewall add rule name=\"SparkleX EasyTier SOCKS5 Block Non-Loopback\" dir=in action=block protocol=UDP localport={0} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        safe_port
+    )
+}
+
+#[cfg(target_os = "windows")]
+pub fn detect_windows_network_profile() -> String {
+    use windows::Win32::Networking::NetworkListManager::{
+        INetworkListManager, NetworkListManager, NLM_ENUM_NETWORK_CONNECTED,
+        NLM_NETWORK_CATEGORY_DOMAIN_AUTHENTICATED, NLM_NETWORK_CATEGORY_PRIVATE,
+        NLM_NETWORK_CATEGORY_PUBLIC,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    };
+
+    unsafe {
+        let init_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let should_uninit = init_hr.is_ok();
+        let result = (|| -> Option<String> {
+            let mgr: INetworkListManager =
+                CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL).ok()?;
+            let enum_nets = mgr.GetNetworks(NLM_ENUM_NETWORK_CONNECTED).ok()?;
+            let mut saw_public = false;
+            let mut saw_domain = false;
+            let mut saw_private = false;
+            let mut buf = [const { None }; 8];
+            loop {
+                let mut fetched = 0u32;
+                let hr = enum_nets.Next(&mut buf, Some(&mut fetched));
+                let count = fetched as usize;
+                if count == 0 {
+                    if hr.is_err() {
+                        break;
+                    }
+                    break;
+                }
+                for slot in buf.iter_mut().take(count) {
+                    if let Some(net) = slot.take() {
+                        if let Ok(cat) = net.GetCategory() {
+                            if cat == NLM_NETWORK_CATEGORY_PUBLIC {
+                                saw_public = true;
+                            } else if cat == NLM_NETWORK_CATEGORY_DOMAIN_AUTHENTICATED {
+                                saw_domain = true;
+                            } else if cat == NLM_NETWORK_CATEGORY_PRIVATE {
+                                saw_private = true;
+                            }
+                        }
+                    }
+                }
+                if count < buf.len() || hr.is_err() {
+                    break;
+                }
+            }
+            if saw_public {
+                Some("public".to_string())
+            } else if saw_domain {
+                Some("domain".to_string())
+            } else if saw_private {
+                Some("private".to_string())
+            } else {
+                Some("unknown".to_string())
+            }
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        result.unwrap_or_else(|| "unknown".to_string())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn detect_windows_network_profile() -> String {
+    "unknown".to_string()
+}
+
 pub fn load_overlay_mesh_config(base: &Path) -> OverlayMeshConfig {
     let p = base.join(OVERLAY_MESH_FILE);
     let mut cfg = fs::read_to_string(&p)
@@ -237,6 +324,9 @@ pub fn validate_overlay_mesh_config(
         && cfg.mode == "single_tun_userspace"
         && (port == settings.mixed_port
             || port == settings.controller_port
+            || (settings.effective_system_proxy_mode() == "pac"
+                && settings.pac_port >= 1024
+                && port == settings.pac_port)
             || port == 7890
             || port == 7891
             || port == 7897
@@ -790,6 +880,8 @@ impl OverlayMeshManager {
         let cli_preview = build_easytier_cli_args(&cfg)
             .map(|(_, p)| p)
             .unwrap_or_default();
+        let firewall_loopback_command = build_mode_a_firewall_command(cfg.easytier_socks5_port);
+        let windows_network_profile = detect_windows_network_profile();
         let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
 
         OverlayMeshSnapshot {
@@ -805,6 +897,8 @@ impl OverlayMeshManager {
             managed_easytier_pid: managed_pid,
             cli_preview,
             socks5_bind_warning: SOCKS5_BIND_WARNING.to_string(),
+            windows_network_profile,
+            firewall_loopback_command,
             peers,
             last_error,
         }
@@ -879,5 +973,21 @@ mod tests {
         let mut bad_secret = OverlayMeshConfig::default();
         bad_secret.easytier_network_secret = " --evil".to_string();
         assert!(build_easytier_cli_args(&bad_secret).is_err());
+    }
+
+    #[test]
+    fn firewall_command_sanitizes_port_and_network_profile_is_known_enum() {
+        let cmd = build_mode_a_firewall_command(18902);
+        assert!(cmd.contains("delete rule"));
+        assert!(!cmd.contains(" & "));
+        assert!(!cmd.contains(">nul"));
+        assert!(cmd.contains("localport=18902"));
+        assert!(cmd.contains("protocol=TCP"));
+        assert!(cmd.contains("protocol=UDP"));
+        assert!(cmd.contains("remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255"));
+        assert!(cmd.contains("remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"));
+        assert!(build_mode_a_firewall_command(80).contains(&format!("localport={}", DEFAULT_OVERLAY_SOCKS5_PORT)));
+        let profile = detect_windows_network_profile();
+        assert!(matches!(profile.as_str(), "public" | "private" | "domain" | "unknown"));
     }
 }

@@ -481,13 +481,15 @@ export function Layout({ children }: { children: ReactNode }) {
               <div className="flex items-center justify-between">
                 <span>系统代理</span>
                 {settings?.systemProxyEnabled && coreStatus?.running ? (
-                  <span className="text-[var(--green-ink)] font-medium">已接管</span>
+                  <span className="text-[var(--green-ink)] font-medium">
+                    {settings.systemProxyMode === 'pac' ? 'PAC 接管' : '已接管'}
+                  </span>
                 ) : settings?.systemProxyEnabled ? (
                   <span
                     className="text-[var(--amber-ink)] font-medium"
                     title="已开启系统代理，等待托管内核启动后自动接管"
                   >
-                    待内核启动
+                    {settings.systemProxyMode === 'pac' ? '待启动 (PAC)' : '待内核启动'}
                   </span>
                 ) : (
                   <span className="text-[var(--muted)] font-medium">未开启</span>

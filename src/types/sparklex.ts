@@ -738,6 +738,15 @@ export function normalizeAdvancedCustomization(
   }
 }
 
+export type SystemProxyMode = 'off' | 'manual' | 'pac'
+
+export interface PacScriptPreview {
+  pacUrl: string
+  script: string
+  running: boolean
+  mode: SystemProxyMode
+}
+
 export interface AppSettings {
   uiMode: UiMode
   skin: SkinName
@@ -752,6 +761,9 @@ export interface AppSettings {
   customNameservers: string[]
   engineMode: EngineMode
   systemProxyEnabled: boolean
+  systemProxyMode?: SystemProxyMode
+  pacPort?: number
+  pacCustomBypass?: string[]
   tunEnabled: boolean
   mihomoPath: string | null
   font: FontSettings
@@ -1529,6 +1541,8 @@ export interface OverlayMeshSnapshot {
   managedEasytierPid: number | null
   cliPreview: string
   socks5BindWarning: string
+  windowsNetworkProfile?: 'public' | 'private' | 'domain' | 'unknown' | string
+  firewallLoopbackCommand?: string
   peers: OverlayPeerItem[]
   injectedRulesPreview: string[]
   lastError: string | null
