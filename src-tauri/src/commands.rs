@@ -292,6 +292,9 @@ impl TelemetrySpeedTracker {
                 down_bps,
                 rx_bytes: s.rx_bytes,
                 tx_bytes: s.tx_bytes,
+                ipv4: s.ipv4.map(|ip| ip.to_string()),
+                ipv6: s.ipv6.map(|ip| ip.to_string()),
+                link_speed_mbps: s.link_speed_mbps,
                 history: nic_hist,
                 minute_history: nic_min_hist,
             });
@@ -676,7 +679,10 @@ async fn reconcile_and_apply_full_opts_for_profile(
     if mux_cfg.enabled && mux_cfg.listen_port >= 1024 {
         extra_excludes.push(mux_cfg.listen_port);
     }
-    if overlay_cfg.enabled && overlay_cfg.mode == "single_tun_userspace" && overlay_cfg.easytier_socks5_port >= 1024 {
+    if overlay_cfg.effective_easytier_coexist_enabled()
+        && overlay_cfg.mode == "single_tun_userspace"
+        && overlay_cfg.easytier_socks5_port >= 1024
+    {
         extra_excludes.push(overlay_cfg.easytier_socks5_port);
     }
     let store_for_ovr = load_profile_store(base);
@@ -849,7 +855,7 @@ async fn reconcile_mux_for_apply(
         blocked_ports.insert(mux_cfg.listen_port);
     }
     let overlay_cfg = load_overlay_mesh_config(base);
-    if overlay_cfg.enabled
+    if overlay_cfg.effective_easytier_coexist_enabled()
         && overlay_cfg.mode == "single_tun_userspace"
         && overlay_cfg.easytier_socks5_port >= 1024
     {
@@ -1071,7 +1077,7 @@ fn validate_settings_ports_against_extensions(
         ));
     }
     let ov_cfg = load_overlay_mesh_config(base);
-    if ov_cfg.enabled
+    if ov_cfg.effective_easytier_coexist_enabled()
         && ov_cfg.mode == "single_tun_userspace"
         && (ov_cfg.easytier_socks5_port == settings.mixed_port
             || ov_cfg.easytier_socks5_port == settings.controller_port
@@ -1418,11 +1424,17 @@ pub(crate) async fn reconcile_pac_server_in_dir(
 ) -> Result<(), String> {
     let want_pac = core_running && settings.effective_system_proxy_mode() == "pac";
     let ov_cfg = load_overlay_mesh_config(base);
-    let ov_domains = if ov_cfg.enabled {
-        ov_cfg.mesh_domains
-    } else {
-        Vec::new()
-    };
+    let mut ov_domains = Vec::new();
+    if ov_cfg.effective_easytier_coexist_enabled() {
+        ov_domains.extend(crate::overlay_mesh::effective_easytier_domains(&ov_cfg));
+    }
+    if ov_cfg.effective_tailscale_coexist_enabled() {
+        for d in crate::overlay_mesh::effective_tailscale_domains(&ov_cfg) {
+            if !ov_domains.iter().any(|x| x.eq_ignore_ascii_case(&d)) {
+                ov_domains.push(d);
+            }
+        }
+    }
     let script = crate::pac_server::generate_pac_script(
         settings.mixed_port,
         &settings.pac_custom_bypass,
@@ -1475,11 +1487,17 @@ pub fn get_pac_script_preview_cmd(state: State<'_, AppState>) -> PacScriptPrevie
     let base = app_data_dir();
     let settings = load_settings(&base);
     let ov_cfg = load_overlay_mesh_config(&base);
-    let ov_domains = if ov_cfg.enabled {
-        ov_cfg.mesh_domains
-    } else {
-        Vec::new()
-    };
+    let mut ov_domains = Vec::new();
+    if ov_cfg.effective_easytier_coexist_enabled() {
+        ov_domains.extend(crate::overlay_mesh::effective_easytier_domains(&ov_cfg));
+    }
+    if ov_cfg.effective_tailscale_coexist_enabled() {
+        for d in crate::overlay_mesh::effective_tailscale_domains(&ov_cfg) {
+            if !ov_domains.iter().any(|x| x.eq_ignore_ascii_case(&d)) {
+                ov_domains.push(d);
+            }
+        }
+    }
     let script = crate::pac_server::generate_pac_script(
         settings.mixed_port,
         &settings.pac_custom_bypass,
@@ -5220,7 +5238,7 @@ pub async fn save_proxy_pool_in_dir(
         rl_ports.push(mux_cfg.listen_port);
     }
     let ov_cfg = load_overlay_mesh_config(base);
-    if ov_cfg.enabled && ov_cfg.mode == "single_tun_userspace" && ov_cfg.easytier_socks5_port >= 1024 {
+    if ov_cfg.effective_easytier_coexist_enabled() && ov_cfg.mode == "single_tun_userspace" && ov_cfg.easytier_socks5_port >= 1024 {
         rl_ports.push(ov_cfg.easytier_socks5_port);
     }
     validate_proxy_pool_config(&cfg, &settings, &rl_ports)?;
@@ -5263,7 +5281,7 @@ pub async fn batch_assign_proxy_pool_in_dir(
         reserved.insert(mux_cfg.listen_port);
     }
     let ov_cfg = load_overlay_mesh_config(base);
-    if ov_cfg.enabled && ov_cfg.mode == "single_tun_userspace" && ov_cfg.easytier_socks5_port >= 1024 {
+    if ov_cfg.effective_easytier_coexist_enabled() && ov_cfg.mode == "single_tun_userspace" && ov_cfg.easytier_socks5_port >= 1024 {
         reserved.insert(ov_cfg.easytier_socks5_port);
     }
     for p in state.rate_limiter.all_reserved_ports() {
@@ -5277,7 +5295,7 @@ pub async fn batch_assign_proxy_pool_in_dir(
     if mux_cfg.enabled && mux_cfg.listen_port >= 1024 {
         extra_ports.push(mux_cfg.listen_port);
     }
-    if ov_cfg.enabled && ov_cfg.mode == "single_tun_userspace" && ov_cfg.easytier_socks5_port >= 1024 {
+    if ov_cfg.effective_easytier_coexist_enabled() && ov_cfg.mode == "single_tun_userspace" && ov_cfg.easytier_socks5_port >= 1024 {
         extra_ports.push(ov_cfg.easytier_socks5_port);
     }
     validate_proxy_pool_config(&cfg, &settings, &extra_ports)?;
@@ -5320,7 +5338,7 @@ pub async fn start_proxy_pool_engine_in_dir(
         pool_extra_ports.push(mux_cfg_chk.listen_port);
     }
     let ov_cfg_chk = load_overlay_mesh_config(base);
-    if ov_cfg_chk.enabled && ov_cfg_chk.mode == "single_tun_userspace" && ov_cfg_chk.easytier_socks5_port >= 1024 {
+    if ov_cfg_chk.effective_easytier_coexist_enabled() && ov_cfg_chk.mode == "single_tun_userspace" && ov_cfg_chk.easytier_socks5_port >= 1024 {
         pool_extra_ports.push(ov_cfg_chk.easytier_socks5_port);
     }
     validate_proxy_pool_config(&cfg, &settings, &pool_extra_ports)?;
@@ -5756,7 +5774,7 @@ async fn save_link_aggregation_config_unlocked(
     if settings.effective_system_proxy_mode() == "pac" && settings.pac_port >= 1024 {
         rate_ports.push(settings.pac_port);
     }
-    if ov_cfg.enabled && ov_cfg.mode == "single_tun_userspace" && ov_cfg.easytier_socks5_port >= 1024 {
+    if ov_cfg.effective_easytier_coexist_enabled() && ov_cfg.mode == "single_tun_userspace" && ov_cfg.easytier_socks5_port >= 1024 {
         rate_ports.push(ov_cfg.easytier_socks5_port);
     }
     let mut norm = config;
@@ -5859,11 +5877,39 @@ pub async fn set_link_aggregation_running_cmd(
 
 #[tauri::command]
 pub async fn run_link_aggregation_selftest_cmd(
+    streams: Option<u32>,
+    payload_kib: Option<u32>,
     state: State<'_, AppState>,
 ) -> Result<LinkAggregationSelftestResult, String> {
     let base = app_data_dir();
     let cfg = load_link_aggregation_config(&base);
-    state.multipath_mux.run_selftest(&cfg).await
+    let total_streams = streams.unwrap_or(8);
+    let payload = payload_kib.unwrap_or(1);
+    if streams.is_none() && payload_kib.is_none() {
+        state.multipath_mux.run_selftest(&cfg).await
+    } else {
+        state
+            .multipath_mux
+            .run_selftest_with_options(&cfg, total_streams, payload)
+            .await
+    }
+}
+
+#[tauri::command]
+pub async fn reset_link_aggregation_quarantine_cmd(
+    leg_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<LinkAggregationSnapshot, String> {
+    let base = app_data_dir();
+    let clean_id = leg_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    state.multipath_mux.reset_quarantine(clean_id);
+    let mux = Arc::clone(&state.multipath_mux);
+    tokio::task::spawn_blocking(move || mux.snapshot(&base))
+        .await
+        .map_err(|e| format!("读取链路聚合状态失败: {}", e))
 }
 
 #[tauri::command]
@@ -5979,6 +6025,7 @@ pub async fn set_managed_easytier_running_cmd(
     cfg.managed_easytier_enabled = running;
     if running {
         cfg.enabled = true;
+        cfg.easytier_coexist_enabled = Some(true);
         cfg.mode = "single_tun_userspace".to_string();
     }
     save_overlay_mesh_config_unlocked(&base, cfg, &state).await
@@ -6005,6 +6052,220 @@ pub fn preview_overlay_yaml_rules_cmd(
     let rate_ports = state.rate_limiter.all_reserved_ports();
     validate_overlay_mesh_config(&cfg, &settings, Some(&pool_cfg), Some(&mux_cfg), &rate_ports)?;
     Ok(preview_overlay_yaml_rules(&cfg))
+}
+
+#[tauri::command]
+pub async fn start_easytier_instance_cmd(
+    network_id: String,
+    state: State<'_, AppState>,
+) -> Result<OverlayMeshSnapshot, String> {
+    let base = app_data_dir();
+    let cfg = load_overlay_mesh_config(&base);
+    let profile = cfg
+        .easytier_networks
+        .iter()
+        .find(|n| n.id == network_id.trim())
+        .cloned()
+        .ok_or_else(|| "未找到指定的 EasyTier 网络配置".to_string())?;
+    let bin = crate::overlay_mesh::discover_easytier_binary(&base, &cfg.easytier_binary_path)
+        .ok_or_else(|| {
+            "未检测到 easytier-core.exe，请先点击「下载内核」或在配置中指定路径".to_string()
+        })?;
+    state
+        .overlay_mesh
+        .easytier_runtime
+        .start_instance(
+            &base,
+            &profile,
+            &bin,
+            &cfg.easytier_run_mode,
+            &cfg.easytier_log_level,
+        )
+        .await?;
+    let mgr = Arc::clone(&state.overlay_mesh);
+    tokio::task::spawn_blocking(move || mgr.snapshot(&base))
+        .await
+        .map_err(|e| format!("读取 EasyTier 状态失败: {}", e))
+}
+
+#[tauri::command]
+pub async fn stop_easytier_instance_cmd(
+    network_id: String,
+    state: State<'_, AppState>,
+) -> Result<OverlayMeshSnapshot, String> {
+    let base = app_data_dir();
+    state
+        .overlay_mesh
+        .easytier_runtime
+        .stop_instance(network_id.trim())
+        .await?;
+    let mgr = Arc::clone(&state.overlay_mesh);
+    tokio::task::spawn_blocking(move || mgr.snapshot(&base))
+        .await
+        .map_err(|e| format!("读取 EasyTier 状态失败: {}", e))
+}
+
+#[tauri::command]
+pub async fn start_easytier_config_server_cmd(
+    server_url: String,
+    state: State<'_, AppState>,
+) -> Result<OverlayMeshSnapshot, String> {
+    let base = app_data_dir();
+    let mut cfg = load_overlay_mesh_config(&base);
+    let norm_opt = crate::easytier::normalize_config_server_url(&server_url)?;
+    cfg.easytier_config_server = server_url.trim().to_string();
+    cfg.easytier_config_server_enabled = norm_opt.is_some();
+    let saved = save_overlay_mesh_config(&base, cfg)?;
+    if norm_opt.is_some() {
+        let bin = crate::overlay_mesh::discover_easytier_binary(&base, &saved.easytier_binary_path)
+            .ok_or_else(|| "未检测到 easytier-core.exe，请先下载内核或指定路径".to_string())?;
+        state
+            .overlay_mesh
+            .easytier_runtime
+            .start_config_server(
+                &base,
+                &saved.easytier_config_server,
+                &saved.easytier_machine_id,
+                &bin,
+                &saved.easytier_run_mode,
+                &saved.easytier_log_level,
+            )
+            .await?;
+    } else {
+        state
+            .overlay_mesh
+            .easytier_runtime
+            .stop_config_server()
+            .await?;
+    }
+    let mgr = Arc::clone(&state.overlay_mesh);
+    tokio::task::spawn_blocking(move || mgr.snapshot(&base))
+        .await
+        .map_err(|e| format!("读取 EasyTier 状态失败: {}", e))
+}
+
+#[tauri::command]
+pub async fn stop_easytier_config_server_cmd(
+    state: State<'_, AppState>,
+) -> Result<OverlayMeshSnapshot, String> {
+    let base = app_data_dir();
+    let mut cfg = load_overlay_mesh_config(&base);
+    cfg.easytier_config_server_enabled = false;
+    let _ = save_overlay_mesh_config(&base, cfg)?;
+    state
+        .overlay_mesh
+        .easytier_runtime
+        .stop_config_server()
+        .await?;
+    let mgr = Arc::clone(&state.overlay_mesh);
+    tokio::task::spawn_blocking(move || mgr.snapshot(&base))
+        .await
+        .map_err(|e| format!("读取 EasyTier 状态失败: {}", e))
+}
+
+#[tauri::command]
+pub async fn get_easytier_vpn_portal_cmd(
+    network_id: String,
+    state: State<'_, AppState>,
+) -> Result<crate::models::EasyTierVpnPortalStatus, String> {
+    let base = app_data_dir();
+    let cfg = load_overlay_mesh_config(&base);
+    let core_bin = crate::overlay_mesh::discover_easytier_binary(&base, &cfg.easytier_binary_path);
+    let cli_bin = crate::easytier::discover_easytier_cli_binary(
+        &base,
+        &cfg.easytier_cli_path,
+        core_bin.as_deref(),
+    )
+    .ok_or_else(|| "未找到 easytier-cli.exe，无法查询 VPN 门户状态".to_string())?;
+    let rpc_port = if network_id.trim() == "__external__" {
+        crate::easytier::DEFAULT_EASYTIER_RPC_PORT
+    } else {
+        state
+            .overlay_mesh
+            .easytier_runtime
+            .rpc_port_for(network_id.trim())
+            .ok_or_else(|| "该 EasyTier 网络实例尚未运行".to_string())?
+    };
+    tokio::task::spawn_blocking(move || crate::easytier::query_vpn_portal_status(&cli_bin, rpc_port))
+        .await
+        .map_err(|e| format!("查询 VPN 门户任务异常: {}", e))?
+}
+
+#[tauri::command]
+pub fn render_easytier_toml_cmd(
+    profile: crate::models::EasyTierNetworkProfile,
+) -> Result<String, String> {
+    crate::easytier::render_easytier_toml(&profile)
+}
+
+#[tauri::command]
+pub fn parse_easytier_import_cmd(
+    text: String,
+    format: String,
+    base_profile: Option<crate::models::EasyTierNetworkProfile>,
+) -> Result<crate::models::EasyTierNetworkProfile, String> {
+    if format.trim().eq_ignore_ascii_case("cli") {
+        crate::easytier::parse_easytier_cli_to_profile(&text, base_profile.as_ref())
+    } else {
+        crate::easytier::parse_easytier_toml_to_profile(&text, base_profile.as_ref())
+    }
+}
+
+#[tauri::command]
+pub async fn check_easytier_release_cmd(
+    use_proxy: Option<bool>,
+) -> Result<crate::models::EasyTierReleaseInfo, String> {
+    let base = app_data_dir();
+    let cfg = load_overlay_mesh_config(&base);
+    let settings = load_settings(&base);
+    let cur_ver = crate::overlay_mesh::discover_easytier_binary(&base, &cfg.easytier_binary_path)
+        .as_deref()
+        .and_then(crate::easytier::read_easytier_version);
+    let proxy_port = if use_proxy.unwrap_or(false) {
+        Some(settings.mixed_port)
+    } else {
+        None
+    };
+    crate::easytier::check_easytier_release(cur_ver, proxy_port).await
+}
+
+#[tauri::command]
+pub async fn install_easytier_release_cmd(
+    download_url: String,
+    asset_name: String,
+    expected_sha256: Option<String>,
+    use_proxy: Option<bool>,
+) -> Result<String, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let proxy_port = if use_proxy.unwrap_or(false) {
+        Some(settings.mixed_port)
+    } else {
+        None
+    };
+    crate::easytier::install_easytier_release(
+        &base,
+        &download_url,
+        &asset_name,
+        expected_sha256.as_deref(),
+        proxy_port,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn tailscale_action_cmd(
+    action: String,
+    state: State<'_, AppState>,
+) -> Result<OverlayMeshSnapshot, String> {
+    let base = app_data_dir();
+    tokio::task::spawn_blocking(move || crate::overlay_mesh::run_tailscale_action(&action))
+        .await
+        .map_err(|e| format!("执行 Tailscale 命令失败: {}", e))??;
+    let mgr = Arc::clone(&state.overlay_mesh);
+    tokio::task::spawn_blocking(move || mgr.snapshot(&base))
+        .await
+        .map_err(|e| format!("读取 Tailscale 状态失败: {}", e))
 }
 
 async fn maybe_apply_node_monitor_auto_switch(
@@ -6702,6 +6963,9 @@ rules:
                 is_physical: true,
                 connected: true,
                 description: "Wi-Fi".to_string(),
+                ipv4: None,
+                ipv6: None,
+                link_speed_mbps: None,
             },
             PhysicalNicSample {
                 if_index: 2,
@@ -6711,6 +6975,9 @@ rules:
                 is_physical: false,
                 connected: true,
                 description: "EasyTier".to_string(),
+                ipv4: None,
+                ipv6: None,
+                link_speed_mbps: None,
             },
         ];
         let (su0, sd0, _, _, n0) = tracker.record_nic_samples(1_000, &s1);

@@ -20,6 +20,10 @@ import {
   type DnsHijackReport,
   type DnsQueryResponse,
   type DnsQueryType,
+  type EasyTierInstanceRuntime,
+  type EasyTierNetworkProfile,
+  type EasyTierReleaseInfo,
+  type EasyTierVpnPortalStatus,
   type EgressAiProbeReport,
   type ExitIpInfo,
   type FontInventory,
@@ -50,6 +54,7 @@ import {
   type UrlSchemeStatus,
   type SixLayerAuditReport,
   type SystemConnectionsSnapshot,
+  type TailscaleSelfInfo,
   type TargetLatencyProbe,
   type TelemetrySpeedPoint,
   type TrafficBucketWindow,
@@ -2006,7 +2011,7 @@ export const api = {
       port === 7891 ||
       port === 7897 ||
       (mockProxyPool.enabled && mockProxyPool.entries.some((e) => e.enabled && e.port === port)) ||
-      (mockOverlayMeshConfig.enabled &&
+      ((mockOverlayMeshConfig.easytierCoexistEnabled ?? mockOverlayMeshConfig.enabled) &&
         mockOverlayMeshConfig.mode === 'single_tun_userspace' &&
         mockOverlayMeshConfig.easytierSocks5Port === port)
     ) {
@@ -2033,12 +2038,26 @@ export const api = {
     mockLinkAggConfig = {
       enabled: Boolean(config.enabled),
       listenPort: port,
-      scheduler: config.scheduler === 'weighted_rr' ? 'weighted_rr' : 'anti_starvation',
-      failoverRetries: Math.min(3, Math.max(1, Math.trunc(config.failoverRetries || 2))),
+      scheduler: ['adaptive_balanced', 'weighted_rr', 'least_load', 'latency_first'].includes(
+        String(config.scheduler)
+      )
+        ? String(config.scheduler)
+        : 'adaptive_balanced',
+      failoverRetries: Math.min(5, Math.max(0, Math.trunc(config.failoverRetries ?? 2))),
+      quarantineThreshold: Math.min(10, Math.max(1, Math.trunc(config.quarantineThreshold ?? 3))),
       quarantineSecs: Math.min(120, Math.max(3, Math.trunc(config.quarantineSecs || 12))),
+      heavyFlowThresholdKib: Math.min(1024, Math.max(16, Math.trunc(config.heavyFlowThresholdKib ?? 64))),
+      dialTimeoutMs: Math.min(15000, Math.max(1000, Math.trunc(config.dialTimeoutMs ?? 4000))),
+      strictSourceBind: config.strictSourceBind !== false,
+      skipUnsupportedIpFamily: config.skipUnsupportedIpFamily !== false,
+      udpRelayEnabled: config.udpRelayEnabled !== false,
+      autoRefreshNics: config.autoRefreshNics !== false,
+      nicRefreshIntervalSecs: Math.min(30, Math.max(2, Math.trunc(config.nicRefreshIntervalSecs ?? 3))),
       legs: config.legs.slice(0, 16).map((l) => ({
         ...l,
         weight: Math.min(20, Math.max(1, Math.trunc(l.weight || 10))),
+        maxActiveFlows: Math.min(256, Math.max(0, Math.trunc(l.maxActiveFlows ?? 0))),
+        role: l.role === 'backup' ? 'backup' : 'primary',
         mode: l.mode === 'proxy' ? 'proxy' : 'direct'
       }))
     }
@@ -2050,8 +2069,23 @@ export const api = {
     return this.saveLinkAggregationConfig({ ...mockLinkAggConfig, enabled: running })
   },
 
-  async runLinkAggregationSelftest(): Promise<LinkAggregationSelftestResult> {
-    if (isTauriEnv()) return tauriInvoke('run_link_aggregation_selftest_cmd')
+  async resetLinkAggregationQuarantine(legId?: string): Promise<LinkAggregationSnapshot> {
+    if (isTauriEnv()) {
+      return tauriInvoke('reset_link_aggregation_quarantine_cmd', { legId: legId ?? null })
+    }
+    return buildMockLinkAggSnapshot()
+  },
+
+  async runLinkAggregationSelftest(
+    streams?: number,
+    payloadKib?: number
+  ): Promise<LinkAggregationSelftestResult> {
+    if (isTauriEnv()) {
+      return tauriInvoke('run_link_aggregation_selftest_cmd', {
+        streams: streams ?? null,
+        payloadKib: payloadKib ?? null
+      })
+    }
     const enabled = mockLinkAggConfig.legs.filter((l) => l.enabled)
     const testLegs =
       enabled.length >= 2
@@ -2060,7 +2094,8 @@ export const api = {
             { id: 'sim_a', weight: 10 },
             { id: 'sim_b', weight: 10 }
           ]
-    const totalStreams = 8
+    const totalStreams = Math.min(64, Math.max(1, Math.trunc(streams ?? 8)))
+    const effPayloadKib = Math.min(2048, Math.max(1, Math.trunc(payloadKib ?? 1)))
     const cw = testLegs.map(() => 0)
     const totalWeight = testLegs.reduce((acc, l) => acc + Math.max(1, l.weight), 0)
     const counts: Record<string, number> = Object.fromEntries(testLegs.map((l) => [l.id, 0]))
@@ -2073,13 +2108,35 @@ export const api = {
       cw[best] -= totalWeight
       counts[testLegs[best].id] += 1
     }
+    const bytesPerStream = effPayloadKib * 1024 * 2
+    const elapsedMs = 42
+    const perLegBytes: Record<string, number> = {}
+    const perLegBps: Record<string, number> = {}
+    let totalBytes = 0
+    for (const l of testLegs) {
+      const b = counts[l.id] * bytesPerStream
+      perLegBytes[l.id] = b
+      perLegBps[l.id] = Math.round((b * 1000) / elapsedMs)
+      totalBytes += b
+    }
+    const normVals = testLegs.map((l) => perLegBytes[l.id] / Math.max(1, l.weight))
+    const sum = normVals.reduce((a, b) => a + b, 0)
+    const sumSq = normVals.reduce((a, b) => a + b * b, 0)
+    const fairnessIndex =
+      sum > 0 && sumSq > 0 ? Math.round(((sum * sum) / (normVals.length * sumSq)) * 1000) / 1000 : 0
     return {
       totalStreams,
       succeededStreams: totalStreams,
-      elapsedMs: 42,
+      elapsedMs,
       perLegStreams: counts,
-      detail: `${enabled.length >= 2 ? '已按当前启用线路权重' : '已使用双路模拟支路'}完成 8 线程隔离回环自检（成功 8/8，分发：${Object.entries(counts)
-        .map(([k, v]) => `${k}: ${v}`)
+      perLegBytes,
+      perLegBps,
+      totalBytes,
+      aggregateBps: Math.round((totalBytes * 1000) / elapsedMs),
+      fairnessIndex,
+      payloadKibPerStream: effPayloadKib,
+      detail: `${enabled.length >= 2 ? '已按当前启用线路权重' : '已使用双路模拟支路'}完成 ${totalStreams} 线程隔离回环压测（成功 ${totalStreams}/${totalStreams}，公平度 ${fairnessIndex.toFixed(3)}，分发：${Object.entries(counts)
+        .map(([k, v]) => `${k}: ${v} 流/${((perLegBytes[k] ?? 0) / 1024).toFixed(1)} KiB`)
         .join('，')}）`
     }
   },
@@ -2101,7 +2158,9 @@ export const api = {
     const next: OverlayMeshConfig = {
       ...mockOverlayMeshConfig,
       managedEasytierEnabled: running,
-      ...(running ? { enabled: true, mode: 'single_tun_userspace' as const } : {})
+      ...(running
+        ? { enabled: true, easytierCoexistEnabled: true, mode: 'single_tun_userspace' as const }
+        : {})
     }
     mockOverlayMeshConfig = validateAndNormalizeMockOverlay(next)
     return buildMockOverlayMeshSnapshot()
@@ -2125,6 +2184,155 @@ export const api = {
     if (isTauriEnv()) return tauriInvoke('preview_overlay_yaml_rules_cmd', { config: config ?? null })
     const target = config ? validateAndNormalizeMockOverlay(config) : mockOverlayMeshConfig
     return buildMockOverlayRules(target)
+  },
+
+  async startEasytierInstance(networkId: string): Promise<OverlayMeshSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('start_easytier_instance_cmd', { networkId })
+    const cleanId = networkId.trim()
+    const profile = (mockOverlayMeshConfig.easytierNetworks ?? []).find((n) => n.id === cleanId)
+    if (!profile) throw new Error(`未找到 EasyTier 网络配置: ${cleanId}`)
+    mockEasytierRunningIds.add(cleanId)
+    mockOverlayMeshConfig = {
+      ...mockOverlayMeshConfig,
+      easytierActiveNetworkId: cleanId
+    }
+    return buildMockOverlayMeshSnapshot()
+  },
+
+  async stopEasytierInstance(networkId: string): Promise<OverlayMeshSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('stop_easytier_instance_cmd', { networkId })
+    mockEasytierRunningIds.delete(networkId.trim())
+    return buildMockOverlayMeshSnapshot()
+  },
+
+  async startEasytierConfigServer(serverUrl: string): Promise<OverlayMeshSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('start_easytier_config_server_cmd', { serverUrl })
+    const trimmed = serverUrl.trim()
+    if (trimmed) {
+      if (trimmed.startsWith('-') || /[\s;`]/.test(trimmed)) {
+        throw new Error('配置服务器地址包含非法字符')
+      }
+      if (trimmed.includes('://') && !/^(udp|tcp|ws|wss):\/\/.+/i.test(trimmed)) {
+        throw new Error('配置服务器仅支持 udp/tcp/ws/wss 协议或纯用户名')
+      }
+      mockOverlayMeshConfig = {
+        ...mockOverlayMeshConfig,
+        easytierConfigServer: trimmed,
+        easytierConfigServerEnabled: true
+      }
+      mockEasytierConfigServerRunning = true
+    } else {
+      mockOverlayMeshConfig = {
+        ...mockOverlayMeshConfig,
+        easytierConfigServer: '',
+        easytierConfigServerEnabled: false
+      }
+      mockEasytierConfigServerRunning = false
+    }
+    return buildMockOverlayMeshSnapshot()
+  },
+
+  async stopEasytierConfigServer(): Promise<OverlayMeshSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('stop_easytier_config_server_cmd')
+    mockOverlayMeshConfig = {
+      ...mockOverlayMeshConfig,
+      easytierConfigServerEnabled: false
+    }
+    mockEasytierConfigServerRunning = false
+    return buildMockOverlayMeshSnapshot()
+  },
+
+  async getEasytierVpnPortal(networkId: string): Promise<EasyTierVpnPortalStatus> {
+    if (isTauriEnv()) return tauriInvoke('get_easytier_vpn_portal_cmd', { networkId })
+    const prof = (mockOverlayMeshConfig.easytierNetworks ?? []).find((n) => n.id === networkId)
+    const listen = prof?.vpnPortal.wireguardListen || '0.0.0.0:22022'
+    return {
+      vpnType: 'wireguard',
+      listener: listen,
+      clients: [
+        {
+          name: 'demo-mobile',
+          virtualIp: '10.144.144.100/32',
+          state: 'online',
+          endpoint: '203.0.113.25:51820',
+          tunnelIp: '10.144.144.100',
+          groups: ['member'],
+          clientConfig: [
+            '[Interface]',
+            'PrivateKey = <DEMO_PRIVATE_KEY_PLACEHOLDER>',
+            'Address = 10.144.144.100/32',
+            'DNS = 10.144.144.1',
+            '',
+            '[Peer]',
+            'PublicKey = <DEMO_PUBLIC_KEY_PLACEHOLDER>',
+            'AllowedIPs = 10.144.144.0/24',
+            `Endpoint = 203.0.113.10:${listen.split(':').pop() || '22022'}`,
+            'PersistentKeepalive = 25'
+          ].join('\n'),
+          error: null
+        }
+      ]
+    }
+  },
+
+  async renderEasytierToml(profile: EasyTierNetworkProfile): Promise<string> {
+    if (isTauriEnv()) return tauriInvoke('render_easytier_toml_cmd', { profile })
+    return buildMockEasytierToml(profile)
+  },
+
+  async parseEasytierImport(
+    text: string,
+    format: 'toml' | 'cli',
+    baseProfile?: EasyTierNetworkProfile | null
+  ): Promise<EasyTierNetworkProfile> {
+    if (isTauriEnv()) {
+      return tauriInvoke('parse_easytier_import_cmd', {
+        text,
+        format,
+        baseProfile: baseProfile ?? null
+      })
+    }
+    return parseMockEasytierImport(text, format, baseProfile ?? undefined)
+  },
+
+  async checkEasytierRelease(useProxy = false): Promise<EasyTierReleaseInfo> {
+    if (isTauriEnv()) return tauriInvoke('check_easytier_release_cmd', { useProxy })
+    return {
+      currentVersion: '2.6.4',
+      latestVersion: 'v2.6.4',
+      assetName: 'easytier-windows-x86_64-v2.6.4.zip',
+      downloadUrl:
+        'https://github.com/EasyTier/EasyTier/releases/download/v2.6.4/easytier-windows-x86_64-v2.6.4.zip',
+      releaseUrl: 'https://github.com/EasyTier/EasyTier/releases/tag/v2.6.4',
+      hasUpdate: false,
+      assetSha256: null
+    }
+  },
+
+  async installEasytierRelease(params: {
+    downloadUrl: string
+    assetName: string
+    expectedSha256?: string | null
+    useProxy?: boolean
+  }): Promise<string> {
+    if (isTauriEnv()) {
+      return tauriInvoke('install_easytier_release_cmd', {
+        downloadUrl: params.downloadUrl,
+        assetName: params.assetName,
+        expectedSha256: params.expectedSha256 ?? null,
+        useProxy: params.useProxy ?? false
+      })
+    }
+    if (!params.downloadUrl.startsWith('https://github.com/EasyTier/')) {
+      throw new Error('仅允许从 EasyTier 官方 GitHub Release 下载')
+    }
+    return '2.6.4'
+  },
+
+  async tailscaleAction(action: 'up' | 'down'): Promise<OverlayMeshSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('tailscale_action_cmd', { action })
+    mockTailscaleOnline = action === 'up'
+    return buildMockOverlayMeshSnapshot()
   },
 
   async getPacScriptPreview(): Promise<import('../types/sparklex').PacScriptPreview> {
@@ -2468,6 +2676,181 @@ const mockOverrideRendered: Record<string, string> = {}
 const MOCK_SOCKS5_BIND_WARNING =
   '注意：easytier-core --socks5 <port> 仅接受纯端口号（不支持 ip:port），默认无鉴权监听全网卡 0.0.0.0:<port>；在公共或不可信局域网请通过 Windows 防火墙仅放行本机回环或受信任来源。'
 
+function createDefaultMockEasytierProfile(
+  overrides?: Partial<EasyTierNetworkProfile>
+): EasyTierNetworkProfile {
+  return {
+    id: overrides?.id ?? 'default-mesh',
+    instanceName: overrides?.instanceName ?? 'demo-mesh',
+    hostname: overrides?.hostname ?? '',
+    dhcp: overrides?.dhcp ?? true,
+    ipv4: overrides?.ipv4 ?? '10.144.144.2',
+    networkLength: overrides?.networkLength ?? 24,
+    ipv6: overrides?.ipv6 ?? '',
+    networkName: overrides?.networkName ?? 'prismline-home',
+    networkSecret: overrides?.networkSecret ?? 'mock-secret-value',
+    peers: overrides?.peers ?? ['tcp://public.easytier.top:11010'],
+    listeners: overrides?.listeners ?? [
+      'tcp://0.0.0.0:11010',
+      'udp://0.0.0.0:11010',
+      'wg://0.0.0.0:11011',
+      'ws://0.0.0.0:11011/',
+      'wss://0.0.0.0:11012/'
+    ],
+    mappedListeners: overrides?.mappedListeners ?? [],
+    exitNodes: overrides?.exitNodes ?? [],
+    routes: overrides?.routes ?? [],
+    proxyNetworks: overrides?.proxyNetworks ?? [],
+    portForwards: overrides?.portForwards ?? [],
+    socks5Proxy: overrides?.socks5Proxy ?? '',
+    rpcPortalPort: overrides?.rpcPortalPort ?? 0,
+    tcpWhitelist: overrides?.tcpWhitelist ?? [],
+    udpWhitelist: overrides?.udpWhitelist ?? [],
+    stunServers: overrides?.stunServers ?? [],
+    vpnPortal: overrides?.vpnPortal ?? {
+      enabled: false,
+      wireguardListen: '0.0.0.0:22022',
+      wireguardPrivateKey: '',
+      clients: []
+    },
+    acl: overrides?.acl ?? {
+      enabled: false,
+      groupDeclares: [],
+      groupMembers: [],
+      chains: []
+    },
+    flags: overrides?.flags ?? {
+      defaultProtocol: 'tcp',
+      devName: '',
+      mtu: 1380,
+      enableEncryption: true,
+      encryptionAlgorithm: 'aes-gcm',
+      enableIpv6: true,
+      latencyFirst: false,
+      enableExitNode: false,
+      noTun: false,
+      useSmoltcp: false,
+      relayNetworkWhitelist: '*',
+      disableP2p: false,
+      p2pOnly: false,
+      relayAllPeerRpc: false,
+      disableUdpHolePunching: false,
+      disableTcpHolePunching: false,
+      disableSymHolePunching: false,
+      multiThread: true,
+      multiThreadCount: 2,
+      dataCompressAlgo: 'None',
+      bindDevice: true,
+      enableKcpProxy: false,
+      disableKcpInput: false,
+      disableRelayKcp: false,
+      enableQuicProxy: false,
+      disableQuicInput: false,
+      disableRelayQuic: false,
+      proxyForwardBySystem: false,
+      acceptDns: false,
+      privateMode: false,
+      disableUpnp: false,
+      disableRelayData: false,
+      enableUdpBroadcastRelay: false,
+      enableUdpFec: false,
+      instanceRecvBpsLimit: 0
+    },
+    autoStart: overrides?.autoStart ?? false,
+    rawTomlOverride: overrides?.rawTomlOverride ?? null
+  }
+}
+
+function buildMockEasytierToml(profile: EasyTierNetworkProfile): string {
+  const lines = [
+    `instance_name = ${JSON.stringify(profile.instanceName || profile.networkName)}`,
+    `instance_id = ${JSON.stringify(profile.id)}`,
+    `dhcp = ${profile.dhcp}`,
+    ...(profile.ipv4 ? [`ipv4 = ${JSON.stringify(`${profile.ipv4}/${profile.networkLength || 24}`)}`] : []),
+    ...(profile.hostname ? [`hostname = ${JSON.stringify(profile.hostname)}`] : []),
+    `listeners = ${JSON.stringify(profile.listeners)}`,
+    '',
+    '[network_identity]',
+    `network_name = ${JSON.stringify(profile.networkName)}`,
+    `network_secret = ${JSON.stringify(profile.networkSecret)}`,
+    '',
+    ...profile.peers.flatMap((uri) => ['[[peer]]', `uri = ${JSON.stringify(uri)}`, '']),
+    ...profile.proxyNetworks.flatMap((pn) => [
+      '[[proxy_network]]',
+      `cidr = ${JSON.stringify(pn.cidr)}`,
+      ...(pn.mappedCidr ? [`mapped_cidr = ${JSON.stringify(pn.mappedCidr)}`] : []),
+      ''
+    ]),
+    ...profile.portForwards.flatMap((pf) => [
+      '[[port_forward]]',
+      `proto = ${JSON.stringify(pf.proto)}`,
+      `bind_addr = ${JSON.stringify(pf.bindAddr)}`,
+      `dst_addr = ${JSON.stringify(pf.dstAddr)}`,
+      ''
+    ]),
+    '[flags]',
+    `default_protocol = ${JSON.stringify(profile.flags.defaultProtocol)}`,
+    `mtu = ${profile.flags.mtu}`,
+    `enable_encryption = ${profile.flags.enableEncryption}`,
+    `enable_ipv6 = ${profile.flags.enableIpv6}`,
+    `latency_first = ${profile.flags.latencyFirst}`,
+    `no_tun = ${profile.flags.noTun}`,
+    `disable_p2p = ${profile.flags.disableP2p}`,
+    `p2p_only = ${profile.flags.p2pOnly}`,
+    `enable_kcp_proxy = ${profile.flags.enableKcpProxy}`,
+    `enable_quic_proxy = ${profile.flags.enableQuicProxy}`,
+    `data_compress_algo = ${JSON.stringify(profile.flags.dataCompressAlgo)}`
+  ]
+  return lines.join('\n')
+}
+
+function parseMockEasytierImport(
+  text: string,
+  format: 'toml' | 'cli',
+  base?: EasyTierNetworkProfile
+): EasyTierNetworkProfile {
+  const next = structuredClone(base ?? createDefaultMockEasytierProfile())
+  if (format === 'cli') {
+    const tokens = text.trim().split(/\s+/).filter(Boolean)
+    const peers: string[] = []
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]
+      if ((tok === '--network-name') && tokens[i + 1]) next.networkName = tokens[++i]
+      else if ((tok === '--network-secret') && tokens[i + 1]) next.networkSecret = tokens[++i]
+      else if ((tok === '-i' || tok === '--ipv4') && tokens[i + 1]) {
+        const [ip, pfx] = tokens[++i].split('/')
+        next.ipv4 = ip
+        next.dhcp = false
+        if (pfx && Number(pfx) >= 8 && Number(pfx) <= 32) next.networkLength = Number(pfx)
+      } else if ((tok === '-p' || tok === '--peers') && tokens[i + 1]) {
+        peers.push(tokens[++i])
+      } else if (tok === '--latency-first') next.flags.latencyFirst = true
+      else if (tok === '--enable-kcp-proxy') next.flags.enableKcpProxy = true
+    }
+    if (peers.length > 0) next.peers = peers
+    return next
+  }
+  const nameMatch = text.match(/network_name\s*=\s*"([^"]*)"/)
+  const secMatch = text.match(/network_secret\s*=\s*"([^"]*)"/)
+  const ipMatch = text.match(/^\s*ipv4\s*=\s*"([^"]*)"/m)
+  const dhcpMatch = text.match(/^\s*dhcp\s*=\s*(true|false)/m)
+  const uriMatches = Array.from(text.matchAll(/uri\s*=\s*"([^"]+)"/g)).map((m) => m[1])
+  if (nameMatch) next.networkName = nameMatch[1]
+  if (secMatch) next.networkSecret = secMatch[1]
+  if (ipMatch) {
+    const [ip, pfx] = ipMatch[1].split('/')
+    next.ipv4 = ip
+    if (pfx && Number(pfx) >= 8 && Number(pfx) <= 32) next.networkLength = Number(pfx)
+  }
+  if (dhcpMatch) next.dhcp = dhcpMatch[1] === 'true'
+  if (uriMatches.length > 0) next.peers = uriMatches
+  return next
+}
+
+const mockEasytierRunningIds = new Set<string>(['default-mesh'])
+let mockEasytierConfigServerRunning = false
+let mockTailscaleOnline = true
+
 let mockOverlayMeshConfig: OverlayMeshConfig = {
   enabled: true,
   mode: 'external_coexist',
@@ -2486,7 +2869,21 @@ let mockOverlayMeshConfig: OverlayMeshConfig = {
   easytierIpv4: '10.144.144.2',
   easytierNetworkName: 'prismline-home',
   easytierNetworkSecret: 'mock-secret-value',
-  easytierPeers: ['tcp://public.easytier.top:11010']
+  easytierPeers: ['tcp://public.easytier.top:11010'],
+  easytierCoexistEnabled: true,
+  tailscaleCoexistEnabled: true,
+  easytierCidrs: ['10.144.144.0/24', '10.126.126.0/24'],
+  easytierDomains: ['+.et.net'],
+  tailscaleCidrs: ['100.64.0.0/10', '100.100.100.100/32', 'fd7a:115c:a1e0::/48'],
+  tailscaleDomains: ['+.ts.net'],
+  easytierRunMode: 'normal',
+  easytierConfigServer: '',
+  easytierConfigServerEnabled: false,
+  easytierMachineId: 'demo-machine-0001',
+  easytierLogLevel: 'info',
+  easytierCliPath: '',
+  easytierActiveNetworkId: 'default-mesh',
+  easytierNetworks: [createDefaultMockEasytierProfile()]
 }
 
 function isMockTailscaleCidr(cidr: string): boolean {
@@ -2631,53 +3028,223 @@ function buildMockOverlayCliPreview(cfg: OverlayMeshConfig): string {
   return parts.join(' ')
 }
 
-function buildMockOverlayRules(cfg: OverlayMeshConfig): string[] {
-  if (!cfg.enabled) return []
+function mockEffectiveEasytierCidrs(cfg: OverlayMeshConfig): string[] {
+  if (cfg.easytierCidrs && cfg.easytierCidrs.length > 0) return cfg.easytierCidrs
+  return cfg.virtualCidrs.filter((c) => !isMockTailscaleCidr(c))
+}
+
+function mockEffectiveTailscaleCidrs(cfg: OverlayMeshConfig): string[] {
+  if (cfg.tailscaleCidrs && cfg.tailscaleCidrs.length > 0) return cfg.tailscaleCidrs
+  return cfg.virtualCidrs.filter((c) => isMockTailscaleCidr(c))
+}
+
+function mockEffectiveEasytierDomains(cfg: OverlayMeshConfig): string[] {
+  if (cfg.easytierDomains && cfg.easytierDomains.length > 0) return cfg.easytierDomains
+  return cfg.meshDomains.filter((d) => mockDomainToSuffix(d) === 'et.net' || mockDomainToSuffix(d).endsWith('.et.net'))
+}
+
+function mockEffectiveTailscaleDomains(cfg: OverlayMeshConfig): string[] {
+  if (cfg.tailscaleDomains && cfg.tailscaleDomains.length > 0) return cfg.tailscaleDomains
+  return cfg.meshDomains.filter((d) => {
+    const suf = mockDomainToSuffix(d)
+    return !(suf === 'et.net' || suf.endsWith('.et.net'))
+  })
+}
+
+function buildMockEasytierRules(cfg: OverlayMeshConfig): string[] {
+  const on = cfg.easytierCoexistEnabled ?? cfg.enabled
+  if (!on) return []
   const rules: string[] = []
-  if (cfg.mode === 'single_tun_userspace') {
-    for (const proc of ['easytier-core.exe', 'tailscaled.exe', 'tailscale-ipn.exe']) {
-      rules.push(`PROCESS-NAME,${proc},DIRECT`)
-    }
-    for (const cidr of cfg.virtualCidrs) {
-      const kind = cidr.includes(':') ? 'IP-CIDR6' : 'IP-CIDR'
-      const target = isMockTailscaleCidr(cidr) ? 'DIRECT' : OVERLAY_OUTBOUND_NAME
-      rules.push(`${kind},${cidr},${target},no-resolve`)
-    }
-    for (const dom of cfg.meshDomains) {
-      const suf = mockDomainToSuffix(dom)
-      const target = suf === 'et.net' || suf.endsWith('.et.net') ? OVERLAY_OUTBOUND_NAME : 'DIRECT'
-      rules.push(`DOMAIN-SUFFIX,${suf},${target}`)
-    }
-  } else {
-    for (const proc of ['easytier-core.exe', 'easytier-gui.exe', 'tailscaled.exe', 'tailscale-ipn.exe']) {
-      rules.push(`PROCESS-NAME,${proc},DIRECT`)
-    }
-    for (const cidr of cfg.virtualCidrs) {
-      const kind = cidr.includes(':') ? 'IP-CIDR6' : 'IP-CIDR'
-      rules.push(`${kind},${cidr},DIRECT,no-resolve`)
-    }
-    for (const dom of cfg.meshDomains) {
-      rules.push(`DOMAIN-SUFFIX,${mockDomainToSuffix(dom)},DIRECT`)
-    }
+  const isModeA = cfg.mode === 'single_tun_userspace'
+  const procs = isModeA ? ['easytier-core.exe'] : ['easytier-core.exe', 'easytier-gui.exe']
+  for (const proc of procs) rules.push(`PROCESS-NAME,${proc},DIRECT`)
+  const target = isModeA ? OVERLAY_OUTBOUND_NAME : 'DIRECT'
+  for (const cidr of mockEffectiveEasytierCidrs(cfg)) {
+    const kind = cidr.includes(':') ? 'IP-CIDR6' : 'IP-CIDR'
+    rules.push(`${kind},${cidr},${target},no-resolve`)
+  }
+  for (const dom of mockEffectiveEasytierDomains(cfg)) {
+    rules.push(`DOMAIN-SUFFIX,${mockDomainToSuffix(dom)},${target}`)
   }
   return rules
 }
 
+function buildMockTailscaleRules(cfg: OverlayMeshConfig): string[] {
+  const on = cfg.tailscaleCoexistEnabled ?? cfg.enabled
+  if (!on) return []
+  const rules: string[] = []
+  for (const proc of ['tailscaled.exe', 'tailscale-ipn.exe']) {
+    rules.push(`PROCESS-NAME,${proc},DIRECT`)
+  }
+  for (const cidr of mockEffectiveTailscaleCidrs(cfg)) {
+    const kind = cidr.includes(':') ? 'IP-CIDR6' : 'IP-CIDR'
+    rules.push(`${kind},${cidr},DIRECT,no-resolve`)
+  }
+  for (const dom of mockEffectiveTailscaleDomains(cfg)) {
+    rules.push(`DOMAIN-SUFFIX,${mockDomainToSuffix(dom)},DIRECT`)
+  }
+  return rules
+}
+
+function buildMockOverlayRules(cfg: OverlayMeshConfig): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const line of [...buildMockEasytierRules(cfg), ...buildMockTailscaleRules(cfg)]) {
+    if (!seen.has(line)) {
+      seen.add(line)
+      out.push(line)
+    }
+  }
+  return out
+}
+
 function buildMockOverlayMeshSnapshot(): OverlayMeshSnapshot {
   const managedRunning =
-    mockOverlayMeshConfig.enabled &&
+    (mockOverlayMeshConfig.easytierCoexistEnabled ?? mockOverlayMeshConfig.enabled) &&
     mockOverlayMeshConfig.mode === 'single_tun_userspace' &&
     mockOverlayMeshConfig.managedEasytierEnabled
+  const networks = mockOverlayMeshConfig.easytierNetworks ?? [createDefaultMockEasytierProfile()]
+  const easytierInstances: EasyTierInstanceRuntime[] = networks.map((net) => {
+    const running = mockEasytierRunningIds.has(net.id)
+    return {
+      networkId: net.id,
+      running,
+      runMode: mockOverlayMeshConfig.easytierRunMode || 'normal',
+      pid: running ? 28410 : null,
+      rpcPort: running ? 15888 : null,
+      upBps: running ? 1420 : 0,
+      downBps: running ? 310 : 0,
+      txTotalBytes: running ? 10_800_000 : 0,
+      rxTotalBytes: running ? 369_000 : 0,
+      nodeDetail: running
+        ? {
+            peerId: 'demo-local-peer',
+            devName: 'et_mesh0',
+            virtualIpv4: `${net.ipv4 || '10.144.144.2'}/${net.networkLength || 24}`,
+            virtualIpv6: '',
+            hostname: net.hostname || 'demo-workstation',
+            version: '2.6.4',
+            publicIpv4: '203.0.113.10',
+            publicIpv6: '',
+            localIpv4s: ['192.168.1.102'],
+            localIpv6s: [],
+            udpNatType: 'PortRestricted',
+            tcpNatType: 'NoPat',
+            listeners: net.listeners,
+            proxyCidrs: net.proxyNetworks.map((p) => p.cidr)
+          }
+        : null,
+      peers: running
+        ? [
+            {
+              cidr: `${net.ipv4 || '10.144.144.2'}/${net.networkLength || 24}`,
+              ipv4: net.ipv4 || '10.144.144.2',
+              hostname: net.hostname || 'demo-workstation',
+              cost: 'Local',
+              tunnelProto: '-',
+              latMs: '-',
+              rxBytesText: '-',
+              txBytesText: '-',
+              rxBytes: 0,
+              txBytes: 0,
+              lossRate: '-',
+              natType: 'PortRestricted',
+              version: '2.6.4',
+              peerId: 'demo-local-peer'
+            },
+            {
+              cidr: '10.144.144.1/24',
+              ipv4: '10.144.144.1',
+              hostname: 'demo-relay-01',
+              cost: 'p2p',
+              tunnelProto: 'tcp,ws,udp',
+              latMs: '24ms',
+              rxBytesText: '360.3 KiB',
+              txBytesText: '10.3 MiB',
+              rxBytes: 368_947,
+              txBytes: 10_800_332,
+              lossRate: '0%',
+              natType: 'NoPat',
+              version: '2.6.4',
+              peerId: 'demo-peer-1'
+            },
+            {
+              cidr: '10.144.144.3/24',
+              ipv4: '10.144.144.3',
+              hostname: 'demo-nas-01',
+              cost: 'p2p',
+              tunnelProto: 'tcp6',
+              latMs: '18ms',
+              rxBytesText: '1.1 MiB',
+              txBytesText: '23.3 MiB',
+              rxBytes: 1_153_433,
+              txBytes: 24_431_820,
+              lossRate: '0%',
+              natType: 'Symmetric',
+              version: '2.6.4',
+              peerId: 'demo-peer-2'
+            }
+          ]
+        : [],
+      events: running
+        ? [
+            '[info] EasyTier core initialized (demo-mesh)',
+            '[info] Listener active: tcp://0.0.0.0:11010, udp://0.0.0.0:11010',
+            '[info] Connected to peer demo-relay-01 (p2p, 24ms)'
+          ]
+        : [],
+      lastError: null
+    }
+  })
+  const tailscalePeers = [
+    {
+      id: 'ts-node-1',
+      hostname: 'home-nas.ts.net',
+      virtualIp: '100.88.12.5',
+      provider: 'tailscale',
+      online: mockTailscaleOnline,
+      relayOrDirect: '直连 P2P',
+      lastPingMs: null
+    },
+    {
+      id: 'ts-node-2',
+      hostname: 'sg-vps.ts.net',
+      virtualIp: '100.96.44.18',
+      provider: 'tailscale',
+      online: mockTailscaleOnline,
+      relayOrDirect: 'DERP sin',
+      lastPingMs: null
+    }
+  ]
+  const tailscaleSelf: TailscaleSelfInfo = {
+    hostname: 'demo-workstation',
+    dnsName: 'demo-workstation.example.ts.net.',
+    tailscaleIps: ['100.88.12.1', 'fd7a:115c:a1e0::1'],
+    online: mockTailscaleOnline,
+    magicDnsSuffix: 'example.ts.net',
+    backendState: mockTailscaleOnline ? 'Running' : 'Stopped',
+    version: '1.80.0',
+    exitNodeStatus: null
+  }
   return {
     config: structuredClone(mockOverlayMeshConfig),
     detectedEasytierNics: ['et_mesh0'],
     detectedTailscaleNics: ['Tailscale'],
     externalEasytierRunning: true,
-    externalTailscaleRunning: true,
+    externalTailscaleRunning: mockTailscaleOnline,
     detectedEasytierBin: 'C:\\Program Files\\EasyTier\\easytier-core.exe',
+    detectedEasytierCliBin: 'C:\\Program Files\\EasyTier\\easytier-cli.exe',
     detectedTailscaleBin: 'C:\\Program Files\\Tailscale\\tailscale.exe',
+    easytierVersion: '2.6.4',
     managedEasytierRunning: managedRunning,
     managedEasytierPid: managedRunning ? 24180 : null,
+    easytierInstances,
+    easytierConfigServerRunning: mockEasytierConfigServerRunning,
+    easytierConfigServerPid: mockEasytierConfigServerRunning ? 29110 : null,
+    easytierConfigServerRpcPort: mockEasytierConfigServerRunning ? 15889 : null,
+    easytierConfigServerRuntime: null,
+    tailscaleSelf,
+    tailscalePeers,
     cliPreview: buildMockOverlayCliPreview(mockOverlayMeshConfig),
     socks5BindWarning: MOCK_SOCKS5_BIND_WARNING,
     windowsNetworkProfile: 'private',
@@ -2689,24 +3256,7 @@ function buildMockOverlayMeshSnapshot(): OverlayMeshSnapshot {
       `netsh advfirewall firewall add rule name="Prismline EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=UDP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`
     ].join('\n'),
     peers: [
-      {
-        id: 'ts-node-1',
-        hostname: 'home-nas.ts.net',
-        virtualIp: '100.88.12.5',
-        provider: 'tailscale',
-        online: true,
-        relayOrDirect: '直连 P2P',
-        lastPingMs: null
-      },
-      {
-        id: 'ts-node-2',
-        hostname: 'sg-vps.ts.net',
-        virtualIp: '100.96.44.18',
-        provider: 'tailscale',
-        online: true,
-        relayOrDirect: 'DERP sin',
-        lastPingMs: null
-      },
+      ...tailscalePeers,
       {
         id: 'et-nic-et_mesh0',
         hostname: 'EasyTier 适配器 (et_mesh0)',
@@ -2718,6 +3268,8 @@ function buildMockOverlayMeshSnapshot(): OverlayMeshSnapshot {
       }
     ],
     injectedRulesPreview: buildMockOverlayRules(mockOverlayMeshConfig),
+    easytierInjectedRulesPreview: buildMockEasytierRules(mockOverlayMeshConfig),
+    tailscaleInjectedRulesPreview: buildMockTailscaleRules(mockOverlayMeshConfig),
     lastError: null
   }
 }
@@ -2725,9 +3277,17 @@ function buildMockOverlayMeshSnapshot(): OverlayMeshSnapshot {
 let mockLinkAggConfig: LinkAggregationConfig = {
   enabled: false,
   listenPort: 17901,
-  scheduler: 'anti_starvation',
+  scheduler: 'adaptive_balanced',
   failoverRetries: 2,
+  quarantineThreshold: 3,
   quarantineSecs: 12,
+  heavyFlowThresholdKib: 64,
+  dialTimeoutMs: 4000,
+  strictSourceBind: true,
+  skipUnsupportedIpFamily: true,
+  udpRelayEnabled: true,
+  autoRefreshNics: true,
+  nicRefreshIntervalSecs: 3,
   legs: [
     {
       id: 'wlan_main',
@@ -2737,6 +3297,8 @@ let mockLinkAggConfig: LinkAggregationConfig = {
       mode: 'direct',
       proxyName: '',
       weight: 10,
+      maxActiveFlows: 0,
+      role: 'primary',
       enabled: true
     },
     {
@@ -2747,6 +3309,8 @@ let mockLinkAggConfig: LinkAggregationConfig = {
       mode: 'direct',
       proxyName: '',
       weight: 10,
+      maxActiveFlows: 0,
+      role: 'primary',
       enabled: true
     }
   ]
@@ -2763,6 +3327,9 @@ function buildMockLinkAggSnapshot(): LinkAggregationSnapshot {
       downBps: 2_640_000,
       rxBytes: 12_400_000,
       txBytes: 3_100_000,
+      ipv4: '192.168.1.102',
+      ipv6: null,
+      linkSpeedMbps: 1200,
       history: [],
       minuteHistory: []
     },
@@ -2775,20 +3342,26 @@ function buildMockLinkAggSnapshot(): LinkAggregationSnapshot {
       downBps: 1_920_000,
       rxBytes: 9_800_000,
       txBytes: 2_200_000,
+      ipv4: '192.168.2.102',
+      ipv6: null,
+      linkSpeedMbps: 1000,
       history: [],
       minuteHistory: []
     }
   ]
   const legs = mockLinkAggConfig.legs.map((l, idx) => ({
     ...l,
+    resolvedIfIndex: l.ifIndex,
     connected: l.mode === 'proxy' ? Boolean(l.proxyName) : availableNics.some((n) => n.ifIndex === l.ifIndex || n.alias === l.nicAlias),
     ipv4: l.mode === 'direct' ? `192.168.${idx + 1}.102` : null,
     ipv6: null,
+    linkSpeedMbps: l.mode === 'direct' ? (idx === 0 ? 1200 : 1000) : null,
     upBps: mockLinkAggConfig.enabled && l.enabled ? 120_000 + idx * 45_000 : 0,
     downBps: mockLinkAggConfig.enabled && l.enabled ? 1_850_000 + idx * 320_000 : 0,
     totalTxBytes: 1_240_000 + idx * 420_000,
     totalRxBytes: 14_600_000 + idx * 2_800_000,
     activeFlows: mockLinkAggConfig.enabled && l.enabled ? 2 + idx : 0,
+    transferringFlows: mockLinkAggConfig.enabled && l.enabled ? 1 + idx : 0,
     heavyFlows: mockLinkAggConfig.enabled && l.enabled && idx === 0 ? 1 : 0,
     ewmaRttMs: mockLinkAggConfig.enabled && l.enabled ? 24 + idx * 9 : null,
     consecutiveFailures: 0,

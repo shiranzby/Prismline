@@ -109,6 +109,9 @@ pub struct PhysicalNicSample {
     pub is_physical: bool,
     pub connected: bool,
     pub description: String,
+    pub ipv4: Option<Ipv4Addr>,
+    pub ipv6: Option<Ipv6Addr>,
+    pub link_speed_mbps: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -548,6 +551,102 @@ mod win_sockets {
         (map, adapters)
     }
 
+    pub fn collect_nic_ipv4_by_index() -> HashMap<u32, Ipv4Addr> {
+        let mut map = HashMap::new();
+        let mut size: u32 = 0;
+        let first = unsafe { GetIpAddrTable(None, &mut size, false) };
+        if first != ERROR_INSUFFICIENT_BUFFER || size == 0 {
+            return map;
+        }
+        let word_len = (size as usize)
+            .div_ceil(std::mem::size_of::<u32>())
+            .max(1);
+        let mut words = vec![0u32; word_len];
+        let mut actual_size =
+            u32::try_from(words.len() * std::mem::size_of::<u32>()).unwrap_or(size);
+        let rc = unsafe {
+            GetIpAddrTable(
+                Some(words.as_mut_ptr() as *mut MIB_IPADDRTABLE),
+                &mut actual_size,
+                false,
+            )
+        };
+        if rc != 0 {
+            return map;
+        }
+        parse_tcp_listener_rows::<MIB_IPADDRROW_XP>(
+            &words,
+            actual_size as usize,
+            std::mem::offset_of!(MIB_IPADDRTABLE, table),
+            |row| {
+                let ip = Ipv4Addr::from(row.dwAddr.to_ne_bytes());
+                let o = ip.octets();
+                if ip.is_unspecified()
+                    || ip.is_loopback()
+                    || ip.is_multicast()
+                    || (o[0] == 169 && o[1] == 254)
+                {
+                    return;
+                }
+                map.entry(row.dwIndex).or_insert(ip);
+            },
+        );
+        map
+    }
+
+    pub fn collect_nic_ipv6_by_index() -> HashMap<u32, Ipv6Addr> {
+        use windows::Win32::NetworkManagement::IpHelper::{
+            GetUnicastIpAddressTable, MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE,
+        };
+        use windows::Win32::Networking::WinSock::ADDRESS_FAMILY;
+
+        struct UnicastTableGuard(*mut MIB_UNICASTIPADDRESS_TABLE);
+        impl Drop for UnicastTableGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe {
+                        FreeMibTable(self.0.cast());
+                    }
+                }
+            }
+        }
+
+        let mut map = HashMap::new();
+        let mut table_ptr: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
+        let rc = unsafe { GetUnicastIpAddressTable(ADDRESS_FAMILY(AF_INET6 as u16), &mut table_ptr) };
+        if rc.0 != 0 || table_ptr.is_null() {
+            return map;
+        }
+        let _guard = UnicastTableGuard(table_ptr);
+        unsafe {
+            let num = (*table_ptr).NumEntries as usize;
+            let max_rows = (isize::MAX as usize) / std::mem::size_of::<MIB_UNICASTIPADDRESS_ROW>();
+            if num > max_rows {
+                return map;
+            }
+            let rows_ptr =
+                std::ptr::addr_of!((*table_ptr).Table).cast::<MIB_UNICASTIPADDRESS_ROW>();
+            let slice = std::slice::from_raw_parts(rows_ptr, num);
+            for row in slice {
+                if row.Address.si_family != ADDRESS_FAMILY(AF_INET6 as u16) {
+                    continue;
+                }
+                let octets = row.Address.Ipv6.sin6_addr.u.Byte;
+                let ip = Ipv6Addr::from(octets);
+                let is_global_unicast = (ip.segments()[0] & 0xe000) == 0x2000;
+                if is_global_unicast
+                    && !ip.is_loopback()
+                    && !ip.is_unspecified()
+                    && !ip.is_multicast()
+                    && !ip.is_unicast_link_local()
+                {
+                    map.entry(row.InterfaceIndex).or_insert(ip);
+                }
+            }
+        }
+        map
+    }
+
     pub fn collect_physical_nic_counters() -> Vec<PhysicalNicSample> {
         struct MibTableGuard(*mut MIB_IF_TABLE2);
         impl Drop for MibTableGuard {
@@ -561,6 +660,8 @@ mod win_sockets {
         }
 
         let mut out = Vec::new();
+        let ipv4_map = collect_nic_ipv4_by_index();
+        let ipv6_map = collect_nic_ipv6_by_index();
         let mut table_ptr: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
         let rc = unsafe { GetIfTable2(&mut table_ptr) };
         if rc.0 != 0 || table_ptr.is_null() {
@@ -569,7 +670,7 @@ mod win_sockets {
         let _guard = MibTableGuard(table_ptr);
 
         let mut alias_counts: HashMap<String, usize> = HashMap::new();
-        let mut raw_rows: Vec<(u32, String, String, u64, u64, bool, bool)> = Vec::new();
+        let mut raw_rows: Vec<(u32, String, String, u64, u64, bool, bool, Option<u64>)> = Vec::new();
 
         unsafe {
             let num = (*table_ptr).NumEntries as usize;
@@ -610,6 +711,14 @@ mod win_sockets {
                     // Hide dead disconnected zero-traffic adapters and idle pseudo-adapters
                     continue;
                 }
+                let link_speed_mbps = if connected
+                    && row.TransmitLinkSpeed > 0
+                    && row.TransmitLinkSpeed != u64::MAX
+                {
+                    Some((row.TransmitLinkSpeed / 1_000_000).max(1))
+                } else {
+                    None
+                };
                 raw_rows.push((
                     row.InterfaceIndex,
                     alias,
@@ -618,11 +727,12 @@ mod win_sockets {
                     row.OutOctets,
                     is_physical,
                     connected,
+                    link_speed_mbps,
                 ));
             }
         }
 
-        for (if_index, alias, description, rx_bytes, tx_bytes, is_physical, connected) in raw_rows {
+        for (if_index, alias, description, rx_bytes, tx_bytes, is_physical, connected, link_speed_mbps) in raw_rows {
             let final_alias = if alias_counts.get(&alias).copied().unwrap_or(0) > 1 {
                 format!("{} (#{})", alias, if_index)
             } else {
@@ -636,6 +746,9 @@ mod win_sockets {
                 is_physical,
                 connected,
                 description,
+                ipv4: ipv4_map.get(&if_index).copied(),
+                ipv6: ipv6_map.get(&if_index).copied(),
+                link_speed_mbps,
             });
         }
         out.sort_by(|a, b| {
@@ -1178,6 +1291,50 @@ pub fn collect_physical_nic_counters() -> Vec<PhysicalNicSample> {
     {
         Vec::new()
     }
+}
+
+pub fn resolve_live_nic_binding_from_samples(
+    samples: &[PhysicalNicSample],
+    if_index: u32,
+    nic_alias: &str,
+) -> Option<PhysicalNicSample> {
+    if if_index > 0 {
+        if let Some(hit) = samples.iter().find(|s| s.connected && s.if_index == if_index) {
+            return Some(hit.clone());
+        }
+    }
+    let clean_alias = nic_alias.trim();
+    if !clean_alias.is_empty() {
+        let lower = clean_alias.to_ascii_lowercase();
+        let base_alias = lower
+            .rsplit_once(" (#")
+            .map(|(a, _)| a.trim())
+            .unwrap_or(&lower);
+        if let Some(hit) = samples
+            .iter()
+            .find(|s| s.connected && s.is_physical && s.alias.to_ascii_lowercase() == lower)
+        {
+            return Some(hit.clone());
+        }
+        if let Some(hit) = samples.iter().find(|s| {
+            s.connected
+                && s.is_physical
+                && s.alias
+                    .to_ascii_lowercase()
+                    .rsplit_once(" (#")
+                    .map(|(a, _)| a.trim())
+                    .unwrap_or(&s.alias.to_ascii_lowercase())
+                    == base_alias
+        }) {
+            return Some(hit.clone());
+        }
+    }
+    None
+}
+
+pub fn resolve_live_nic_binding(if_index: u32, nic_alias: &str) -> Option<PhysicalNicSample> {
+    let samples = collect_physical_nic_counters();
+    resolve_live_nic_binding_from_samples(&samples, if_index, nic_alias)
 }
 
 /// Fast non-loopback active socket counter without `sysinfo` process enumeration.

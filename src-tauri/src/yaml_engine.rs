@@ -12,7 +12,9 @@ use crate::multipath_mux::{
     is_forbidden_mux_proxy_target, MUX_LEG_LISTENER_PREFIX, MUX_OUTBOUND_NAME,
 };
 use crate::overlay_mesh::{
-    mesh_domain_to_suffix, parse_strict_cidr, preview_overlay_yaml_rules, OVERLAY_OUTBOUND_NAME,
+    effective_easytier_cidrs, effective_easytier_domains, effective_tailscale_cidrs,
+    effective_tailscale_domains, mesh_domain_to_suffix, parse_strict_cidr,
+    preview_overlay_yaml_rules, OVERLAY_OUTBOUND_NAME,
 };
 use crate::rate_limiter::RateLimitPorts;
 
@@ -967,7 +969,7 @@ pub fn build_runtime_yaml_with_extensions(
     }
 
     // Overlay Mesh DNS coexistence (applied AFTER dns_override_protection cleanup so rules survive).
-    let active_overlay = overlay_cfg.filter(|o| o.enabled);
+    let active_overlay = overlay_cfg.filter(|o| o.has_any_coexist_enabled());
     if let Some(ov) = active_overlay {
         let dns_map = get_map_mut(&mut root, "dns");
         let is_fake_ip = dns_map
@@ -980,8 +982,15 @@ pub fn build_runtime_yaml_with_extensions(
                 .and_then(|v| v.as_sequence())
                 .cloned()
                 .unwrap_or_default();
-            for dom in &ov.mesh_domains {
-                if let Some(suf) = mesh_domain_to_suffix(dom) {
+            let mut active_domains = Vec::new();
+            if ov.effective_easytier_coexist_enabled() {
+                active_domains.extend(effective_easytier_domains(ov));
+            }
+            if ov.effective_tailscale_coexist_enabled() {
+                active_domains.extend(effective_tailscale_domains(ov));
+            }
+            for dom in active_domains {
+                if let Some(suf) = mesh_domain_to_suffix(&dom) {
                     let pat = format!("+.{}", suf);
                     if !filters.iter().any(|v| v.as_str().is_some_and(|x| x.eq_ignore_ascii_case(&pat))) {
                         filters.push(s(&pat));
@@ -992,20 +1001,21 @@ pub fn build_runtime_yaml_with_extensions(
                 dns_map.insert(s("fake-ip-filter"), Value::Sequence(filters));
             }
         }
-        let ts_dns = ov.tailscale_dns_server.trim();
-        let has_ts_dom = ov
-            .mesh_domains
-            .iter()
-            .any(|d| mesh_domain_to_suffix(d).is_some_and(|s| s == "ts.net" || s.ends_with(".ts.net")));
-        if has_ts_dom && ts_dns.parse::<IpAddr>().is_ok() {
-            let policy_key = s("nameserver-policy");
-            if !dns_map.contains_key(&policy_key)
-                || !dns_map.get(&policy_key).map(|v| v.is_mapping()).unwrap_or(false)
-            {
-                dns_map.insert(policy_key.clone(), Value::Mapping(Mapping::new()));
-            }
-            if let Some(pmap) = dns_map.get_mut(&policy_key).and_then(|v| v.as_mapping_mut()) {
-                pmap.insert(s("+.ts.net"), s(ts_dns));
+        if ov.effective_tailscale_coexist_enabled() {
+            let ts_dns = ov.tailscale_dns_server.trim();
+            let has_ts_dom = effective_tailscale_domains(ov)
+                .iter()
+                .any(|d| mesh_domain_to_suffix(d).is_some_and(|s| s == "ts.net" || s.ends_with(".ts.net")));
+            if has_ts_dom && ts_dns.parse::<IpAddr>().is_ok() {
+                let policy_key = s("nameserver-policy");
+                if !dns_map.contains_key(&policy_key)
+                    || !dns_map.get(&policy_key).map(|v| v.is_mapping()).unwrap_or(false)
+                {
+                    dns_map.insert(policy_key.clone(), Value::Mapping(Mapping::new()));
+                }
+                if let Some(pmap) = dns_map.get_mut(&policy_key).and_then(|v| v.as_mapping_mut()) {
+                    pmap.insert(s("+.ts.net"), s(ts_dns));
+                }
             }
         }
     }
@@ -1052,9 +1062,16 @@ pub fn build_runtime_yaml_with_extensions(
                 }
             }
         }
-        if let Some(ov) = active_overlay.filter(|o| o.mode == "external_coexist") {
-            for cidr in &ov.virtual_cidrs {
-                if let Ok((_, _, norm)) = parse_strict_cidr(cidr) {
+        if let Some(ov) = active_overlay {
+            let mut ov_cidrs = Vec::new();
+            if ov.effective_easytier_coexist_enabled() && ov.mode == "external_coexist" {
+                ov_cidrs.extend(effective_easytier_cidrs(ov));
+            }
+            if ov.effective_tailscale_coexist_enabled() {
+                ov_cidrs.extend(effective_tailscale_cidrs(ov));
+            }
+            for cidr in ov_cidrs {
+                if let Ok((_, _, norm)) = parse_strict_cidr(&cidr) {
                     if !excludes.iter().any(|v| v.as_str() == Some(norm.as_str())) {
                         excludes.push(s(&norm));
                     }
@@ -1474,7 +1491,9 @@ pub fn build_runtime_yaml_with_extensions(
 
     // Inject _sx_overlay_easytier virtual SOCKS5 outbound in single_tun_userspace mode.
     // Strip any colliding subscription proxy/group with the reserved name so untrusted YAML cannot hijack overlay traffic.
-    if let Some(ov) = active_overlay.filter(|o| o.mode == "single_tun_userspace") {
+    if let Some(ov) = active_overlay
+        .filter(|o| o.effective_easytier_coexist_enabled() && o.mode == "single_tun_userspace")
+    {
         proxies.retain(|p| {
             p.as_mapping()
                 .and_then(|m| m.get(&s("name")))
@@ -1570,22 +1589,29 @@ pub fn build_runtime_yaml_with_extensions(
                 excl.push(s("prismline.exe"));
             }
             if let Some(ov) = active_overlay {
-                let proc_list: &[&str] = if ov.mode == "external_coexist" {
-                    &[
-                        "easytier-core.exe",
-                        "easytier-gui.exe",
-                        "tailscaled.exe",
-                        "tailscale-ipn.exe",
-                    ]
-                } else {
-                    &["easytier-core.exe", "tailscaled.exe", "tailscale-ipn.exe"]
-                };
-                for p in proc_list {
-                    if !excl
-                        .iter()
-                        .any(|v| v.as_str().is_some_and(|x| x.eq_ignore_ascii_case(p)))
-                    {
-                        excl.push(s(p));
+                if ov.effective_easytier_coexist_enabled() {
+                    let et_procs: &[&str] = if ov.mode == "external_coexist" {
+                        &["easytier-core.exe", "easytier-gui.exe"]
+                    } else {
+                        &["easytier-core.exe"]
+                    };
+                    for p in et_procs {
+                        if !excl
+                            .iter()
+                            .any(|v| v.as_str().is_some_and(|x| x.eq_ignore_ascii_case(p)))
+                        {
+                            excl.push(s(p));
+                        }
+                    }
+                }
+                if ov.effective_tailscale_coexist_enabled() {
+                    for p in ["tailscaled.exe", "tailscale-ipn.exe"] {
+                        if !excl
+                            .iter()
+                            .any(|v| v.as_str().is_some_and(|x| x.eq_ignore_ascii_case(p)))
+                        {
+                            excl.push(s(p));
+                        }
                     }
                 }
             }
@@ -1615,7 +1641,9 @@ pub fn build_runtime_yaml_with_extensions(
             reserved_ports.insert(mux.listen_port);
         }
     }
-    if let Some(ov) = active_overlay.filter(|o| o.mode == "single_tun_userspace") {
+    if let Some(ov) = active_overlay
+        .filter(|o| o.effective_easytier_coexist_enabled() && o.mode == "single_tun_userspace")
+    {
         if ov.easytier_socks5_port >= 1024 {
             reserved_ports.insert(ov.easytier_socks5_port);
         }
@@ -3810,7 +3838,7 @@ proxy-groups:
         let mux = LinkAggregationConfig {
             enabled: true,
             listen_port: 17901,
-            scheduler: "anti_starvation".to_string(),
+            scheduler: "adaptive_balanced".to_string(),
             failover_retries: 2,
             quarantine_secs: 12,
             legs: vec![LinkAggregationLeg {
@@ -3821,8 +3849,11 @@ proxy-groups:
                 mode: "proxy".to_string(),
                 proxy_name: "HK-Edge".to_string(),
                 weight: 10,
+                max_active_flows: 0,
+                role: "primary".to_string(),
                 enabled: true,
             }],
+            ..Default::default()
         };
         let out = build_runtime_yaml_with_extensions(
             Some(SAMPLE_YAML),

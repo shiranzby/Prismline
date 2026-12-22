@@ -48,6 +48,19 @@ pub enum ServiceRequest {
         port: u16,
     },
     RemoveFirewallRule,
+    StartEasytier {
+        instance_id: String,
+        bin_path: String,
+        config_path: Option<String>,
+        rpc_port: u16,
+        config_server: Option<String>,
+        machine_id: Option<String>,
+        log_level: String,
+    },
+    StopEasytier {
+        instance_id: String,
+    },
+    GetEasytierStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -600,6 +613,7 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, payload: &[u8]) 
 
 struct ManagedChildState {
     child: Option<Child>,
+    easytier_children: std::collections::HashMap<String, Child>,
 }
 
 fn kill_and_wait_bounded(mut ch: Child, timeout: Duration) {
@@ -639,6 +653,24 @@ impl ManagedChildState {
         if let Some(ch) = self.child.take() {
             kill_and_wait_bounded(ch, Duration::from_secs(5));
         }
+        for (_, ch) in self.easytier_children.drain() {
+            kill_and_wait_bounded(ch, Duration::from_secs(4));
+        }
+    }
+
+    fn poll_easytier_alive(&mut self) -> Vec<(String, u32)> {
+        let mut dead = Vec::new();
+        let mut alive = Vec::new();
+        for (id, ch) in self.easytier_children.iter_mut() {
+            match ch.try_wait() {
+                Ok(None) => alive.push((id.clone(), ch.id())),
+                _ => dead.push(id.clone()),
+            }
+        }
+        for id in dead {
+            self.easytier_children.remove(&id);
+        }
+        alive
     }
 }
 
@@ -726,6 +758,120 @@ fn run_firewall_rule(port: Option<u16>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn validate_easytier_launch_paths(
+    allowed_data_dir: &Path,
+    instance_id: &str,
+    bin_path: &str,
+    config_path: Option<&str>,
+    rpc_port: u16,
+    config_server: Option<&str>,
+    machine_id: Option<&str>,
+    log_level: &str,
+) -> Result<(String, PathBuf, Option<PathBuf>, Option<String>, Option<String>, String), String> {
+    let clean_id = instance_id.trim();
+    if clean_id.is_empty()
+        || clean_id.len() > 64
+        || !clean_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("EasyTier 实例 ID 非法".to_string());
+    }
+    if !(1024..=65534).contains(&rpc_port) {
+        return Err("EasyTier RPC 端口必须位于 1024–65534".to_string());
+    }
+    if has_bad_path_chars(bin_path) {
+        return Err("EasyTier 可执行文件路径非法".to_string());
+    }
+    let bin = Path::new(bin_path.trim());
+    if !allowed_data_dir.is_absolute() || !bin.is_absolute() {
+        return Err("EasyTier 必须使用绝对路径".to_string());
+    }
+    if has_reparse_point_in_ancestry(allowed_data_dir) || has_reparse_point_in_ancestry(bin) {
+        return Err("拒绝包含符号链接、重解析点或 ADS 的 EasyTier 路径".to_string());
+    }
+    let base_canon = fs::canonicalize(allowed_data_dir)
+        .map_err(|_| "服务数据目录不可访问".to_string())?;
+    let expected_bin = base_canon.join("easytier").join("easytier-core.exe");
+    let bin_canon = fs::canonicalize(bin).map_err(|_| "EasyTier 核心不存在".to_string())?;
+    if !expected_bin.is_file() || !path_eq_platform(&bin_canon, &expected_bin) {
+        return Err("拒绝启动非白名单 EasyTier 可执行文件".to_string());
+    }
+    reject_hardlinks(&bin_canon)?;
+
+    let cfg_canon_opt = if let Some(cp) = config_path.filter(|s| !s.trim().is_empty()) {
+        if has_bad_path_chars(cp) {
+            return Err("EasyTier 配置文件路径非法".to_string());
+        }
+        let cfg = Path::new(cp.trim());
+        if !cfg.is_absolute() || has_reparse_point_in_ancestry(cfg) {
+            return Err("拒绝非绝对路径或含重解析点的 EasyTier 配置文件".to_string());
+        }
+        let expected_cfg_dir = base_canon.join("easytier").join("configs");
+        let cfg_canon = fs::canonicalize(cfg).map_err(|_| "EasyTier 配置文件不存在".to_string())?;
+        if !cfg_canon.is_file()
+            || !path_starts_with_platform(&cfg_canon, &expected_cfg_dir)
+            || cfg_canon
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_none_or(|e| !e.eq_ignore_ascii_case("toml"))
+        {
+            return Err("EasyTier 配置文件必须为受管 configs/*.toml".to_string());
+        }
+        reject_hardlinks(&cfg_canon)?;
+        Some(cfg_canon)
+    } else {
+        None
+    };
+
+    let clean_srv = if let Some(raw_srv) = config_server.filter(|s| !s.trim().is_empty()) {
+        let s = raw_srv.trim();
+        if s.starts_with('-') || has_bad_path_chars(s) || s.contains(' ') {
+            return Err("配置服务器 URL 非法".to_string());
+        }
+        let parsed = url::Url::parse(s).map_err(|_| "配置服务器 URL 格式无效".to_string())?;
+        if !matches!(parsed.scheme(), "udp" | "tcp" | "ws" | "wss") || parsed.host_str().is_none() {
+            return Err("配置服务器仅支持 udp/tcp/ws/wss".to_string());
+        }
+        Some(s.to_string())
+    } else {
+        None
+    };
+
+    let clean_mid = if let Some(raw_mid) = machine_id.filter(|s| !s.trim().is_empty()) {
+        let m = raw_mid.trim();
+        if m.starts_with('-')
+            || has_bad_path_chars(m)
+            || !m
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("Machine ID 非法".to_string());
+        }
+        Some(m.to_string())
+    } else {
+        None
+    };
+
+    if cfg_canon_opt.is_none() && clean_srv.is_none() {
+        return Err("必须提供 EasyTier 配置文件或配置服务器地址".to_string());
+    }
+
+    let safe_level = match log_level.trim().to_ascii_lowercase().as_str() {
+        "off" | "error" | "warn" | "debug" | "trace" => log_level.trim().to_ascii_lowercase(),
+        _ => "info".to_string(),
+    };
+
+    Ok((
+        clean_id.to_string(),
+        bin_canon,
+        cfg_canon_opt,
+        clean_srv,
+        clean_mid,
+        safe_level,
+    ))
 }
 
 fn handle_envelope(
@@ -838,6 +984,122 @@ fn handle_envelope(
             Ok(()) => ServiceResponse::ok_msg("firewall removed", None),
             Err(e) => ServiceResponse::err(e),
         },
+        ServiceRequest::StartEasytier {
+            instance_id,
+            bin_path,
+            config_path,
+            rpc_port,
+            config_server,
+            machine_id,
+            log_level,
+        } => {
+            let (clean_id, bin, cfg_opt, srv_opt, mid_opt, safe_level) =
+                match validate_easytier_launch_paths(
+                    allowed_data_dir,
+                    &instance_id,
+                    &bin_path,
+                    config_path.as_deref(),
+                    rpc_port,
+                    config_server.as_deref(),
+                    machine_id.as_deref(),
+                    &log_level,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return ServiceResponse::err(e),
+                };
+            let is_scm_dir = path_eq_platform(
+                &strip_verbatim_prefix(allowed_data_dir),
+                &strip_verbatim_prefix(&service_program_data_dir()),
+            );
+            if is_scm_dir {
+                if let Err(e) = apply_admin_only_dacl(&bin) {
+                    return ServiceResponse::err(e);
+                }
+            }
+            let _lifecycle = match MIHOMO_LIFECYCLE_LOCK.lock() {
+                Ok(g) => g,
+                Err(_) => return ServiceResponse::err("服务生命周期锁不可用"),
+            };
+            if let Some(prev) = child_state
+                .lock()
+                .ok()
+                .and_then(|mut g| g.easytier_children.remove(&clean_id))
+            {
+                kill_and_wait_bounded(prev, Duration::from_secs(4));
+            }
+            let bin_clean = strip_verbatim_prefix(&bin);
+            let mut cmd = Command::new(&bin_clean);
+            if let Some(cfg) = cfg_opt {
+                cmd.arg("-c").arg(strip_verbatim_prefix(&cfg));
+            } else if let Some(srv) = srv_opt {
+                cmd.arg("--config-server").arg(srv);
+                if let Some(mid) = mid_opt {
+                    cmd.arg("--machine-id").arg(mid);
+                }
+            }
+            cmd.arg("--rpc-portal")
+                .arg(format!("127.0.0.1:{}", rpc_port))
+                .arg("--console-log-level")
+                .arg(&safe_level)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            match cmd.spawn() {
+                Ok(ch) => {
+                    let pid = ch.id();
+                    crate::startup::assign_child_to_kill_on_close_job(&ch);
+                    if let Ok(mut guard) = child_state.lock() {
+                        guard.easytier_children.insert(clean_id, ch);
+                        ServiceResponse {
+                            ok: true,
+                            error: None,
+                            protocol_version: SERVICE_PROTOCOL_VERSION,
+                            pid: Some(pid),
+                            mihomo_running: None,
+                            mihomo_pid: None,
+                            message: Some("easytier started".to_string()),
+                        }
+                    } else {
+                        kill_and_wait_bounded(ch, Duration::from_secs(4));
+                        ServiceResponse::err("服务状态锁不可用")
+                    }
+                }
+                Err(e) => ServiceResponse::err(format!("服务启动 EasyTier 失败: {}", e)),
+            }
+        }
+        ServiceRequest::StopEasytier { instance_id } => {
+            let _lifecycle = match MIHOMO_LIFECYCLE_LOCK.lock() {
+                Ok(g) => g,
+                Err(_) => return ServiceResponse::err("服务生命周期锁不可用"),
+            };
+            if let Some(ch) = child_state
+                .lock()
+                .ok()
+                .and_then(|mut g| g.easytier_children.remove(instance_id.trim()))
+            {
+                kill_and_wait_bounded(ch, Duration::from_secs(4));
+            }
+            ServiceResponse::ok_msg("easytier stopped", None)
+        }
+        ServiceRequest::GetEasytierStatus => {
+            let alive = child_state
+                .lock()
+                .ok()
+                .map(|mut g| g.poll_easytier_alive())
+                .unwrap_or_default();
+            let summary = alive
+                .into_iter()
+                .map(|(id, pid)| format!("{}={}", id, pid))
+                .collect::<Vec<_>>()
+                .join(",");
+            ServiceResponse::ok_msg(summary, None)
+        }
     }
 }
 
@@ -1006,7 +1268,10 @@ pub async fn run_named_pipe_server(
         return Err("服务令牌非法（须为 64 位十六进制）".to_string());
     }
     let sem = Arc::new(Semaphore::new(MAX_PIPE_INSTANCES));
-    let child_state = Arc::new(Mutex::new(ManagedChildState { child: None }));
+    let child_state = Arc::new(Mutex::new(ManagedChildState {
+        child: None,
+        easytier_children: std::collections::HashMap::new(),
+    }));
 
     let mut server = create_pipe_instance_with_sddl(&pipe_name, true, sddl_dacl)?;
 
@@ -1157,7 +1422,10 @@ mod tests {
 
     #[test]
     fn unauthorized_response_omits_service_pid_and_bad_firewall_port_fails_early() {
-        let child_state = Arc::new(Mutex::new(ManagedChildState { child: None }));
+        let child_state = Arc::new(Mutex::new(ManagedChildState {
+        child: None,
+        easytier_children: std::collections::HashMap::new(),
+    }));
         let tok = generate_hex_token();
         let bad = handle_envelope(
             ServiceEnvelope {
@@ -1173,6 +1441,68 @@ mod tests {
 
         let fw_err = run_firewall_rule(Some(80));
         assert!(fw_err.is_err());
+    }
+
+    #[test]
+    fn easytier_launch_allowlist_blocks_traversal_and_bad_args() {
+        let tmp = std::env::temp_dir().join(format!("prismline-et-svc-{}", Uuid::new_v4().simple()));
+        let et_dir = tmp.join("easytier");
+        let cfg_dir = et_dir.join("configs");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        let bin = et_dir.join("easytier-core.exe");
+        let cfg = cfg_dir.join("mesh-1.toml");
+        fs::write(&bin, b"stub").unwrap();
+        fs::write(&cfg, b"dhcp = true\n").unwrap();
+
+        assert!(validate_easytier_launch_paths(
+            &tmp,
+            "mesh-1",
+            &bin.to_string_lossy(),
+            Some(&cfg.to_string_lossy()),
+            15888,
+            None,
+            None,
+            "info",
+        )
+        .is_ok());
+
+        assert!(validate_easytier_launch_paths(
+            &tmp,
+            "../evil",
+            &bin.to_string_lossy(),
+            Some(&cfg.to_string_lossy()),
+            15888,
+            None,
+            None,
+            "info",
+        )
+        .is_err());
+
+        assert!(validate_easytier_launch_paths(
+            &tmp,
+            "mesh-1",
+            r"C:\Windows\System32\cmd.exe",
+            Some(&cfg.to_string_lossy()),
+            15888,
+            None,
+            None,
+            "info",
+        )
+        .is_err());
+
+        assert!(validate_easytier_launch_paths(
+            &tmp,
+            "mesh-1",
+            &bin.to_string_lossy(),
+            None,
+            15888,
+            Some("http://203.0.113.1/evil"),
+            None,
+            "info",
+        )
+        .is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test]

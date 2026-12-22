@@ -8,9 +8,13 @@ use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
 
+use crate::easytier::{
+    discover_easytier_cli_binary, ensure_default_easytier_profile, normalize_config_server_url,
+    read_easytier_version, EasyTierRuntimeManager,
+};
 use crate::models::{
     AppSettings, LinkAggregationConfig, OverlayMeshConfig, OverlayMeshSnapshot, OverlayPeerItem,
-    ProxyPoolConfig,
+    ProxyPoolConfig, TailscaleSelfInfo,
 };
 use crate::net_monitor::collect_physical_nic_counters;
 use crate::startup::assign_child_to_kill_on_close_job;
@@ -122,6 +126,7 @@ pub fn load_overlay_mesh_config(base: &Path) -> OverlayMeshConfig {
         .and_then(|raw| serde_json::from_str::<OverlayMeshConfig>(&raw).ok())
         .unwrap_or_default();
     cfg.normalize();
+    ensure_default_easytier_profile(&mut cfg);
     cfg
 }
 
@@ -130,6 +135,7 @@ pub fn save_overlay_mesh_config(
     mut cfg: OverlayMeshConfig,
 ) -> Result<OverlayMeshConfig, String> {
     cfg.normalize();
+    ensure_default_easytier_profile(&mut cfg);
     let json = serde_json::to_string_pretty(&cfg)
         .map_err(|e| format!("序列化异地组网配置失败: {}", e))?;
     atomic_write_str(&base.join(OVERLAY_MESH_FILE), &json)?;
@@ -301,12 +307,23 @@ pub fn validate_overlay_mesh_config(
     if !matches!(cfg.mode.as_str(), "external_coexist" | "single_tun_userspace") {
         return Err(format!("未知异地组网模式: {}", cfg.mode));
     }
-    for cidr in &cfg.virtual_cidrs {
+    for cidr in cfg
+        .virtual_cidrs
+        .iter()
+        .chain(cfg.easytier_cidrs.iter())
+        .chain(cfg.tailscale_cidrs.iter())
+    {
         parse_strict_cidr(cidr)?;
     }
-    for dom in &cfg.mesh_domains {
+    for dom in cfg
+        .mesh_domains
+        .iter()
+        .chain(cfg.easytier_domains.iter())
+        .chain(cfg.tailscale_domains.iter())
+    {
         validate_mesh_domain(dom)?;
     }
+    normalize_config_server_url(&cfg.easytier_config_server)?;
     if !cfg.tailscale_dns_server.trim().is_empty() {
         let dns_ip: IpAddr = cfg
             .tailscale_dns_server
@@ -321,7 +338,7 @@ pub fn validate_overlay_mesh_config(
         return Err("EasyTier SOCKS5 监听端口必须位于 1024–65534 之间".to_string());
     }
     let port = cfg.easytier_socks5_port;
-    if cfg.enabled
+    if cfg.effective_easytier_coexist_enabled()
         && cfg.mode == "single_tun_userspace"
         && (port == settings.mixed_port
             || port == settings.controller_port
@@ -399,55 +416,150 @@ pub fn build_easytier_cli_args(cfg: &OverlayMeshConfig) -> Result<(Vec<String>, 
     Ok((args, preview.join(" ")))
 }
 
-pub fn preview_overlay_yaml_rules(cfg: &OverlayMeshConfig) -> Vec<String> {
-    if !cfg.enabled {
+pub fn effective_easytier_cidrs(cfg: &OverlayMeshConfig) -> Vec<String> {
+    let mut out = if !cfg.easytier_cidrs.is_empty() {
+        cfg.easytier_cidrs.clone()
+    } else {
+        cfg.virtual_cidrs
+            .iter()
+            .filter(|c| !is_tailscale_cidr(c))
+            .cloned()
+            .collect()
+    };
+    for net in &cfg.easytier_networks {
+        if !net.dhcp && !net.ipv4.trim().is_empty() {
+            let raw = net.ipv4.trim();
+            let candidate = if raw.contains('/') {
+                raw.to_string()
+            } else {
+                format!("{}/{}", raw, net.network_length.clamp(8, 32))
+            };
+            if parse_strict_cidr(&candidate).is_ok()
+                && !out.iter().any(|x| x.eq_ignore_ascii_case(&candidate))
+            {
+                out.push(candidate);
+            }
+        }
+        for pn in &net.proxy_networks {
+            if parse_strict_cidr(pn.cidr.trim()).is_ok()
+                && !out.iter().any(|x| x.eq_ignore_ascii_case(pn.cidr.trim()))
+            {
+                out.push(pn.cidr.trim().to_string());
+            }
+        }
+    }
+    out
+}
+
+pub fn effective_tailscale_cidrs(cfg: &OverlayMeshConfig) -> Vec<String> {
+    if !cfg.tailscale_cidrs.is_empty() {
+        cfg.tailscale_cidrs.clone()
+    } else {
+        cfg.virtual_cidrs
+            .iter()
+            .filter(|c| is_tailscale_cidr(c))
+            .cloned()
+            .collect()
+    }
+}
+
+pub fn effective_easytier_domains(cfg: &OverlayMeshConfig) -> Vec<String> {
+    if !cfg.easytier_domains.is_empty() {
+        cfg.easytier_domains.clone()
+    } else {
+        cfg.mesh_domains
+            .iter()
+            .filter(|d| {
+                mesh_domain_to_suffix(d)
+                    .is_some_and(|s| s == "et.net" || s.ends_with(".et.net"))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+pub fn effective_tailscale_domains(cfg: &OverlayMeshConfig) -> Vec<String> {
+    if !cfg.tailscale_domains.is_empty() {
+        cfg.tailscale_domains.clone()
+    } else {
+        cfg.mesh_domains
+            .iter()
+            .filter(|d| {
+                !mesh_domain_to_suffix(d)
+                    .is_some_and(|s| s == "et.net" || s.ends_with(".et.net"))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+pub fn preview_easytier_yaml_rules(cfg: &OverlayMeshConfig) -> Vec<String> {
+    if !cfg.effective_easytier_coexist_enabled() {
         return Vec::new();
     }
     let mut rules = Vec::new();
-    if cfg.mode == "single_tun_userspace" {
-        for proc_name in ["easytier-core.exe", "tailscaled.exe", "tailscale-ipn.exe"] {
-            rules.push(format!("PROCESS-NAME,{},DIRECT", proc_name));
-        }
-        for cidr in &cfg.virtual_cidrs {
-            if let Ok((ip, _, norm)) = parse_strict_cidr(cidr) {
-                let kind = if ip.is_ipv6() { "IP-CIDR6" } else { "IP-CIDR" };
-                let target = if is_tailscale_cidr(&norm) {
-                    "DIRECT"
-                } else {
-                    OVERLAY_OUTBOUND_NAME
-                };
-                rules.push(format!("{},{},{},no-resolve", kind, norm, target));
-            }
-        }
-        for dom in &cfg.mesh_domains {
-            if let Some(suf) = mesh_domain_to_suffix(dom) {
-                let target = if suf == "et.net" || suf.ends_with(".et.net") {
-                    OVERLAY_OUTBOUND_NAME
-                } else {
-                    "DIRECT"
-                };
-                rules.push(format!("DOMAIN-SUFFIX,{},{}", suf, target));
-            }
-        }
+    let is_mode_a = cfg.mode == "single_tun_userspace";
+    let procs: &[&str] = if is_mode_a {
+        &["easytier-core.exe"]
     } else {
-        for proc_name in [
-            "easytier-core.exe",
-            "easytier-gui.exe",
-            "tailscaled.exe",
-            "tailscale-ipn.exe",
-        ] {
-            rules.push(format!("PROCESS-NAME,{},DIRECT", proc_name));
+        &["easytier-core.exe", "easytier-gui.exe"]
+    };
+    for p in procs {
+        rules.push(format!("PROCESS-NAME,{},DIRECT", p));
+    }
+    let target = if is_mode_a {
+        OVERLAY_OUTBOUND_NAME
+    } else {
+        "DIRECT"
+    };
+    for cidr in effective_easytier_cidrs(cfg) {
+        if let Ok((ip, _, norm)) = parse_strict_cidr(&cidr) {
+            let kind = if ip.is_ipv6() { "IP-CIDR6" } else { "IP-CIDR" };
+            rules.push(format!("{},{},{},no-resolve", kind, norm, target));
         }
-        for cidr in &cfg.virtual_cidrs {
-            if let Ok((ip, _, norm)) = parse_strict_cidr(cidr) {
-                let kind = if ip.is_ipv6() { "IP-CIDR6" } else { "IP-CIDR" };
-                rules.push(format!("{},{},DIRECT,no-resolve", kind, norm));
-            }
+    }
+    for dom in effective_easytier_domains(cfg) {
+        if let Some(suf) = mesh_domain_to_suffix(&dom) {
+            rules.push(format!("DOMAIN-SUFFIX,{},{}", suf, target));
         }
-        for dom in &cfg.mesh_domains {
-            if let Some(suf) = mesh_domain_to_suffix(dom) {
-                rules.push(format!("DOMAIN-SUFFIX,{},DIRECT", suf));
-            }
+    }
+    rules
+}
+
+pub fn preview_tailscale_yaml_rules(cfg: &OverlayMeshConfig) -> Vec<String> {
+    if !cfg.effective_tailscale_coexist_enabled() {
+        return Vec::new();
+    }
+    let mut rules = Vec::new();
+    for p in ["tailscaled.exe", "tailscale-ipn.exe"] {
+        rules.push(format!("PROCESS-NAME,{},DIRECT", p));
+    }
+    for cidr in effective_tailscale_cidrs(cfg) {
+        if let Ok((ip, _, norm)) = parse_strict_cidr(&cidr) {
+            let kind = if ip.is_ipv6() { "IP-CIDR6" } else { "IP-CIDR" };
+            rules.push(format!("{},{},DIRECT,no-resolve", kind, norm));
+        }
+    }
+    for dom in effective_tailscale_domains(cfg) {
+        if let Some(suf) = mesh_domain_to_suffix(&dom) {
+            rules.push(format!("DOMAIN-SUFFIX,{},DIRECT", suf));
+        }
+    }
+    rules
+}
+
+pub fn preview_overlay_yaml_rules(cfg: &OverlayMeshConfig) -> Vec<String> {
+    if !cfg.has_any_coexist_enabled() {
+        return Vec::new();
+    }
+    let mut rules = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in preview_easytier_yaml_rules(cfg)
+        .into_iter()
+        .chain(preview_tailscale_yaml_rules(cfg))
+    {
+        if seen.insert(line.clone()) {
+            rules.push(line);
         }
     }
     rules
@@ -511,11 +623,15 @@ pub fn is_allowed_overlay_ping_ip(ip: IpAddr, cfg: &OverlayMeshConfig) -> bool {
             }
         }
     }
-    cfg.virtual_cidrs.iter().any(|c| {
-        parse_strict_cidr(c)
-            .map(|(net, pfx, _)| ip_in_cidr(ip, net, pfx))
-            .unwrap_or(false)
-    })
+    cfg.virtual_cidrs
+        .iter()
+        .chain(cfg.easytier_cidrs.iter())
+        .chain(cfg.tailscale_cidrs.iter())
+        .any(|c| {
+            parse_strict_cidr(c)
+                .map(|(net, pfx, _)| ip_in_cidr(ip, net, pfx))
+                .unwrap_or(false)
+        })
 }
 
 pub async fn ping_overlay_peer(host: &str, port: u16, cfg: &OverlayMeshConfig) -> Result<u64, String> {
@@ -596,7 +712,32 @@ pub fn discover_tailscale_binary() -> Option<PathBuf> {
     None
 }
 
-fn read_tailscale_peers(tailscale_bin: &Path) -> Vec<OverlayPeerItem> {
+pub fn run_tailscale_action(action: &str) -> Result<String, String> {
+    let clean = action.trim().to_ascii_lowercase();
+    if !matches!(clean.as_str(), "up" | "down") {
+        return Err("仅支持 Tailscale up 或 down 操作".to_string());
+    }
+    let Some(bin) = discover_tailscale_binary() else {
+        return Err("未在本机检测到 tailscale.exe".to_string());
+    };
+    if crate::service_ipc::has_reparse_point_in_ancestry(&bin) {
+        return Err("拒绝执行包含符号链接或重解析点的 tailscale.exe".to_string());
+    }
+    let mut cmd = Command::new(&bin);
+    cmd.arg(&clean);
+    let _ = crate::mihomo::run_command_with_timeout(
+        cmd,
+        Duration::from_secs(10),
+        &format!("tailscale {}", clean),
+    )?;
+    Ok(if clean == "up" {
+        "Tailscale 已启动连接".to_string()
+    } else {
+        "Tailscale 已断开连接".to_string()
+    })
+}
+
+fn read_tailscale_status(tailscale_bin: &Path) -> (Option<TailscaleSelfInfo>, Vec<OverlayPeerItem>) {
     let mut cmd = Command::new(tailscale_bin);
     cmd.args(["status", "--json"])
         .stdout(Stdio::piped())
@@ -608,7 +749,7 @@ fn read_tailscale_peers(tailscale_bin: &Path) -> Vec<OverlayPeerItem> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let Ok(mut child) = cmd.spawn() else {
-        return Vec::new();
+        return (None, Vec::new());
     };
     assign_child_to_kill_on_close_job(&child);
     let stdout_pipe = child.stdout.take();
@@ -635,11 +776,54 @@ fn read_tailscale_peers(tailscale_bin: &Path) -> Vec<OverlayPeerItem> {
     };
     let bytes = reader.join().unwrap_or_default();
     if !ok || bytes.is_empty() {
-        return Vec::new();
+        return (None, Vec::new());
     }
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Vec::new();
+        return (None, Vec::new());
     };
+    let magic_suffix = val
+        .get("MagicDNSSuffix")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let backend_state = val
+        .get("BackendState")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let version = val
+        .get("Version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let self_info = val.get("Self").map(|s| TailscaleSelfInfo {
+        hostname: s
+            .get("HostName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        dns_name: s
+            .get("DNSName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim_end_matches('.')
+            .to_string(),
+        tailscale_ips: s
+            .get("TailscaleIPs")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default(),
+        online: s.get("Online").and_then(|v| v.as_bool()).unwrap_or(false),
+        magic_dns_suffix: magic_suffix,
+        backend_state,
+        version,
+        exit_node_status: val
+            .get("ExitNodeStatus")
+            .and_then(|e| e.get("ID"))
+            .and_then(|v| v.as_str())
+            .map(String::from),
+    });
+
     let mut out = Vec::new();
     if let Some(peers_map) = val.get("Peer").and_then(|v| v.as_object()) {
         for (id, p) in peers_map.iter().take(64) {
@@ -648,6 +832,7 @@ fn read_tailscale_peers(tailscale_bin: &Path) -> Vec<OverlayPeerItem> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("tailscale-peer")
                 .to_string();
+            let os = p.get("OS").and_then(|v| v.as_str()).unwrap_or("");
             let virtual_ip = p
                 .get("TailscaleIPs")
                 .and_then(|v| v.as_array())
@@ -656,12 +841,21 @@ fn read_tailscale_peers(tailscale_bin: &Path) -> Vec<OverlayPeerItem> {
                 .unwrap_or("")
                 .to_string();
             let online = p.get("Online").and_then(|v| v.as_bool()).unwrap_or(false);
-            let relay = p
-                .get("Relay")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(|r| format!("DERP {}", r))
-                .unwrap_or_else(|| "直连 P2P".to_string());
+            let cur_addr = p.get("CurAddr").and_then(|v| v.as_str()).unwrap_or("");
+            let relay_base = if !cur_addr.is_empty() {
+                "直连 P2P".to_string()
+            } else {
+                p.get("Relay")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|r| format!("DERP {}", r))
+                    .unwrap_or_else(|| "直连 P2P".to_string())
+            };
+            let relay_or_direct = if os.is_empty() {
+                relay_base
+            } else {
+                format!("{} · {}", relay_base, os)
+            };
             if !virtual_ip.is_empty() {
                 out.push(OverlayPeerItem {
                     id: id.chars().take(24).collect(),
@@ -669,13 +863,13 @@ fn read_tailscale_peers(tailscale_bin: &Path) -> Vec<OverlayPeerItem> {
                     virtual_ip,
                     provider: "tailscale".to_string(),
                     online,
-                    relay_or_direct: relay,
+                    relay_or_direct,
                     last_ping_ms: None,
                 });
             }
         }
     }
-    out
+    (self_info, out)
 }
 
 pub struct OverlayMeshManager {
@@ -684,6 +878,7 @@ pub struct OverlayMeshManager {
     child: Mutex<Option<Child>>,
     active_spec: Mutex<Option<(PathBuf, Vec<String>)>>,
     last_error: Mutex<Option<String>>,
+    pub easytier_runtime: EasyTierRuntimeManager,
 }
 
 impl Default for OverlayMeshManager {
@@ -694,6 +889,7 @@ impl Default for OverlayMeshManager {
             child: Mutex::new(None),
             active_spec: Mutex::new(None),
             last_error: Mutex::new(None),
+            easytier_runtime: EasyTierRuntimeManager::default(),
         }
     }
 }
@@ -742,11 +938,12 @@ impl OverlayMeshManager {
         if let Ok(mut spec) = self.active_spec.lock() {
             *spec = None;
         }
+        self.easytier_runtime.stop_all();
     }
 
     pub async fn reconcile(&self, base: &Path, cfg: &OverlayMeshConfig) -> Result<(), String> {
         let _guard = self.lifecycle_lock.lock().await;
-        let should_run = cfg.enabled
+        let should_run = cfg.effective_easytier_coexist_enabled()
             && cfg.mode == "single_tun_userspace"
             && cfg.managed_easytier_enabled;
         if !should_run {
@@ -892,13 +1089,19 @@ impl OverlayMeshManager {
         }
 
         let et_bin = discover_easytier_binary(base, &cfg.easytier_binary_path);
+        let et_cli_bin = discover_easytier_cli_binary(base, &cfg.easytier_cli_path, et_bin.as_deref());
+        let easytier_version = et_bin.as_deref().and_then(read_easytier_version);
         let ts_bin = discover_tailscale_binary();
-        let mut peers = Vec::new();
-        if let Some(ref ts) = ts_bin {
+        let (tailscale_self, tailscale_peers) = if let Some(ref ts) = ts_bin {
             if external_tailscale_running {
-                peers.extend(read_tailscale_peers(ts));
+                read_tailscale_status(ts)
+            } else {
+                (None, Vec::new())
             }
-        }
+        } else {
+            (None, Vec::new())
+        };
+        let mut peers = tailscale_peers.clone();
         for nic_alias in &detected_easytier_nics {
             peers.push(OverlayPeerItem {
                 id: format!("et-nic-{}", nic_alias),
@@ -916,24 +1119,51 @@ impl OverlayMeshManager {
             });
         }
 
+        let (easytier_instances, easytier_config_server_runtime) = self
+            .easytier_runtime
+            .collect_instance_runtimes(et_cli_bin.as_deref(), external_easytier_running);
+        let easytier_config_server_running = easytier_config_server_runtime
+            .as_ref()
+            .is_some_and(|r| r.running);
+        let easytier_config_server_pid = easytier_config_server_runtime
+            .as_ref()
+            .and_then(|r| r.pid);
+        let easytier_config_server_rpc_port = easytier_config_server_runtime
+            .as_ref()
+            .and_then(|r| r.rpc_port);
+
         let cli_preview = build_easytier_cli_args(&cfg)
             .map(|(_, p)| p)
             .unwrap_or_default();
         let firewall_loopback_command = build_mode_a_firewall_command(cfg.easytier_socks5_port);
         let windows_network_profile = detect_windows_network_profile();
         let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
+        let easytier_injected_rules_preview = preview_easytier_yaml_rules(&cfg);
+        let tailscale_injected_rules_preview = preview_tailscale_yaml_rules(&cfg);
+        let injected_rules_preview = preview_overlay_yaml_rules(&cfg);
 
         OverlayMeshSnapshot {
-            injected_rules_preview: preview_overlay_yaml_rules(&cfg),
+            injected_rules_preview,
+            easytier_injected_rules_preview,
+            tailscale_injected_rules_preview,
             config: cfg,
             detected_easytier_nics,
             detected_tailscale_nics,
             external_easytier_running,
             external_tailscale_running,
             detected_easytier_bin: et_bin.map(|p| p.display().to_string()),
+            detected_easytier_cli_bin: et_cli_bin.map(|p| p.display().to_string()),
             detected_tailscale_bin: ts_bin.map(|p| p.display().to_string()),
+            easytier_version,
             managed_easytier_running: managed_running,
             managed_easytier_pid: managed_pid,
+            easytier_instances,
+            easytier_config_server_running,
+            easytier_config_server_pid,
+            easytier_config_server_rpc_port,
+            easytier_config_server_runtime,
+            tailscale_self,
+            tailscale_peers,
             cli_preview,
             socks5_bind_warning: SOCKS5_BIND_WARNING.to_string(),
             windows_network_profile,
@@ -1028,5 +1258,36 @@ mod tests {
         assert!(build_mode_a_firewall_command(80).contains(&format!("localport={}", DEFAULT_OVERLAY_SOCKS5_PORT)));
         let profile = detect_windows_network_profile();
         assert!(matches!(profile.as_str(), "public" | "private" | "domain" | "unknown"));
+    }
+
+    #[test]
+    fn provider_coexist_flags_decouple_easytier_and_tailscale_rules() {
+        let et_only = OverlayMeshConfig {
+            enabled: false,
+            easytier_coexist_enabled: Some(true),
+            tailscale_coexist_enabled: Some(false),
+            mode: "external_coexist".to_string(),
+            easytier_cidrs: vec!["10.144.144.0/24".to_string()],
+            easytier_domains: vec!["+.et.net".to_string()],
+            tailscale_cidrs: vec!["100.64.0.0/10".to_string()],
+            tailscale_domains: vec!["+.ts.net".to_string()],
+            ..Default::default()
+        };
+        let rules_et = preview_overlay_yaml_rules(&et_only);
+        assert!(rules_et.iter().any(|r| r.contains("easytier-core.exe")));
+        assert!(rules_et.iter().any(|r| r.contains("10.144.144.0/24")));
+        assert!(!rules_et.iter().any(|r| r.contains("tailscaled.exe")));
+        assert!(!rules_et.iter().any(|r| r.contains("ts.net")));
+
+        let ts_only = OverlayMeshConfig {
+            easytier_coexist_enabled: Some(false),
+            tailscale_coexist_enabled: Some(true),
+            ..et_only
+        };
+        let rules_ts = preview_overlay_yaml_rules(&ts_only);
+        assert!(rules_ts.iter().any(|r| r.contains("tailscaled.exe")));
+        assert!(rules_ts.iter().any(|r| r.contains("ts.net")));
+        assert!(!rules_ts.iter().any(|r| r.contains("easytier-core.exe")));
+        assert!(!rules_ts.iter().any(|r| r.contains("10.144.144.0/24")));
     }
 }

@@ -1087,6 +1087,9 @@ mod tests {
                 is_physical: true,
                 connected: true,
                 description: "Wi-Fi".to_string(),
+                ipv4: None,
+                ipv6: None,
+                link_speed_mbps: None,
             }],
             base_ms,
         );
@@ -1100,6 +1103,9 @@ mod tests {
                 is_physical: true,
                 connected: true,
                 description: "Wi-Fi".to_string(),
+                ipv4: None,
+                ipv6: None,
+                link_speed_mbps: None,
             }],
             base_ms + 2000,
         );
@@ -1113,6 +1119,9 @@ mod tests {
                 is_physical: true,
                 connected: true,
                 description: "Wi-Fi".to_string(),
+                ipv4: None,
+                ipv6: None,
+                link_speed_mbps: None,
             }],
             base_ms + 4000,
         );
@@ -1132,6 +1141,9 @@ mod tests {
                 is_physical: true,
                 connected: true,
                 description: "Wi-Fi".to_string(),
+                ipv4: None,
+                ipv6: None,
+                link_speed_mbps: None,
             }],
             base_ms + 6000,
         );
@@ -1192,6 +1204,9 @@ mod tests {
                 is_physical: true,
                 connected: true,
                 description: "Wi-Fi".into(),
+                ipv4: None,
+                ipv6: None,
+                link_speed_mbps: None,
             },
             PhysicalNicSample {
                 if_index: 2,
@@ -1201,6 +1216,9 @@ mod tests {
                 is_physical: true,
                 connected: true,
                 description: "Ethernet".into(),
+                ipv4: None,
+                ipv6: None,
+                link_speed_mbps: None,
             },
             PhysicalNicSample {
                 if_index: 40,
@@ -1210,6 +1228,9 @@ mod tests {
                 is_physical: false,
                 connected: true,
                 description: "EasyTier Wintun".into(),
+                ipv4: None,
+                ipv6: None,
+                link_speed_mbps: None,
             },
         ];
         store.ingest_nic_samples(&samples_t0, base_ms);

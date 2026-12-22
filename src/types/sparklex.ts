@@ -1182,6 +1182,9 @@ export interface LiveNicTelemetry {
   downBps: number
   rxBytes: number
   txBytes: number
+  ipv4?: string | null
+  ipv6?: string | null
+  linkSpeedMbps?: number | null
   history: TelemetrySpeedPoint[]
   minuteHistory?: TelemetrySpeedPoint[]
 }
@@ -1456,6 +1459,13 @@ export interface UwpLoopbackApp {
 
 export const MUX_OUTBOUND_NAME = '_sx_multipath_mux'
 
+export type LinkAggregationScheduler =
+  | 'adaptive_balanced'
+  | 'weighted_rr'
+  | 'least_load'
+  | 'latency_first'
+  | 'anti_starvation'
+
 export interface LinkAggregationLeg {
   id: string
   label: string
@@ -1464,27 +1474,40 @@ export interface LinkAggregationLeg {
   mode: 'direct' | 'proxy' | string
   proxyName: string
   weight: number
+  maxActiveFlows?: number
+  role?: 'primary' | 'backup' | string
   enabled: boolean
 }
 
 export interface LinkAggregationConfig {
   enabled: boolean
   listenPort: number
-  scheduler: 'anti_starvation' | 'weighted_rr' | string
+  scheduler: LinkAggregationScheduler | string
   failoverRetries: number
+  quarantineThreshold?: number
   quarantineSecs: number
+  heavyFlowThresholdKib?: number
+  dialTimeoutMs?: number
+  strictSourceBind?: boolean
+  skipUnsupportedIpFamily?: boolean
+  udpRelayEnabled?: boolean
+  autoRefreshNics?: boolean
+  nicRefreshIntervalSecs?: number
   legs: LinkAggregationLeg[]
 }
 
 export interface LinkAggregationLegRuntime extends LinkAggregationLeg {
+  resolvedIfIndex?: number
   connected: boolean
   ipv4: string | null
   ipv6: string | null
+  linkSpeedMbps?: number | null
   upBps: number
   downBps: number
   totalTxBytes: number
   totalRxBytes: number
   activeFlows: number
+  transferringFlows?: number
   heavyFlows: number
   ewmaRttMs: number | null
   consecutiveFailures: number
@@ -1498,6 +1521,12 @@ export interface LinkAggregationSelftestResult {
   succeededStreams: number
   elapsedMs: number
   perLegStreams: Record<string, number>
+  perLegBytes?: Record<string, number>
+  perLegBps?: Record<string, number>
+  totalBytes?: number
+  aggregateBps?: number
+  fairnessIndex?: number
+  payloadKibPerStream?: number
   detail: string
 }
 
@@ -1527,6 +1556,216 @@ export interface OverlayPeerItem {
   lastPingMs: number | null
 }
 
+export interface EasyTierPortForwardRule {
+  proto: 'tcp' | 'udp' | string
+  bindAddr: string
+  dstAddr: string
+  comment: string
+}
+
+export interface EasyTierProxyNetwork {
+  cidr: string
+  mappedCidr?: string | null
+  allow: string[]
+}
+
+export interface EasyTierVpnPortalClient {
+  name: string
+  virtualIp: string
+  groups: string[]
+}
+
+export interface EasyTierVpnPortalConfig {
+  enabled: boolean
+  wireguardListen: string
+  wireguardPrivateKey: string
+  clients: EasyTierVpnPortalClient[]
+}
+
+export interface EasyTierAclRule {
+  name: string
+  description: string
+  priority: number
+  allow: boolean
+  protocol: 'any' | 'tcp' | 'udp' | 'icmp' | string
+  ports: string[]
+  sourceIps: string[]
+  destinationIps: string[]
+  sourceGroups: string[]
+  destinationGroups: string[]
+  stateful: boolean
+}
+
+export interface EasyTierAclChain {
+  name: string
+  chainType: 'inbound' | 'outbound' | 'forward' | string
+  enabled: boolean
+  defaultAllow: boolean
+  rules: EasyTierAclRule[]
+}
+
+export interface EasyTierAclConfig {
+  enabled: boolean
+  groupDeclares: string[]
+  groupMembers: string[]
+  chains: EasyTierAclChain[]
+}
+
+export interface EasyTierFlags {
+  defaultProtocol: string
+  devName: string
+  mtu: number
+  enableEncryption: boolean
+  encryptionAlgorithm: string
+  enableIpv6: boolean
+  latencyFirst: boolean
+  enableExitNode: boolean
+  noTun: boolean
+  useSmoltcp: boolean
+  relayNetworkWhitelist: string
+  disableP2p: boolean
+  p2pOnly: boolean
+  relayAllPeerRpc: boolean
+  disableUdpHolePunching: boolean
+  disableTcpHolePunching: boolean
+  disableSymHolePunching: boolean
+  multiThread: boolean
+  multiThreadCount: number
+  dataCompressAlgo: 'None' | 'Zstd' | 'Lzo' | string
+  bindDevice: boolean
+  enableKcpProxy: boolean
+  disableKcpInput: boolean
+  disableRelayKcp: boolean
+  enableQuicProxy: boolean
+  disableQuicInput: boolean
+  disableRelayQuic: boolean
+  proxyForwardBySystem: boolean
+  acceptDns: boolean
+  privateMode: boolean
+  disableUpnp: boolean
+  disableRelayData: boolean
+  enableUdpBroadcastRelay: boolean
+  enableUdpFec: boolean
+  instanceRecvBpsLimit: number
+}
+
+export interface EasyTierNetworkProfile {
+  id: string
+  instanceName: string
+  hostname: string
+  dhcp: boolean
+  ipv4: string
+  networkLength: number
+  ipv6: string
+  networkName: string
+  networkSecret: string
+  peers: string[]
+  listeners: string[]
+  mappedListeners: string[]
+  exitNodes: string[]
+  routes: string[]
+  proxyNetworks: EasyTierProxyNetwork[]
+  portForwards: EasyTierPortForwardRule[]
+  socks5Proxy: string
+  rpcPortalPort: number
+  tcpWhitelist: string[]
+  udpWhitelist: string[]
+  stunServers: string[]
+  vpnPortal: EasyTierVpnPortalConfig
+  acl: EasyTierAclConfig
+  flags: EasyTierFlags
+  autoStart: boolean
+  rawTomlOverride?: string | null
+}
+
+export interface EasyTierPeerRow {
+  cidr: string
+  ipv4: string
+  hostname: string
+  cost: string
+  tunnelProto: string
+  latMs: string
+  rxBytesText: string
+  txBytesText: string
+  rxBytes: number
+  txBytes: number
+  lossRate: string
+  natType: string
+  version: string
+  peerId: string
+}
+
+export interface EasyTierNodeDetail {
+  peerId: string
+  devName: string
+  virtualIpv4: string
+  virtualIpv6: string
+  hostname: string
+  version: string
+  publicIpv4: string
+  publicIpv6: string
+  localIpv4s: string[]
+  localIpv6s: string[]
+  udpNatType: string
+  tcpNatType: string
+  listeners: string[]
+  proxyCidrs: string[]
+}
+
+export interface EasyTierInstanceRuntime {
+  networkId: string
+  running: boolean
+  runMode: string
+  pid: number | null
+  rpcPort: number | null
+  upBps: number
+  downBps: number
+  txTotalBytes: number
+  rxTotalBytes: number
+  nodeDetail: EasyTierNodeDetail | null
+  peers: EasyTierPeerRow[]
+  events: string[]
+  lastError: string | null
+}
+
+export interface EasyTierVpnPortalClientInfo {
+  name: string
+  virtualIp: string
+  state: string
+  endpoint: string
+  tunnelIp: string
+  groups: string[]
+  clientConfig: string
+  error: string | null
+}
+
+export interface EasyTierVpnPortalStatus {
+  vpnType: string
+  listener: string
+  clients: EasyTierVpnPortalClientInfo[]
+}
+
+export interface EasyTierReleaseInfo {
+  currentVersion: string | null
+  latestVersion: string
+  assetName: string | null
+  downloadUrl: string | null
+  releaseUrl: string
+  hasUpdate: boolean
+  assetSha256: string | null
+}
+
+export interface TailscaleSelfInfo {
+  hostname: string
+  dnsName: string
+  tailscaleIps: string[]
+  online: boolean
+  magicDnsSuffix: string
+  backendState: string
+  version: string
+  exitNodeStatus: string | null
+}
+
 export interface OverlayMeshConfig {
   enabled: boolean
   mode: OverlayMeshMode | string
@@ -1540,6 +1779,20 @@ export interface OverlayMeshConfig {
   easytierNetworkName: string
   easytierNetworkSecret: string
   easytierPeers: string[]
+  easytierCoexistEnabled?: boolean | null
+  tailscaleCoexistEnabled?: boolean | null
+  easytierCidrs?: string[]
+  easytierDomains?: string[]
+  tailscaleCidrs?: string[]
+  tailscaleDomains?: string[]
+  easytierRunMode?: 'normal' | 'service' | string
+  easytierConfigServer?: string
+  easytierConfigServerEnabled?: boolean
+  easytierMachineId?: string
+  easytierLogLevel?: 'off' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | string
+  easytierCliPath?: string
+  easytierActiveNetworkId?: string
+  easytierNetworks?: EasyTierNetworkProfile[]
 }
 
 export interface OverlayMeshSnapshot {
@@ -1549,15 +1802,26 @@ export interface OverlayMeshSnapshot {
   externalEasytierRunning: boolean
   externalTailscaleRunning: boolean
   detectedEasytierBin: string | null
+  detectedEasytierCliBin?: string | null
   detectedTailscaleBin: string | null
+  easytierVersion?: string | null
   managedEasytierRunning: boolean
   managedEasytierPid: number | null
+  easytierInstances?: EasyTierInstanceRuntime[]
+  easytierConfigServerRunning?: boolean
+  easytierConfigServerPid?: number | null
+  easytierConfigServerRpcPort?: number | null
+  easytierConfigServerRuntime?: EasyTierInstanceRuntime | null
+  tailscaleSelf?: TailscaleSelfInfo | null
+  tailscalePeers?: OverlayPeerItem[]
   cliPreview: string
   socks5BindWarning: string
   windowsNetworkProfile?: 'public' | 'private' | 'domain' | 'unknown' | string
   firewallLoopbackCommand?: string
   peers: OverlayPeerItem[]
   injectedRulesPreview: string[]
+  easytierInjectedRulesPreview?: string[]
+  tailscaleInjectedRulesPreview?: string[]
   lastError: string | null
 }
 

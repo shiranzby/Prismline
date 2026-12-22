@@ -1579,6 +1579,12 @@ pub struct LiveNicTelemetry {
     pub rx_bytes: u64,
     pub tx_bytes: u64,
     #[serde(default)]
+    pub ipv4: Option<String>,
+    #[serde(default)]
+    pub ipv6: Option<String>,
+    #[serde(default)]
+    pub link_speed_mbps: Option<u64>,
+    #[serde(default)]
     pub history: Vec<TelemetrySpeedPoint>,
     #[serde(default)]
     pub minute_history: Vec<TelemetrySpeedPoint>,
@@ -1917,19 +1923,39 @@ fn default_mux_listen_port() -> u16 {
 }
 
 fn default_mux_scheduler() -> String {
-    "anti_starvation".to_string()
+    "adaptive_balanced".to_string()
 }
 
 fn default_mux_failover_retries() -> u8 {
     2
 }
 
+fn default_mux_quarantine_threshold() -> u32 {
+    3
+}
+
 fn default_mux_quarantine_secs() -> u64 {
     12
 }
 
+fn default_mux_heavy_flow_threshold_kib() -> u32 {
+    64
+}
+
+fn default_mux_dial_timeout_ms() -> u64 {
+    4000
+}
+
+fn default_mux_nic_refresh_interval_secs() -> u32 {
+    3
+}
+
 fn default_leg_mode() -> String {
     "direct".to_string()
+}
+
+fn default_leg_role() -> String {
+    "primary".to_string()
 }
 
 fn default_leg_weight() -> u32 {
@@ -1956,6 +1982,10 @@ pub struct LinkAggregationLeg {
     pub proxy_name: String,
     #[serde(default = "default_leg_weight")]
     pub weight: u32,
+    #[serde(default)]
+    pub max_active_flows: u32,
+    #[serde(default = "default_leg_role")]
+    pub role: String,
     #[serde(default = "default_true_bool")]
     pub enabled: bool,
 }
@@ -1971,8 +2001,24 @@ pub struct LinkAggregationConfig {
     pub scheduler: String,
     #[serde(default = "default_mux_failover_retries")]
     pub failover_retries: u8,
+    #[serde(default = "default_mux_quarantine_threshold")]
+    pub quarantine_threshold: u32,
     #[serde(default = "default_mux_quarantine_secs")]
     pub quarantine_secs: u64,
+    #[serde(default = "default_mux_heavy_flow_threshold_kib")]
+    pub heavy_flow_threshold_kib: u32,
+    #[serde(default = "default_mux_dial_timeout_ms")]
+    pub dial_timeout_ms: u64,
+    #[serde(default = "default_true_bool")]
+    pub strict_source_bind: bool,
+    #[serde(default = "default_true_bool")]
+    pub skip_unsupported_ip_family: bool,
+    #[serde(default = "default_true_bool")]
+    pub udp_relay_enabled: bool,
+    #[serde(default = "default_true_bool")]
+    pub auto_refresh_nics: bool,
+    #[serde(default = "default_mux_nic_refresh_interval_secs")]
+    pub nic_refresh_interval_secs: u32,
     #[serde(default)]
     pub legs: Vec<LinkAggregationLeg>,
 }
@@ -1984,7 +2030,15 @@ impl Default for LinkAggregationConfig {
             listen_port: default_mux_listen_port(),
             scheduler: default_mux_scheduler(),
             failover_retries: default_mux_failover_retries(),
+            quarantine_threshold: default_mux_quarantine_threshold(),
             quarantine_secs: default_mux_quarantine_secs(),
+            heavy_flow_threshold_kib: default_mux_heavy_flow_threshold_kib(),
+            dial_timeout_ms: default_mux_dial_timeout_ms(),
+            strict_source_bind: true,
+            skip_unsupported_ip_family: true,
+            udp_relay_enabled: true,
+            auto_refresh_nics: true,
+            nic_refresh_interval_secs: default_mux_nic_refresh_interval_secs(),
             legs: Vec::new(),
         }
     }
@@ -1997,10 +2051,16 @@ impl LinkAggregationConfig {
         }
         self.scheduler = match self.scheduler.trim().to_ascii_lowercase().as_str() {
             "weighted_rr" => "weighted_rr".to_string(),
-            _ => "anti_starvation".to_string(),
+            "least_load" => "least_load".to_string(),
+            "latency_first" => "latency_first".to_string(),
+            "anti_starvation" | "adaptive_balanced" | _ => "adaptive_balanced".to_string(),
         };
-        self.failover_retries = self.failover_retries.clamp(1, 3);
+        self.failover_retries = self.failover_retries.min(5);
+        self.quarantine_threshold = self.quarantine_threshold.clamp(1, 10);
         self.quarantine_secs = self.quarantine_secs.clamp(3, 120);
+        self.heavy_flow_threshold_kib = self.heavy_flow_threshold_kib.clamp(16, 1024);
+        self.dial_timeout_ms = self.dial_timeout_ms.clamp(1000, 15000);
+        self.nic_refresh_interval_secs = self.nic_refresh_interval_secs.clamp(2, 30);
         if self.legs.len() > 16 {
             self.legs.truncate(16);
         }
@@ -2032,6 +2092,11 @@ impl LinkAggregationConfig {
                 "proxy" => "proxy".to_string(),
                 _ => "direct".to_string(),
             };
+            leg.role = match leg.role.trim().to_ascii_lowercase().as_str() {
+                "backup" => "backup".to_string(),
+                _ => "primary".to_string(),
+            };
+            leg.max_active_flows = leg.max_active_flows.min(256);
             leg.weight = leg.weight.clamp(1, 20);
             if leg.label.is_empty() {
                 leg.label = if leg.mode == "proxy" && !leg.proxy_name.is_empty() {
@@ -2053,18 +2118,28 @@ pub struct LinkAggregationLegRuntime {
     pub label: String,
     pub nic_alias: String,
     pub if_index: u32,
+    #[serde(default)]
+    pub resolved_if_index: u32,
     pub mode: String,
     pub proxy_name: String,
     pub weight: u32,
+    #[serde(default = "default_leg_role")]
+    pub role: String,
+    #[serde(default)]
+    pub max_active_flows: u32,
     pub enabled: bool,
     pub connected: bool,
     pub ipv4: Option<String>,
     pub ipv6: Option<String>,
+    #[serde(default)]
+    pub link_speed_mbps: Option<u64>,
     pub up_bps: u64,
     pub down_bps: u64,
     pub total_tx_bytes: u64,
     pub total_rx_bytes: u64,
     pub active_flows: u32,
+    #[serde(default)]
+    pub transferring_flows: u32,
     pub heavy_flows: u32,
     pub ewma_rtt_ms: Option<u64>,
     pub consecutive_failures: u32,
@@ -2073,13 +2148,25 @@ pub struct LinkAggregationLegRuntime {
     pub effective_upstream_port: Option<u16>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkAggregationSelftestResult {
     pub total_streams: u32,
     pub succeeded_streams: u32,
     pub elapsed_ms: u64,
     pub per_leg_streams: HashMap<String, u32>,
+    #[serde(default)]
+    pub per_leg_bytes: HashMap<String, u64>,
+    #[serde(default)]
+    pub per_leg_bps: HashMap<String, u64>,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub aggregate_bps: u64,
+    #[serde(default)]
+    pub fairness_index: f64,
+    #[serde(default)]
+    pub payload_kib_per_stream: u32,
     pub detail: String,
 }
 
@@ -2122,6 +2209,464 @@ fn default_easytier_socks5_port() -> u16 {
     17902
 }
 
+fn default_et_prefix_len() -> u8 {
+    24
+}
+
+fn default_et_mtu() -> u32 {
+    1380
+}
+
+fn default_et_default_protocol() -> String {
+    "tcp".to_string()
+}
+
+fn default_et_encryption_algo() -> String {
+    "aes-gcm".to_string()
+}
+
+fn default_et_compress_algo() -> String {
+    "None".to_string()
+}
+
+fn default_et_relay_whitelist() -> String {
+    "*".to_string()
+}
+
+fn default_et_multi_thread_count() -> u32 {
+    2
+}
+
+fn default_et_run_mode() -> String {
+    "normal".to_string()
+}
+
+fn default_et_log_level() -> String {
+    "info".to_string()
+}
+
+fn default_et_listeners() -> Vec<String> {
+    vec![
+        "tcp://0.0.0.0:11010".to_string(),
+        "udp://0.0.0.0:11010".to_string(),
+        "wg://0.0.0.0:11011".to_string(),
+        "ws://0.0.0.0:11011/".to_string(),
+        "wss://0.0.0.0:11012/".to_string(),
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierPortForwardRule {
+    #[serde(default = "default_et_default_protocol")]
+    pub proto: String,
+    #[serde(default)]
+    pub bind_addr: String,
+    #[serde(default)]
+    pub dst_addr: String,
+    #[serde(default)]
+    pub comment: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierProxyNetwork {
+    #[serde(default)]
+    pub cidr: String,
+    #[serde(default)]
+    pub mapped_cidr: Option<String>,
+    #[serde(default)]
+    pub allow: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierVpnPortalClient {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub virtual_ip: String,
+    #[serde(default)]
+    pub groups: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierVpnPortalConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub wireguard_listen: String,
+    #[serde(default)]
+    pub wireguard_private_key: String,
+    #[serde(default)]
+    pub clients: Vec<EasyTierVpnPortalClient>,
+}
+
+impl Default for EasyTierVpnPortalConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            wireguard_listen: "0.0.0.0:22022".to_string(),
+            wireguard_private_key: String::new(),
+            clients: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierAclRule {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default = "default_true_bool")]
+    pub allow: bool,
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub ports: Vec<String>,
+    #[serde(default)]
+    pub source_ips: Vec<String>,
+    #[serde(default)]
+    pub destination_ips: Vec<String>,
+    #[serde(default)]
+    pub source_groups: Vec<String>,
+    #[serde(default)]
+    pub destination_groups: Vec<String>,
+    #[serde(default = "default_true_bool")]
+    pub stateful: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierAclChain {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub chain_type: String,
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+    #[serde(default = "default_true_bool")]
+    pub default_allow: bool,
+    #[serde(default)]
+    pub rules: Vec<EasyTierAclRule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierAclConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub group_declares: Vec<String>,
+    #[serde(default)]
+    pub group_members: Vec<String>,
+    #[serde(default)]
+    pub chains: Vec<EasyTierAclChain>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierFlags {
+    #[serde(default = "default_et_default_protocol")]
+    pub default_protocol: String,
+    #[serde(default)]
+    pub dev_name: String,
+    #[serde(default = "default_et_mtu")]
+    pub mtu: u32,
+    #[serde(default = "default_true_bool")]
+    pub enable_encryption: bool,
+    #[serde(default = "default_et_encryption_algo")]
+    pub encryption_algorithm: String,
+    #[serde(default = "default_true_bool")]
+    pub enable_ipv6: bool,
+    #[serde(default)]
+    pub latency_first: bool,
+    #[serde(default)]
+    pub enable_exit_node: bool,
+    #[serde(default)]
+    pub no_tun: bool,
+    #[serde(default)]
+    pub use_smoltcp: bool,
+    #[serde(default = "default_et_relay_whitelist")]
+    pub relay_network_whitelist: String,
+    #[serde(default)]
+    pub disable_p2p: bool,
+    #[serde(default)]
+    pub p2p_only: bool,
+    #[serde(default)]
+    pub relay_all_peer_rpc: bool,
+    #[serde(default)]
+    pub disable_udp_hole_punching: bool,
+    #[serde(default)]
+    pub disable_tcp_hole_punching: bool,
+    #[serde(default)]
+    pub disable_sym_hole_punching: bool,
+    #[serde(default = "default_true_bool")]
+    pub multi_thread: bool,
+    #[serde(default = "default_et_multi_thread_count")]
+    pub multi_thread_count: u32,
+    #[serde(default = "default_et_compress_algo")]
+    pub data_compress_algo: String,
+    #[serde(default = "default_true_bool")]
+    pub bind_device: bool,
+    #[serde(default)]
+    pub enable_kcp_proxy: bool,
+    #[serde(default)]
+    pub disable_kcp_input: bool,
+    #[serde(default)]
+    pub disable_relay_kcp: bool,
+    #[serde(default)]
+    pub enable_quic_proxy: bool,
+    #[serde(default)]
+    pub disable_quic_input: bool,
+    #[serde(default)]
+    pub disable_relay_quic: bool,
+    #[serde(default)]
+    pub proxy_forward_by_system: bool,
+    #[serde(default)]
+    pub accept_dns: bool,
+    #[serde(default)]
+    pub private_mode: bool,
+    #[serde(default)]
+    pub disable_upnp: bool,
+    #[serde(default)]
+    pub disable_relay_data: bool,
+    #[serde(default)]
+    pub enable_udp_broadcast_relay: bool,
+    #[serde(default)]
+    pub enable_udp_fec: bool,
+    #[serde(default)]
+    pub instance_recv_bps_limit: u64,
+}
+
+impl Default for EasyTierFlags {
+    fn default() -> Self {
+        Self {
+            default_protocol: default_et_default_protocol(),
+            dev_name: String::new(),
+            mtu: default_et_mtu(),
+            enable_encryption: true,
+            encryption_algorithm: default_et_encryption_algo(),
+            enable_ipv6: true,
+            latency_first: false,
+            enable_exit_node: false,
+            no_tun: false,
+            use_smoltcp: false,
+            relay_network_whitelist: default_et_relay_whitelist(),
+            disable_p2p: false,
+            p2p_only: false,
+            relay_all_peer_rpc: false,
+            disable_udp_hole_punching: false,
+            disable_tcp_hole_punching: false,
+            disable_sym_hole_punching: false,
+            multi_thread: true,
+            multi_thread_count: default_et_multi_thread_count(),
+            data_compress_algo: default_et_compress_algo(),
+            bind_device: true,
+            enable_kcp_proxy: false,
+            disable_kcp_input: false,
+            disable_relay_kcp: false,
+            enable_quic_proxy: false,
+            disable_quic_input: false,
+            disable_relay_quic: false,
+            proxy_forward_by_system: false,
+            accept_dns: false,
+            private_mode: false,
+            disable_upnp: false,
+            disable_relay_data: false,
+            enable_udp_broadcast_relay: false,
+            enable_udp_fec: false,
+            instance_recv_bps_limit: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierNetworkProfile {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub instance_name: String,
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default = "default_true_bool")]
+    pub dhcp: bool,
+    #[serde(default)]
+    pub ipv4: String,
+    #[serde(default = "default_et_prefix_len")]
+    pub network_length: u8,
+    #[serde(default)]
+    pub ipv6: String,
+    #[serde(default)]
+    pub network_name: String,
+    #[serde(default)]
+    pub network_secret: String,
+    #[serde(default)]
+    pub peers: Vec<String>,
+    #[serde(default = "default_et_listeners")]
+    pub listeners: Vec<String>,
+    #[serde(default)]
+    pub mapped_listeners: Vec<String>,
+    #[serde(default)]
+    pub exit_nodes: Vec<String>,
+    #[serde(default)]
+    pub routes: Vec<String>,
+    #[serde(default)]
+    pub proxy_networks: Vec<EasyTierProxyNetwork>,
+    #[serde(default)]
+    pub port_forwards: Vec<EasyTierPortForwardRule>,
+    #[serde(default)]
+    pub socks5_proxy: String,
+    #[serde(default)]
+    pub rpc_portal_port: u16,
+    #[serde(default)]
+    pub tcp_whitelist: Vec<String>,
+    #[serde(default)]
+    pub udp_whitelist: Vec<String>,
+    #[serde(default)]
+    pub stun_servers: Vec<String>,
+    #[serde(default)]
+    pub vpn_portal: EasyTierVpnPortalConfig,
+    #[serde(default)]
+    pub acl: EasyTierAclConfig,
+    #[serde(default)]
+    pub flags: EasyTierFlags,
+    #[serde(default)]
+    pub auto_start: bool,
+    #[serde(default)]
+    pub raw_toml_override: Option<String>,
+}
+
+impl Default for EasyTierNetworkProfile {
+    fn default() -> Self {
+        Self {
+            id: "default-mesh".to_string(),
+            instance_name: "default".to_string(),
+            hostname: String::new(),
+            dhcp: true,
+            ipv4: String::new(),
+            network_length: default_et_prefix_len(),
+            ipv6: String::new(),
+            network_name: "easytier".to_string(),
+            network_secret: String::new(),
+            peers: Vec::new(),
+            listeners: default_et_listeners(),
+            mapped_listeners: Vec::new(),
+            exit_nodes: Vec::new(),
+            routes: Vec::new(),
+            proxy_networks: Vec::new(),
+            port_forwards: Vec::new(),
+            socks5_proxy: String::new(),
+            rpc_portal_port: 0,
+            tcp_whitelist: Vec::new(),
+            udp_whitelist: Vec::new(),
+            stun_servers: Vec::new(),
+            vpn_portal: EasyTierVpnPortalConfig::default(),
+            acl: EasyTierAclConfig::default(),
+            flags: EasyTierFlags::default(),
+            auto_start: false,
+            raw_toml_override: None,
+        }
+    }
+}
+
+impl EasyTierNetworkProfile {
+    pub fn normalize(&mut self) {
+        let clean_id: String = self
+            .id
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(64)
+            .collect();
+        self.id = if clean_id.is_empty()
+            || clean_id.eq_ignore_ascii_case("__config_server__")
+            || clean_id.eq_ignore_ascii_case("__external__")
+        {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            clean_id
+        };
+        self.instance_name = self.instance_name.trim().chars().take(64).collect();
+        if self.instance_name.is_empty() {
+            self.instance_name = self.network_name.trim().to_string();
+        }
+        if self.instance_name.is_empty() {
+            self.instance_name = "default".to_string();
+        }
+        self.hostname = self.hostname.trim().chars().take(64).collect();
+        self.ipv4 = self.ipv4.trim().to_string();
+        self.network_length = self.network_length.clamp(8, 32);
+        self.ipv6 = self.ipv6.trim().to_string();
+        self.network_name = self.network_name.trim().to_string();
+        self.network_secret = self.network_secret.trim().to_string();
+        self.socks5_proxy = self.socks5_proxy.trim().to_string();
+        self.flags.mtu = self.flags.mtu.clamp(576, 1500);
+        self.flags.multi_thread_count = self.flags.multi_thread_count.clamp(1, 16);
+        self.flags.default_protocol = match self.flags.default_protocol.trim().to_ascii_lowercase().as_str() {
+            "udp" | "wg" | "ws" | "wss" | "quic" => self.flags.default_protocol.trim().to_ascii_lowercase(),
+            _ => "tcp".to_string(),
+        };
+        self.flags.data_compress_algo = match self.flags.data_compress_algo.trim().to_ascii_lowercase().as_str() {
+            "zstd" => "Zstd".to_string(),
+            "lzo" => "Lzo".to_string(),
+            _ => "None".to_string(),
+        };
+        self.flags.encryption_algorithm = match self.flags.encryption_algorithm.trim().to_ascii_lowercase().as_str() {
+            "chacha20" => "chacha20".to_string(),
+            "aes-gcm-256" => "aes-gcm-256".to_string(),
+            "xor" => "xor".to_string(),
+            "openssl-aes128-gcm" => "openssl-aes128-gcm".to_string(),
+            "openssl-aes256-gcm" => "openssl-aes256-gcm".to_string(),
+            "openssl-chacha20" => "openssl-chacha20".to_string(),
+            _ => "aes-gcm".to_string(),
+        };
+        self.peers = self.peers.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(32).collect();
+        self.listeners = self.listeners.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(16).collect();
+        self.mapped_listeners = self.mapped_listeners.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(16).collect();
+        self.exit_nodes = self.exit_nodes.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(16).collect();
+        self.routes = self.routes.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(32).collect();
+        self.tcp_whitelist = self.tcp_whitelist.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(64).collect();
+        self.udp_whitelist = self.udp_whitelist.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(64).collect();
+        self.stun_servers = self.stun_servers.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(16).collect();
+        self.proxy_networks.truncate(32);
+        self.port_forwards.truncate(64);
+        for pf in &mut self.port_forwards {
+            pf.proto = if pf.proto.trim().eq_ignore_ascii_case("udp") {
+                "udp".to_string()
+            } else {
+                "tcp".to_string()
+            };
+            pf.bind_addr = pf.bind_addr.trim().to_string();
+            pf.dst_addr = pf.dst_addr.trim().to_string();
+            pf.comment = pf.comment.trim().chars().take(64).collect();
+        }
+        self.vpn_portal.wireguard_listen = self.vpn_portal.wireguard_listen.trim().to_string();
+        self.vpn_portal.wireguard_private_key = self.vpn_portal.wireguard_private_key.trim().to_string();
+        self.vpn_portal.clients.truncate(64);
+        self.acl.chains.truncate(16);
+        for ch in &mut self.acl.chains {
+            ch.chain_type = match ch.chain_type.trim().to_ascii_lowercase().as_str() {
+                "outbound" => "outbound".to_string(),
+                "forward" => "forward".to_string(),
+                _ => "inbound".to_string(),
+            };
+            ch.rules.truncate(64);
+        }
+        if let Some(ref raw) = self.raw_toml_override {
+            if raw.trim().is_empty() {
+                self.raw_toml_override = None;
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayMeshConfig {
@@ -2149,6 +2694,34 @@ pub struct OverlayMeshConfig {
     pub easytier_network_secret: String,
     #[serde(default)]
     pub easytier_peers: Vec<String>,
+    #[serde(default)]
+    pub easytier_coexist_enabled: Option<bool>,
+    #[serde(default)]
+    pub tailscale_coexist_enabled: Option<bool>,
+    #[serde(default)]
+    pub easytier_cidrs: Vec<String>,
+    #[serde(default)]
+    pub easytier_domains: Vec<String>,
+    #[serde(default)]
+    pub tailscale_cidrs: Vec<String>,
+    #[serde(default)]
+    pub tailscale_domains: Vec<String>,
+    #[serde(default = "default_et_run_mode")]
+    pub easytier_run_mode: String,
+    #[serde(default)]
+    pub easytier_config_server: String,
+    #[serde(default)]
+    pub easytier_config_server_enabled: bool,
+    #[serde(default)]
+    pub easytier_machine_id: String,
+    #[serde(default = "default_et_log_level")]
+    pub easytier_log_level: String,
+    #[serde(default)]
+    pub easytier_cli_path: String,
+    #[serde(default)]
+    pub easytier_active_network_id: String,
+    #[serde(default)]
+    pub easytier_networks: Vec<EasyTierNetworkProfile>,
 }
 
 impl Default for OverlayMeshConfig {
@@ -2166,11 +2739,37 @@ impl Default for OverlayMeshConfig {
             easytier_network_name: String::new(),
             easytier_network_secret: String::new(),
             easytier_peers: Vec::new(),
+            easytier_coexist_enabled: None,
+            tailscale_coexist_enabled: None,
+            easytier_cidrs: Vec::new(),
+            easytier_domains: Vec::new(),
+            tailscale_cidrs: Vec::new(),
+            tailscale_domains: Vec::new(),
+            easytier_run_mode: default_et_run_mode(),
+            easytier_config_server: String::new(),
+            easytier_config_server_enabled: false,
+            easytier_machine_id: String::new(),
+            easytier_log_level: default_et_log_level(),
+            easytier_cli_path: String::new(),
+            easytier_active_network_id: String::new(),
+            easytier_networks: Vec::new(),
         }
     }
 }
 
 impl OverlayMeshConfig {
+    pub fn effective_easytier_coexist_enabled(&self) -> bool {
+        self.easytier_coexist_enabled.unwrap_or(self.enabled)
+    }
+
+    pub fn effective_tailscale_coexist_enabled(&self) -> bool {
+        self.tailscale_coexist_enabled.unwrap_or(self.enabled)
+    }
+
+    pub fn has_any_coexist_enabled(&self) -> bool {
+        self.effective_easytier_coexist_enabled() || self.effective_tailscale_coexist_enabled()
+    }
+
     pub fn normalize(&mut self) {
         self.mode = match self.mode.trim().to_ascii_lowercase().as_str() {
             "single_tun_userspace" => "single_tun_userspace".to_string(),
@@ -2181,33 +2780,69 @@ impl OverlayMeshConfig {
         }
         self.tailscale_dns_server = self.tailscale_dns_server.trim().to_string();
         self.easytier_binary_path = self.easytier_binary_path.trim().to_string();
+        self.easytier_cli_path = self.easytier_cli_path.trim().to_string();
         self.easytier_ipv4 = self.easytier_ipv4.trim().to_string();
         self.easytier_network_name = self.easytier_network_name.trim().to_string();
         self.easytier_network_secret = self.easytier_network_secret.trim().to_string();
-        let mut seen_c = std::collections::HashSet::new();
-        self.virtual_cidrs = self
-            .virtual_cidrs
-            .iter()
-            .map(|c| c.trim().to_string())
-            .filter(|c| !c.is_empty() && seen_c.insert(c.to_ascii_lowercase()))
-            .take(32)
-            .collect();
-        let mut seen_d = std::collections::HashSet::new();
-        self.mesh_domains = self
-            .mesh_domains
-            .iter()
-            .map(|d| d.trim().to_ascii_lowercase())
-            .filter(|d| !d.is_empty() && seen_d.insert(d.clone()))
-            .take(32)
-            .collect();
-        let mut seen_p = std::collections::HashSet::new();
-        self.easytier_peers = self
-            .easytier_peers
-            .iter()
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty() && seen_p.insert(p.clone()))
-            .take(32)
-            .collect();
+        self.easytier_run_mode = match self.easytier_run_mode.trim().to_ascii_lowercase().as_str() {
+            "service" => "service".to_string(),
+            _ => "normal".to_string(),
+        };
+        self.easytier_config_server = self.easytier_config_server.trim().to_string();
+        self.easytier_machine_id = self.easytier_machine_id.trim().to_string();
+        self.easytier_log_level = match self.easytier_log_level.trim().to_ascii_lowercase().as_str() {
+            "off" | "error" | "warn" | "debug" | "trace" => {
+                self.easytier_log_level.trim().to_ascii_lowercase()
+            }
+            _ => "info".to_string(),
+        };
+
+        let dedup_list = |items: &[String], lower: bool| -> Vec<String> {
+            let mut seen = std::collections::HashSet::new();
+            items
+                .iter()
+                .map(|c| {
+                    let t = c.trim();
+                    if lower {
+                        t.to_ascii_lowercase()
+                    } else {
+                        t.to_string()
+                    }
+                })
+                .filter(|c| !c.is_empty() && seen.insert(c.to_ascii_lowercase()))
+                .take(32)
+                .collect()
+        };
+        self.virtual_cidrs = dedup_list(&self.virtual_cidrs, false);
+        self.mesh_domains = dedup_list(&self.mesh_domains, true);
+        self.easytier_peers = dedup_list(&self.easytier_peers, false);
+        self.easytier_cidrs = dedup_list(&self.easytier_cidrs, false);
+        self.easytier_domains = dedup_list(&self.easytier_domains, true);
+        self.tailscale_cidrs = dedup_list(&self.tailscale_cidrs, false);
+        self.tailscale_domains = dedup_list(&self.tailscale_domains, true);
+
+        self.easytier_networks.truncate(16);
+        let mut seen_net = std::collections::HashSet::new();
+        for net in &mut self.easytier_networks {
+            net.normalize();
+            let base = net.id.clone();
+            let mut cur = base.clone();
+            let mut n = 2usize;
+            while !seen_net.insert(cur.clone()) {
+                cur = format!("{}-{}", base, n);
+                n += 1;
+            }
+            net.id = cur;
+        }
+        self.easytier_active_network_id = self.easytier_active_network_id.trim().to_string();
+        if !self.easytier_networks.is_empty()
+            && !self
+                .easytier_networks
+                .iter()
+                .any(|n| n.id == self.easytier_active_network_id)
+        {
+            self.easytier_active_network_id = self.easytier_networks[0].id.clone();
+        }
     }
 }
 
@@ -2223,6 +2858,108 @@ pub struct OverlayPeerItem {
     pub last_ping_ms: Option<u64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierPeerRow {
+    pub cidr: String,
+    pub ipv4: String,
+    pub hostname: String,
+    pub cost: String,
+    pub tunnel_proto: String,
+    pub lat_ms: String,
+    pub rx_bytes_text: String,
+    pub tx_bytes_text: String,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub loss_rate: String,
+    pub nat_type: String,
+    pub version: String,
+    pub peer_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierNodeDetail {
+    pub peer_id: String,
+    pub dev_name: String,
+    pub virtual_ipv4: String,
+    pub virtual_ipv6: String,
+    pub hostname: String,
+    pub version: String,
+    pub public_ipv4: String,
+    pub public_ipv6: String,
+    pub local_ipv4s: Vec<String>,
+    pub local_ipv6s: Vec<String>,
+    pub udp_nat_type: String,
+    pub tcp_nat_type: String,
+    pub listeners: Vec<String>,
+    pub proxy_cidrs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierInstanceRuntime {
+    pub network_id: String,
+    pub running: bool,
+    pub run_mode: String,
+    pub pid: Option<u32>,
+    pub rpc_port: Option<u16>,
+    pub up_bps: u64,
+    pub down_bps: u64,
+    pub tx_total_bytes: u64,
+    pub rx_total_bytes: u64,
+    pub node_detail: Option<EasyTierNodeDetail>,
+    pub peers: Vec<EasyTierPeerRow>,
+    pub events: Vec<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierVpnPortalClientInfo {
+    pub name: String,
+    pub virtual_ip: String,
+    pub state: String,
+    pub endpoint: String,
+    pub tunnel_ip: String,
+    pub groups: Vec<String>,
+    pub client_config: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierVpnPortalStatus {
+    pub vpn_type: String,
+    pub listener: String,
+    pub clients: Vec<EasyTierVpnPortalClientInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyTierReleaseInfo {
+    pub current_version: Option<String>,
+    pub latest_version: String,
+    pub asset_name: Option<String>,
+    pub download_url: Option<String>,
+    pub release_url: String,
+    pub has_update: bool,
+    pub asset_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TailscaleSelfInfo {
+    pub hostname: String,
+    pub dns_name: String,
+    pub tailscale_ips: Vec<String>,
+    pub online: bool,
+    pub magic_dns_suffix: String,
+    pub backend_state: String,
+    pub version: String,
+    pub exit_node_status: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayMeshSnapshot {
@@ -2232,9 +2969,27 @@ pub struct OverlayMeshSnapshot {
     pub external_easytier_running: bool,
     pub external_tailscale_running: bool,
     pub detected_easytier_bin: Option<String>,
+    #[serde(default)]
+    pub detected_easytier_cli_bin: Option<String>,
     pub detected_tailscale_bin: Option<String>,
+    #[serde(default)]
+    pub easytier_version: Option<String>,
     pub managed_easytier_running: bool,
     pub managed_easytier_pid: Option<u32>,
+    #[serde(default)]
+    pub easytier_instances: Vec<EasyTierInstanceRuntime>,
+    #[serde(default)]
+    pub easytier_config_server_running: bool,
+    #[serde(default)]
+    pub easytier_config_server_pid: Option<u32>,
+    #[serde(default)]
+    pub easytier_config_server_rpc_port: Option<u16>,
+    #[serde(default)]
+    pub easytier_config_server_runtime: Option<EasyTierInstanceRuntime>,
+    #[serde(default)]
+    pub tailscale_self: Option<TailscaleSelfInfo>,
+    #[serde(default)]
+    pub tailscale_peers: Vec<OverlayPeerItem>,
     pub cli_preview: String,
     pub socks5_bind_warning: String,
     #[serde(default)]
@@ -2243,6 +2998,10 @@ pub struct OverlayMeshSnapshot {
     pub firewall_loopback_command: String,
     pub peers: Vec<OverlayPeerItem>,
     pub injected_rules_preview: Vec<String>,
+    #[serde(default)]
+    pub easytier_injected_rules_preview: Vec<String>,
+    #[serde(default)]
+    pub tailscale_injected_rules_preview: Vec<String>,
     pub last_error: Option<String>,
 }
 

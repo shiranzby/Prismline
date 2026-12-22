@@ -21,7 +21,7 @@ pub struct ServiceStatusSnapshot {
 }
 
 #[cfg(target_os = "windows")]
-fn query_scm_service_status() -> (bool, bool, Option<u32>) {
+pub(crate) fn query_scm_service_status() -> (bool, bool, Option<u32>) {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
     use windows::Win32::System::Services::{
@@ -72,7 +72,7 @@ fn query_scm_service_status() -> (bool, bool, Option<u32>) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn query_scm_service_status() -> (bool, bool, Option<u32>) {
+pub(crate) fn query_scm_service_status() -> (bool, bool, Option<u32>) {
     (false, false, None)
 }
 

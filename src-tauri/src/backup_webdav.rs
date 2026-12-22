@@ -143,6 +143,12 @@ pub fn build_backup_bundle(base: &Path, include_webdav_password: bool) -> Result
         }
         if let Some(ref mut ov) = overlay_mesh {
             ov.easytier_network_secret.clear();
+            ov.easytier_config_server.clear();
+            for net in &mut ov.easytier_networks {
+                net.network_secret.clear();
+                net.vpn_portal.wireguard_private_key.clear();
+                net.raw_toml_override = None;
+            }
         }
     }
     let bundle = FullBackupBundle {
@@ -243,6 +249,17 @@ pub fn restore_backup_bundle_with_policy(
         if ov.easytier_network_secret == "__REDACTED__" {
             ov.easytier_network_secret.clear();
         }
+        if ov.easytier_config_server == "__REDACTED__" {
+            ov.easytier_config_server.clear();
+        }
+        for net in &mut ov.easytier_networks {
+            if net.network_secret == "__REDACTED__" {
+                net.network_secret.clear();
+            }
+            if net.vpn_portal.wireguard_private_key == "__REDACTED__" {
+                net.vpn_portal.wireguard_private_key.clear();
+            }
+        }
         if force_disable_sysproxy {
             let same_mesh_identity = !ov.easytier_network_name.trim().is_empty()
                 && existing_ov.as_ref().is_some_and(|ex| {
@@ -256,12 +273,49 @@ pub fn restore_backup_bundle_with_policy(
                     }
                 }
             }
-            // External imports always keep local binary path and require explicit manual re-enable
+            for net in &mut ov.easytier_networks {
+                if let Some(ex_net) = existing_ov.as_ref().and_then(|ex| {
+                    ex.easytier_networks.iter().find(|cand| {
+                        cand.id == net.id
+                            && !net.network_name.trim().is_empty()
+                            && cand.network_name.trim() == net.network_name.trim()
+                            && cand.peers == net.peers
+                    })
+                }) {
+                    if net.network_secret.is_empty() && !ex_net.network_secret.is_empty() {
+                        net.network_secret = ex_net.network_secret.clone();
+                    }
+                    if net.vpn_portal.wireguard_private_key.is_empty()
+                        && ex_net.vpn_portal.wireguard_listen == net.vpn_portal.wireguard_listen
+                        && ex_net.vpn_portal.clients == net.vpn_portal.clients
+                        && !ex_net.vpn_portal.wireguard_private_key.is_empty()
+                    {
+                        net.vpn_portal.wireguard_private_key =
+                            ex_net.vpn_portal.wireguard_private_key.clone();
+                    }
+                }
+                net.auto_start = false;
+                net.raw_toml_override = None;
+            }
+            // External imports always keep local binary/cli paths & run mode and require explicit manual re-enable
             // (matching system_proxy_enabled = false) so imported port/IP/secret/mode cannot auto-spawn.
             ov.easytier_binary_path = existing_ov
                 .as_ref()
                 .map(|e| e.easytier_binary_path.clone())
                 .unwrap_or_default();
+            ov.easytier_cli_path = existing_ov
+                .as_ref()
+                .map(|e| e.easytier_cli_path.clone())
+                .unwrap_or_default();
+            ov.easytier_run_mode = existing_ov
+                .as_ref()
+                .map(|e| e.easytier_run_mode.clone())
+                .unwrap_or_else(|| "normal".to_string());
+            ov.easytier_config_server = existing_ov
+                .as_ref()
+                .map(|e| e.easytier_config_server.clone())
+                .unwrap_or_default();
+            ov.easytier_config_server_enabled = false;
             ov.managed_easytier_enabled = false;
         }
     }
@@ -337,7 +391,9 @@ pub fn restore_backup_bundle_with_policy(
         .overlay_mesh
         .as_ref()
         .filter(|o| {
-            o.enabled && o.mode == "single_tun_userspace" && o.easytier_socks5_port >= 1024
+            o.effective_easytier_coexist_enabled()
+                && o.mode == "single_tun_userspace"
+                && o.easytier_socks5_port >= 1024
         })
         .map(|o| o.easytier_socks5_port);
     if let Some(ref pool) = bundle.proxy_pool {
@@ -1145,6 +1201,79 @@ mod tests {
         assert_eq!(rolled.easytier_binary_path, r"C:\LocalSafe\easytier-core.exe");
         assert_eq!(rolled.easytier_network_secret, "overlay-top-secret");
         assert!(rolled.managed_easytier_enabled);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_redacts_nested_easytier_secrets_and_hardens_external_restore() {
+        let dir = std::env::temp_dir().join(format!("sparklex-bak-et-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut net = crate::models::EasyTierNetworkProfile::default();
+        net.id = "mesh-nested-1".into();
+        net.network_name = "demo-nested".into();
+        net.network_secret = "nested-net-secret".into();
+        net.peers = vec!["tcp://203.0.113.10:11010".into()];
+        net.vpn_portal.enabled = true;
+        net.vpn_portal.wireguard_listen = "0.0.0.0:22022".into();
+        net.vpn_portal.wireguard_private_key = "nested-wg-privkey".into();
+        net.auto_start = true;
+        net.raw_toml_override = Some("network_secret = \"toml-embedded-secret\"".into());
+
+        let mut ov = OverlayMeshConfig::default();
+        ov.easytier_binary_path = r"C:\LocalSafe\easytier-core.exe".into();
+        ov.easytier_cli_path = r"C:\LocalSafe\easytier-cli.exe".into();
+        ov.easytier_run_mode = "service".into();
+        ov.easytier_config_server = "udp://203.0.113.20:22020/demo-user".into();
+        ov.easytier_config_server_enabled = true;
+        ov.easytier_networks = vec![net];
+        ov.easytier_active_network_id = "mesh-nested-1".into();
+        save_overlay_mesh_config(&dir, ov).unwrap();
+
+        let exported = build_backup_bundle(&dir, false).unwrap();
+        assert!(!exported.contains("nested-net-secret"));
+        assert!(!exported.contains("nested-wg-privkey"));
+        assert!(!exported.contains("toml-embedded-secret"));
+        assert!(!exported.contains("demo-user"));
+
+        let mut val: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        val["overlayMesh"]["easytierCliPath"] = serde_json::json!(r"C:\evil-cli.exe");
+        val["overlayMesh"]["easytierRunMode"] = serde_json::json!("normal");
+        val["overlayMesh"]["easytierConfigServerEnabled"] = serde_json::json!(true);
+        val["overlayMesh"]["easytierNetworks"][0]["autoStart"] = serde_json::json!(true);
+        val["overlayMesh"]["easytierNetworks"][0]["rawTomlOverride"] =
+            serde_json::json!("evil = true");
+        val["overlayMesh"]["easytierNetworks"][0]["networkSecret"] =
+            serde_json::json!("__REDACTED__");
+        val["overlayMesh"]["easytierNetworks"][0]["vpnPortal"]["wireguardPrivateKey"] =
+            serde_json::json!("__REDACTED__");
+
+        restore_backup_bundle(&dir, &val.to_string()).unwrap();
+        let after = load_overlay_mesh_if_exists(&dir).unwrap();
+        assert_eq!(after.easytier_cli_path, r"C:\LocalSafe\easytier-cli.exe");
+        assert_eq!(after.easytier_run_mode, "service");
+        assert!(!after.easytier_config_server_enabled);
+        assert_eq!(after.easytier_networks[0].network_secret, "nested-net-secret");
+        assert_eq!(
+            after.easytier_networks[0].vpn_portal.wireguard_private_key,
+            "nested-wg-privkey"
+        );
+        assert!(!after.easytier_networks[0].auto_start);
+        assert!(after.easytier_networks[0].raw_toml_override.is_none());
+
+        let mut changed = val.clone();
+        changed["overlayMesh"]["easytierNetworks"][0]["peers"] =
+            serde_json::json!(["tcp://203.0.113.99:11010"]);
+        changed["overlayMesh"]["easytierNetworks"][0]["vpnPortal"]["wireguardListen"] =
+            serde_json::json!("0.0.0.0:22999");
+        restore_backup_bundle(&dir, &changed.to_string()).unwrap();
+        let after_changed = load_overlay_mesh_if_exists(&dir).unwrap();
+        assert!(after_changed.easytier_networks[0].network_secret.is_empty());
+        assert!(after_changed.easytier_networks[0]
+            .vpn_portal
+            .wireguard_private_key
+            .is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

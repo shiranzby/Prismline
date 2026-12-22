@@ -2,6 +2,7 @@ pub mod apps;
 pub mod backup_webdav;
 pub mod commands;
 pub mod config_guard;
+pub mod easytier;
 pub mod egress_probe;
 pub mod fonts;
 pub mod hotkeys;
@@ -664,11 +665,22 @@ pub fn run() {
             commands::save_link_aggregation_config_cmd,
             commands::set_link_aggregation_running_cmd,
             commands::run_link_aggregation_selftest_cmd,
+            commands::reset_link_aggregation_quarantine_cmd,
             commands::get_overlay_mesh_snapshot_cmd,
             commands::save_overlay_mesh_config_cmd,
             commands::set_managed_easytier_running_cmd,
             commands::ping_overlay_peer_cmd,
             commands::preview_overlay_yaml_rules_cmd,
+            commands::start_easytier_instance_cmd,
+            commands::stop_easytier_instance_cmd,
+            commands::start_easytier_config_server_cmd,
+            commands::stop_easytier_config_server_cmd,
+            commands::get_easytier_vpn_portal_cmd,
+            commands::render_easytier_toml_cmd,
+            commands::parse_easytier_import_cmd,
+            commands::check_easytier_release_cmd,
+            commands::install_easytier_release_cmd,
+            commands::tailscale_action_cmd,
             commands::get_pac_script_preview_cmd,
             commands::set_floating_widget_visible_cmd,
             commands::save_floating_widget_position_cmd,

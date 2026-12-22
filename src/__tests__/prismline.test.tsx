@@ -5096,8 +5096,11 @@ describe('Prismline core UI & interactions', () => {
       })
       fireEvent.click(view.getByTestId('mux-selftest-btn'))
       await waitFor(() => {
-        expect(view.getByTestId('mux-selftest-result').textContent).toContain('8/8')
+        const resultText = view.getByTestId('mux-selftest-result').textContent ?? ''
+        expect(resultText).toContain('16/16')
+        expect(resultText).toContain('公平度')
       })
+      expect(view.container.textContent?.toLowerCase()).not.toContain('hypomux')
       expect(view.container.querySelectorAll('select, input[type="checkbox"], input[type="color"]').length).toBe(0)
     } finally {
       view.unmount()
@@ -5186,7 +5189,12 @@ describe('Prismline core UI & interactions', () => {
       expect(view.getByTestId('overlay-firewall-card').textContent).toContain('protocol=UDP')
       expect(view.getByTestId('overlay-copy-firewall-btn')).toBeTruthy()
 
-      // Peer TCP ping succeeds on Tailscale virtual IP
+      // Switch to Tailscale provider tab to verify split view & peer TCP ping
+      fireEvent.click(view.getByTestId('overlay-provider-tailscale'))
+      await waitFor(() => {
+        expect(view.getByTestId('tailscale-panel')).toBeTruthy()
+        expect(view.getByTestId('overlay-ping-btn-ts-node-1')).toBeTruthy()
+      })
       fireEvent.click(view.getByTestId('overlay-ping-btn-ts-node-1'))
       await waitFor(() => {
         expect(view.getByTestId('overlay-ping-result-ts-node-1').textContent).toContain('ms')
@@ -5245,6 +5253,107 @@ describe('Prismline core UI & interactions', () => {
     } finally {
       picker.unmount()
     }
+  })
+
+  it('EasyTier full GUI parity & decoupled Tailscale switches work cleanly without native controls', async () => {
+    const { OverlayMeshPage } = await import('../pages/OverlayMesh')
+    const view = render(<OverlayMeshPage />)
+    try {
+      await waitFor(() => {
+        expect(view.getByTestId('easytier-panel')).toBeTruthy()
+        expect(view.getByTestId('easytier-status-view')).toBeTruthy()
+      })
+
+      // Open VPN portal modal (with QR SVG) and close
+      fireEvent.click(view.getByTestId('easytier-vpn-portal-btn'))
+      await waitFor(() => {
+        expect(screen.getByTestId('easytier-vpn-portal-modal')).toBeInTheDocument()
+      })
+      expect(screen.getByRole('img', { name: 'WireGuard 客户端配置二维码' })).toBeInTheDocument()
+      fireEvent.click(screen.getByLabelText('关闭弹窗'))
+
+      // Create new network -> automatically enters edit view
+      fireEvent.click(view.getByTestId('easytier-create-network-btn'))
+      await waitFor(() => {
+        expect(view.getByTestId('easytier-edit-view')).toBeTruthy()
+      })
+
+      // Expand ACL panel and toggle enable
+      fireEvent.click(view.getByTestId('easytier-acl-toggle'))
+      await waitFor(() => {
+        expect(view.getByTestId('easytier-acl-panel')).toBeTruthy()
+      })
+      fireEvent.click(view.getByTestId('easytier-acl-enable-switch'))
+
+      // Open TOML editor modal
+      fireEvent.click(view.getByTestId('easytier-edit-toml-btn'))
+      await waitFor(() => {
+        expect(screen.getByTestId('easytier-toml-modal')).toBeInTheDocument()
+        expect(screen.getByTestId('easytier-toml-editor')).toBeInTheDocument()
+      })
+      fireEvent.click(screen.getByLabelText('关闭弹窗'))
+
+      // Open Config Server modal
+      fireEvent.click(view.getByTestId('easytier-config-server-btn'))
+      await waitFor(() => {
+        expect(screen.getByTestId('easytier-config-server-modal')).toBeInTheDocument()
+      })
+      fireEvent.click(screen.getByLabelText('关闭弹窗'))
+
+      // Decoupled Tailscale switch keeps EasyTier coexist rules active
+      fireEvent.click(view.getByTestId('overlay-ts-coexist-toggle'))
+      await waitFor(() => {
+        const preview = view.getByTestId('overlay-yaml-preview').textContent ?? ''
+        expect(preview).toContain('easytier-core.exe')
+        expect(preview).not.toContain('tailscaled.exe')
+      })
+      // Re-enable Tailscale coexist for subsequent tests
+      fireEvent.click(view.getByTestId('overlay-ts-coexist-toggle'))
+      await waitFor(() => {
+        expect(view.getByTestId('overlay-yaml-preview').textContent).toContain('tailscaled.exe')
+      })
+
+      expect(
+        view.container.querySelectorAll('select, input[type="checkbox"], input[type="color"]').length
+      ).toBe(0)
+    } finally {
+      view.unmount()
+    }
+
+    // Legacy overlay config with empty split arrays preserves both providers and updates helpers cleanly
+    const {
+      filterOverlayRulesByProvider,
+      getEffectiveEasytierCidrs,
+      getEffectiveEasytierDomains,
+      getEffectiveTailscaleCidrs,
+      getEffectiveTailscaleDomains
+    } = await import('../utils/overlayMesh')
+    const legacyCfg = {
+      ...(await api.getOverlayMeshSnapshot()).config,
+      easytierCidrs: [],
+      tailscaleCidrs: [],
+      easytierDomains: [],
+      tailscaleDomains: [],
+      virtualCidrs: ['100.64.0.0/10', '10.144.144.0/24'],
+      meshDomains: ['+.ts.net', '+.et.net']
+    }
+    expect(getEffectiveEasytierCidrs(legacyCfg)).toEqual(['10.144.144.0/24'])
+    expect(getEffectiveTailscaleCidrs(legacyCfg)).toEqual(['100.64.0.0/10'])
+    expect(getEffectiveEasytierDomains(legacyCfg)).toEqual(['+.et.net'])
+    expect(getEffectiveTailscaleDomains(legacyCfg)).toEqual(['+.ts.net'])
+    const filteredEt = filterOverlayRulesByProvider(
+      [
+        'PROCESS-NAME,easytier-core.exe,DIRECT',
+        'PROCESS-NAME,tailscaled.exe,DIRECT',
+        'IP-CIDR,10.144.144.0/24,_sx_overlay_easytier,no-resolve',
+        'IP-CIDR,100.64.0.0/10,DIRECT,no-resolve'
+      ],
+      'easytier',
+      legacyCfg
+    )
+    expect(filteredEt).toContain('PROCESS-NAME,easytier-core.exe,DIRECT')
+    expect(filteredEt).not.toContain('PROCESS-NAME,tailscaled.exe,DIRECT')
+    expect(filteredEt).not.toContain('IP-CIDR,100.64.0.0/10,DIRECT,no-resolve')
   })
 
   it('Round 50: 15-page rapid nav stress, SWR cache coherence, navOrder persistence, and repo-wide zero forbidden controls / invalid CSS tokens scan', async () => {

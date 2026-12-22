@@ -1508,7 +1508,7 @@ pub fn compare_semver_newer(current: Option<&str>, latest: &str) -> bool {
     }
 }
 
-fn is_allowed_github_release_url(raw: &str) -> bool {
+pub(crate) fn is_allowed_github_release_url(raw: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw) else {
         return false;
     };
@@ -1908,7 +1908,7 @@ fn inspect_zip_file_single_exe(zip_path: &Path, max_uncompressed_bytes: u64) -> 
     inspect_zip_central_directory_single_exe(&synthetic, max_uncompressed_bytes)
 }
 
-fn run_command_with_timeout(
+pub(crate) fn run_command_with_timeout(
     mut cmd: Command,
     timeout: Duration,
     label: &str,
@@ -1968,7 +1968,7 @@ fn run_command_with_timeout(
     Ok(String::from_utf8_lossy(&out_bytes).into_owned())
 }
 
-fn build_github_client(timeout_secs: u64, proxy_port: Option<u16>) -> Result<Client, String> {
+pub(crate) fn build_github_client(timeout_secs: u64, proxy_port: Option<u16>) -> Result<Client, String> {
     let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= 4 {
             return attempt.error("重定向次数过多");
@@ -2084,7 +2084,7 @@ pub fn install_verified_mihomo_binary(base: &Path, staged_exe: &Path) -> Result<
     Ok(version_line)
 }
 
-async fn read_capped_response_bytes(
+pub(crate) async fn read_capped_response_bytes(
     mut resp: reqwest::Response,
     max_bytes: usize,
     label: &str,

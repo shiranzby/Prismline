@@ -215,7 +215,7 @@ mod scm {
 
         let result = std::panic::catch_unwind(|| {
             let base = service_program_data_dir();
-            for sub in ["", "bin", "work"] {
+            for sub in ["", "bin", "work", "easytier", "easytier\\configs"] {
                 let d = if sub.is_empty() {
                     base.clone()
                 } else {

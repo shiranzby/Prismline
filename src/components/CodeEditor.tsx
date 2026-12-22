@@ -10,7 +10,7 @@ import {
   type ReactNode
 } from 'react'
 
-export type CodeEditorLanguage = 'yaml' | 'js' | 'css'
+export type CodeEditorLanguage = 'yaml' | 'js' | 'css' | 'toml'
 
 export interface CodeEditorProps {
   id?: string
@@ -139,6 +139,73 @@ function tokenizeByRegex(
   return nodes
 }
 
+function isEscapedQuote(line: string, idx: number): boolean {
+  let bs = 0
+  for (let j = idx - 1; j >= 0 && line[j] === '\\'; j--) bs++
+  return bs % 2 === 1
+}
+
+function tokenizeTomlLine(line: string, lineKey: number): ReactNode {
+  const trimmed = line.trim()
+  if (trimmed.startsWith('#')) {
+    return (
+      <span key={lineKey} className="text-[var(--muted)]">
+        {line}
+      </span>
+    )
+  }
+  if (/^\s*\[\[?[^\]]+\]?\]\s*(?:#.*)?$/.test(line)) {
+    const hashIdx = line.indexOf('#')
+    const head = hashIdx >= 0 ? line.slice(0, hashIdx) : line
+    const comment = hashIdx >= 0 ? line.slice(hashIdx) : ''
+    return (
+      <span key={lineKey}>
+        <span className="text-[var(--brand-text)] font-semibold">{head}</span>
+        {comment && <span className="text-[var(--muted)]">{comment}</span>}
+      </span>
+    )
+  }
+  let commentIdx = -1
+  let inSingle = false
+  let inDouble = false
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (ch === "'" && !inDouble) inSingle = !inSingle
+    else if (ch === '"' && !inSingle && !isEscapedQuote(line, i)) inDouble = !inDouble
+    else if (ch === '#' && !inSingle && !inDouble) {
+      commentIdx = i
+      break
+    }
+  }
+  const codePart = commentIdx >= 0 ? line.slice(0, commentIdx) : line
+  const commentPart = commentIdx >= 0 ? line.slice(commentIdx) : ''
+  const kv = /^(\s*[A-Za-z0-9_.-]+)(\s*=\s*)(.*)$/.exec(codePart)
+  if (kv) {
+    const [, key, eq, rest] = kv
+    const tr = rest.trim()
+    let valNode: ReactNode = rest
+    if (/^(true|false|-?\d+(?:\.\d+)?)$/i.test(tr)) {
+      valNode = <span className="text-[var(--amber-ink)]">{rest}</span>
+    } else if (/^(".*"|'.*')$/.test(tr)) {
+      valNode = <span className="text-[var(--green-ink)]">{rest}</span>
+    }
+    return (
+      <span key={lineKey}>
+        <span className="text-[var(--brand-text)]">{key}</span>
+        <span className="text-[var(--muted)]">{eq}</span>
+        {valNode}
+        {commentPart && <span className="text-[var(--muted)]">{commentPart}</span>}
+      </span>
+    )
+  }
+  return (
+    <span key={lineKey}>
+      {codePart}
+      {commentPart && <span className="text-[var(--muted)]">{commentPart}</span>}
+    </span>
+  )
+}
+
 function highlightCode(value: string, language: CodeEditorLanguage): ReactNode {
   if (!value) return '\n'
   if (value.length > CODE_EDITOR_HIGHLIGHT_LIMIT) return value
@@ -147,6 +214,15 @@ function highlightCode(value: string, language: CodeEditorLanguage): ReactNode {
     return lines.map((line, i) => (
       <span key={i}>
         {tokenizeYamlLine(line, i)}
+        {i < lines.length - 1 ? '\n' : ''}
+      </span>
+    ))
+  }
+  if (language === 'toml') {
+    const lines = value.split('\n')
+    return lines.map((line, i) => (
+      <span key={i}>
+        {tokenizeTomlLine(line, i)}
         {i < lines.length - 1 ? '\n' : ''}
       </span>
     ))
@@ -383,7 +459,14 @@ export function CodeEditor({
     }
   }
 
-  const langBadge = language === 'yaml' ? 'YAML' : language === 'js' ? 'JS' : 'CSS'
+  const langBadge =
+    language === 'yaml'
+      ? 'YAML'
+      : language === 'js'
+        ? 'JS'
+        : language === 'toml'
+          ? 'TOML'
+          : 'CSS'
 
   return (
     <div

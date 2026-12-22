@@ -1069,7 +1069,7 @@ rules:
     let mux_cfg = LinkAggregationConfig {
         enabled: true,
         listen_port: mux_port,
-        scheduler: "anti_starvation".into(),
+        scheduler: "adaptive_balanced".into(),
         failover_retries: 2,
         quarantine_secs: 10,
         legs: vec![LinkAggregationLeg {
@@ -1080,8 +1080,11 @@ rules:
             mode: "proxy".into(),
             proxy_name: "NODE-A".into(),
             weight: 10,
+            max_active_flows: 0,
+            role: "primary".into(),
             enabled: true,
         }],
+        ..Default::default()
     };
     let ov_cfg = OverlayMeshConfig {
         enabled: true,

@@ -759,7 +759,7 @@ async fn wave4_live_mux_overlay_and_gemini_smoke() {
     let mux_cfg = LinkAggregationConfig {
         enabled: true,
         listen_port: 27901,
-        scheduler: "anti_starvation".into(),
+        scheduler: "adaptive_balanced".into(),
         failover_retries: 2,
         quarantine_secs: 12,
         legs: vec![
@@ -771,6 +771,8 @@ async fn wave4_live_mux_overlay_and_gemini_smoke() {
                 mode: "direct".into(),
                 proxy_name: String::new(),
                 weight: 10,
+                max_active_flows: 0,
+                role: "primary".into(),
                 enabled: true,
             },
             LinkAggregationLeg {
@@ -781,9 +783,12 @@ async fn wave4_live_mux_overlay_and_gemini_smoke() {
                 mode: "proxy".into(),
                 proxy_name: "SG Landing".into(),
                 weight: 10,
+                max_active_flows: 0,
+                role: "primary".into(),
                 enabled: true,
             },
         ],
+        ..Default::default()
     };
 
     for (label, mode) in [("mode-b", "external_coexist"), ("mode-a", "single_tun_userspace")] {

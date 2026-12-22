@@ -16,7 +16,7 @@ use crate::models::{
     AppSettings, LinkAggregationConfig, LinkAggregationLeg, LinkAggregationLegRuntime,
     LinkAggregationSelftestResult, LinkAggregationSnapshot, LiveNicTelemetry, ProxyPoolConfig,
 };
-use crate::net_monitor::collect_physical_nic_counters;
+use crate::net_monitor::{collect_physical_nic_counters, resolve_live_nic_binding_from_samples, PhysicalNicSample};
 use crate::socks5_udp::{
     bind_loopback_udp_matching, check_proxy_udp_target_allowed, encode_socks5_udp_datagram,
     is_transient_udp_recv_err, parse_socks5_udp_datagram, resolve_safe_udp_target_cached,
@@ -32,12 +32,41 @@ pub const DEFAULT_MUX_LISTEN_PORT: u16 = 17901;
 pub const HEAVY_FLOW_THRESHOLD_BYTES: u64 = 64 * 1024;
 pub const QUARANTINE_FAILURE_THRESHOLD: u32 = 3;
 
-const DIAL_TIMEOUT: Duration = Duration::from_secs(4);
+const TRANSFER_IDLE_MS: u64 = 1500;
+const RATE_WINDOW_MIN_MS: u64 = 250;
+const NIC_CACHE_TTL: Duration = Duration::from_secs(2);
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HTTP_HEADER_BYTES: usize = 32 * 1024;
 const RELAY_BUF_SIZE: usize = 16 * 1024;
 const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+static NEXT_FLOW_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Default)]
+pub(crate) struct NicSnapshotCache {
+    fetched_at: Option<Instant>,
+    samples: Vec<PhysicalNicSample>,
+}
+
+impl NicSnapshotCache {
+    fn resolve(&mut self, if_index: u32, nic_alias: &str) -> Option<PhysicalNicSample> {
+        let stale = self
+            .fetched_at
+            .map(|t| t.elapsed() >= NIC_CACHE_TTL)
+            .unwrap_or(true);
+        if stale {
+            self.samples = collect_physical_nic_counters();
+            self.fetched_at = Some(Instant::now());
+        }
+        resolve_live_nic_binding_from_samples(&self.samples, if_index, nic_alias)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn invalidate(&mut self) {
+        self.fetched_at = None;
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct LegState {
@@ -45,7 +74,10 @@ pub(crate) struct LegState {
     pub upstream_port: Option<u16>,
     pub active_flows: u32,
     pub heavy_flows: u32,
+    pub active_flows_by_target: HashMap<String, u32>,
     pub heavy_flows_by_target: HashMap<String, u32>,
+    pub flow_last_active: HashMap<u64, u64>,
+    pub transferring_flows: u32,
     pub ewma_rtt_ms: Option<u64>,
     pub consecutive_failures: u32,
     pub quarantined_until_ms: u64,
@@ -53,6 +85,9 @@ pub(crate) struct LegState {
     pub swrr_current: i64,
     pub tx_bytes: Arc<AtomicU64>,
     pub rx_bytes: Arc<AtomicU64>,
+    pub recent_bps: u64,
+    pub rate_window_ts_ms: u64,
+    pub rate_window_bytes: u64,
     pub last_rate_ts_ms: i64,
     pub last_rate_tx: u64,
     pub last_rate_rx: u64,
@@ -67,7 +102,10 @@ impl LegState {
             upstream_port,
             active_flows: 0,
             heavy_flows: 0,
+            active_flows_by_target: HashMap::new(),
             heavy_flows_by_target: HashMap::new(),
+            flow_last_active: HashMap::new(),
+            transferring_flows: 0,
             ewma_rtt_ms: None,
             consecutive_failures: 0,
             quarantined_until_ms: 0,
@@ -75,6 +113,9 @@ impl LegState {
             swrr_current: 0,
             tx_bytes: Arc::new(AtomicU64::new(0)),
             rx_bytes: Arc::new(AtomicU64::new(0)),
+            recent_bps: 0,
+            rate_window_ts_ms: 0,
+            rate_window_bytes: 0,
             last_rate_ts_ms: 0,
             last_rate_tx: 0,
             last_rate_rx: 0,
@@ -101,16 +142,67 @@ impl LegState {
             None => clamped,
         });
     }
+
+    fn refresh_dynamic_metrics(&mut self, now_ms: u64) {
+        let total = self
+            .tx_bytes
+            .load(Ordering::Relaxed)
+            .saturating_add(self.rx_bytes.load(Ordering::Relaxed));
+        if self.rate_window_ts_ms == 0 {
+            self.rate_window_ts_ms = now_ms;
+            self.rate_window_bytes = total;
+        } else if now_ms >= self.rate_window_ts_ms.saturating_add(RATE_WINDOW_MIN_MS) {
+            let dt = now_ms.saturating_sub(self.rate_window_ts_ms).max(1);
+            let delta = total.saturating_sub(self.rate_window_bytes);
+            let sample_bps = delta.saturating_mul(1000) / dt;
+            self.recent_bps = if self.recent_bps == 0 {
+                sample_bps
+            } else {
+                self.recent_bps / 2 + sample_bps / 2
+            };
+            self.rate_window_ts_ms = now_ms;
+            self.rate_window_bytes = total;
+        }
+        self.flow_last_active
+            .retain(|_, ts| now_ms.saturating_sub(*ts) <= TRANSFER_IDLE_MS);
+        self.transferring_flows = self.flow_last_active.len() as u32;
+    }
+
+    fn load_score(&self, target_origin: &str, same_target_factor: f64) -> f64 {
+        let idle = self.active_flows.saturating_sub(self.transferring_flows) as f64;
+        let same_target = if target_origin == "udp:assoc" || same_target_factor <= 0.0 {
+            0.0
+        } else {
+            self.active_flows_by_target
+                .get(target_origin)
+                .copied()
+                .unwrap_or(0) as f64
+        };
+        let bw_term = (self.recent_bps as f64) / 262_144.0;
+        let w = self.config.weight.max(1) as f64;
+        ((self.transferring_flows as f64) * 2.5
+            + idle * 0.2
+            + same_target * same_target_factor
+            + bw_term)
+            / w
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct MuxSchedulerState {
     pub scheduler_mode: String,
     pub failover_retries: u8,
+    pub quarantine_threshold: u32,
     pub quarantine_secs: u64,
+    pub heavy_flow_threshold_bytes: u64,
+    pub dial_timeout_ms: u64,
+    pub strict_source_bind: bool,
+    pub skip_unsupported_ip_family: bool,
+    pub udp_relay_enabled: bool,
     pub legs: Vec<LegState>,
     pub allow_loopback_targets_for_test: bool,
     pub blocked_ports: HashSet<u16>,
+    pub nic_cache: Arc<Mutex<NicSnapshotCache>>,
 }
 
 impl MuxSchedulerState {
@@ -131,11 +223,19 @@ impl MuxSchedulerState {
             .collect();
         Self {
             scheduler_mode: cfg.scheduler.clone(),
-            failover_retries: cfg.failover_retries.clamp(1, 3),
+            failover_retries: cfg.failover_retries.min(5),
+            quarantine_threshold: cfg.quarantine_threshold.clamp(1, 10),
             quarantine_secs: cfg.quarantine_secs.clamp(3, 120),
+            heavy_flow_threshold_bytes: (cfg.heavy_flow_threshold_kib.clamp(16, 1024) as u64)
+                * 1024,
+            dial_timeout_ms: cfg.dial_timeout_ms.clamp(1000, 15000),
+            strict_source_bind: cfg.strict_source_bind,
+            skip_unsupported_ip_family: cfg.skip_unsupported_ip_family,
+            udp_relay_enabled: cfg.udp_relay_enabled,
             legs,
             allow_loopback_targets_for_test,
             blocked_ports,
+            nic_cache: Arc::new(Mutex::new(NicSnapshotCache::default())),
         }
     }
 
@@ -146,8 +246,15 @@ impl MuxSchedulerState {
         blocked_ports: HashSet<u16>,
     ) {
         self.scheduler_mode = cfg.scheduler.clone();
-        self.failover_retries = cfg.failover_retries.clamp(1, 3);
+        self.failover_retries = cfg.failover_retries.min(5);
+        self.quarantine_threshold = cfg.quarantine_threshold.clamp(1, 10);
         self.quarantine_secs = cfg.quarantine_secs.clamp(3, 120);
+        self.heavy_flow_threshold_bytes = (cfg.heavy_flow_threshold_kib.clamp(16, 1024) as u64)
+            * 1024;
+        self.dial_timeout_ms = cfg.dial_timeout_ms.clamp(1000, 15000);
+        self.strict_source_bind = cfg.strict_source_bind;
+        self.skip_unsupported_ip_family = cfg.skip_unsupported_ip_family;
+        self.udp_relay_enabled = cfg.udp_relay_enabled;
         self.blocked_ports = blocked_ports;
 
         let mut existing: HashMap<String, LegState> = self
@@ -155,12 +262,6 @@ impl MuxSchedulerState {
             .drain(..)
             .map(|st| (st.config.id.clone(), st))
             .collect();
-        let prev_avg_assigned = if !existing.is_empty() {
-            let sum: u64 = existing.values().map(|l| l.assigned_streams).sum();
-            sum / (existing.len() as u64)
-        } else {
-            0
-        };
         let mut next_legs = Vec::with_capacity(cfg.legs.len());
         for leg in &cfg.legs {
             let up = leg_ports.get(&leg.id).copied();
@@ -169,12 +270,19 @@ impl MuxSchedulerState {
                 old.upstream_port = up;
                 next_legs.push(old);
             } else {
-                let mut fresh = LegState::from_config(leg.clone(), up);
-                fresh.assigned_streams = prev_avg_assigned;
-                next_legs.push(fresh);
+                next_legs.push(LegState::from_config(leg.clone(), up));
             }
         }
         self.legs = next_legs;
+    }
+
+    pub(crate) fn reset_quarantine(&mut self, leg_id: Option<&str>) {
+        for leg in &mut self.legs {
+            if leg_id.is_none() || leg_id == Some(leg.config.id.as_str()) {
+                leg.consecutive_failures = 0;
+                leg.quarantined_until_ms = 0;
+            }
+        }
     }
 
     pub(crate) fn pick_candidate(
@@ -182,7 +290,18 @@ impl MuxSchedulerState {
         target_origin: &str,
         excluded: &HashSet<String>,
         now_ms: u64,
-    ) -> Option<(String, LinkAggregationLeg, Option<u16>, Arc<AtomicU64>, Arc<AtomicU64>)> {
+    ) -> Option<(
+        u64,
+        String,
+        LinkAggregationLeg,
+        Option<u16>,
+        Arc<AtomicU64>,
+        Arc<AtomicU64>,
+    )> {
+        for leg in &mut self.legs {
+            leg.refresh_dynamic_metrics(now_ms);
+        }
+
         let candidate_indices: Vec<usize> = self
             .legs
             .iter()
@@ -206,115 +325,159 @@ impl MuxSchedulerState {
                 .iter()
                 .min_by_key(|&&i| self.legs[i].quarantined_until_ms)
                 .unwrap()
-        } else if self.scheduler_mode == "weighted_rr" {
-            self.pick_swrr(&healthy)
         } else {
-            // Anti-starvation dynamic scheduler:
-            // 1. Avoid legs already carrying heavy flows to the same target origin.
-            // Skip per-origin hard exclusion for the shared "udp:assoc" bucket so one >=64 KiB
-            // UDP session does not override weighted scheduling across unrelated UDP clients.
-            let pool: Vec<usize> = if target_origin == "udp:assoc" {
-                healthy.clone()
+            // Prefer primary legs; spill over to backup only when all primaries are unhealthy or at cap.
+            let primary_healthy: Vec<usize> = healthy
+                .iter()
+                .copied()
+                .filter(|&i| self.legs[i].config.role != "backup")
+                .collect();
+            let primary_with_cap: Vec<usize> = primary_healthy
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    let cap = self.legs[i].config.max_active_flows;
+                    cap == 0 || self.legs[i].active_flows < cap
+                })
+                .collect();
+            let backup_with_cap: Vec<usize> = healthy
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    self.legs[i].config.role == "backup"
+                        && (self.legs[i].config.max_active_flows == 0
+                            || self.legs[i].active_flows < self.legs[i].config.max_active_flows)
+                })
+                .collect();
+            let tier_pool: Vec<usize> = if !primary_with_cap.is_empty() {
+                primary_with_cap
+            } else if !backup_with_cap.is_empty() {
+                backup_with_cap
+            } else if !primary_healthy.is_empty() {
+                primary_healthy
             } else {
-                let min_target_heavy = healthy
-                    .iter()
-                    .map(|&i| {
-                        self.legs[i]
-                            .heavy_flows_by_target
-                            .get(target_origin)
-                            .copied()
-                            .unwrap_or(0)
-                    })
-                    .min()
-                    .unwrap_or(0);
                 healthy
-                    .iter()
-                    .copied()
-                    .filter(|&i| {
-                        self.legs[i]
-                            .heavy_flows_by_target
-                            .get(target_origin)
-                            .copied()
-                            .unwrap_or(0)
-                            == min_target_heavy
-                    })
-                    .collect()
             };
 
-            // 2. Enforce 1 / (2 * N) minimum probe share floor across healthy legs when not in heavy collision fallback.
-            let n = healthy.len() as u64;
-            let total_assigned: u64 = healthy.iter().map(|&i| self.legs[i].assigned_streams).sum();
-            let starved_opt = if pool.len() > 1 && total_assigned >= n {
-                pool.iter()
-                    .copied()
-                    .filter(|&i| self.legs[i].assigned_streams.saturating_mul(2 * n) < total_assigned)
-                    .min_by_key(|&i| {
-                        (
-                            self.legs[i].assigned_streams,
-                            self.legs[i].ewma_rtt_ms.unwrap_or(200),
-                            i,
-                        )
-                    })
-            } else {
-                None
-            };
-
-            if let Some(starved) = starved_opt {
-                let pool_total_weight: i64 = pool
-                    .iter()
-                    .map(|&i| self.legs[i].config.weight.max(1) as i64)
-                    .sum();
-                for &i in &pool {
-                    self.legs[i].swrr_current += self.legs[i].config.weight.max(1) as i64;
-                }
-                self.legs[starved].swrr_current -= pool_total_weight;
-                starved
-            } else if pool.iter().any(|&i| self.legs[i].heavy_flows > 0) {
-                // 3. When any candidate carries elephant flows, minimize weighted load score.
-                let pool_total_weight: i64 = pool
-                    .iter()
-                    .map(|&i| self.legs[i].config.weight.max(1) as i64)
-                    .sum();
-                for &i in &pool {
-                    self.legs[i].swrr_current += self.legs[i].config.weight.max(1) as i64;
-                }
-                let winner = *pool
-                    .iter()
-                    .min_by(|&&a, &&b| {
-                        let la = &self.legs[a];
-                        let lb = &self.legs[b];
-                        let ca = ((la.active_flows as f64) + 3.0 * (la.heavy_flows as f64))
-                            / (la.config.weight.max(1) as f64);
-                        let cb = ((lb.active_flows as f64) + 3.0 * (lb.heavy_flows as f64))
-                            / (lb.config.weight.max(1) as f64);
-                        ca.total_cmp(&cb)
-                            .then_with(|| lb.swrr_current.cmp(&la.swrr_current))
-                            .then_with(|| {
-                                la.ewma_rtt_ms
-                                    .unwrap_or(200)
-                                    .cmp(&lb.ewma_rtt_ms.unwrap_or(200))
-                            })
-                            .then_with(|| a.cmp(&b))
-                    })
-                    .unwrap();
-                self.legs[winner].swrr_current -= pool_total_weight;
-                winner
-            } else {
-                // 4. Exact smooth weighted round-robin with RTT tie-break.
-                self.pick_swrr(&pool)
+            match self.scheduler_mode.as_str() {
+                "weighted_rr" => self.pick_swrr(&tier_pool),
+                "least_load" => self.pick_by_score(&tier_pool, target_origin, 0.0, 0.0),
+                "latency_first" => self.pick_latency_first(&tier_pool),
+                _ => self.pick_by_score(&tier_pool, target_origin, 1.5, 0.15),
             }
         };
 
+        let flow_id = NEXT_FLOW_ID.fetch_add(1, Ordering::Relaxed);
         let leg = &mut self.legs[chosen_idx];
         leg.active_flows = leg.active_flows.saturating_add(1);
         leg.assigned_streams = leg.assigned_streams.saturating_add(1);
+        if target_origin != "udp:assoc" {
+            *leg.active_flows_by_target
+                .entry(target_origin.to_string())
+                .or_insert(0) += 1;
+        }
         Some((
+            flow_id,
             leg.config.id.clone(),
             leg.config.clone(),
             leg.upstream_port,
             Arc::clone(&leg.tx_bytes),
             Arc::clone(&leg.rx_bytes),
         ))
+    }
+
+    fn pick_by_score(
+        &mut self,
+        pool: &[usize],
+        target_origin: &str,
+        same_target_factor: f64,
+        tie_epsilon: f64,
+    ) -> usize {
+        if pool.len() == 1 {
+            return pool[0];
+        }
+        let pool_total_weight: i64 = pool
+            .iter()
+            .map(|&i| self.legs[i].config.weight.max(1) as i64)
+            .sum();
+        for &i in pool {
+            self.legs[i].swrr_current += self.legs[i].config.weight.max(1) as i64;
+        }
+        let min_score = pool
+            .iter()
+            .map(|&i| self.legs[i].load_score(target_origin, same_target_factor))
+            .fold(f64::INFINITY, f64::min);
+
+        let mut tied: Vec<usize> = pool
+            .iter()
+            .copied()
+            .filter(|&i| {
+                self.legs[i].load_score(target_origin, same_target_factor) - min_score <= tie_epsilon
+            })
+            .collect();
+        if tied.is_empty() {
+            tied.push(pool[0]);
+        }
+
+        let winner = *tied
+            .iter()
+            .max_by(|&&a, &&b| {
+                let la = &self.legs[a];
+                let lb = &self.legs[b];
+                la.swrr_current
+                    .cmp(&lb.swrr_current)
+                    .then_with(|| {
+                        let sa = la.load_score(target_origin, same_target_factor);
+                        let sb = lb.load_score(target_origin, same_target_factor);
+                        sb.total_cmp(&sa)
+                    })
+                    .then_with(|| {
+                        lb.ewma_rtt_ms
+                            .unwrap_or(200)
+                            .cmp(&la.ewma_rtt_ms.unwrap_or(200))
+                    })
+                    .then_with(|| b.cmp(&a))
+            })
+            .unwrap();
+        self.legs[winner].swrr_current -= pool_total_weight;
+        winner
+    }
+
+    fn pick_latency_first(&mut self, pool: &[usize]) -> usize {
+        if pool.len() == 1 {
+            return pool[0];
+        }
+        let best_rtt = *pool
+            .iter()
+            .min_by_key(|&&i| {
+                (
+                    self.legs[i].ewma_rtt_ms.unwrap_or(200),
+                    self.legs[i].transferring_flows,
+                    i,
+                )
+            })
+            .unwrap();
+        if self.legs[best_rtt].transferring_flows >= 2 {
+            let best_tf = self.legs[best_rtt].transferring_flows;
+            let overflow: Vec<usize> = pool
+                .iter()
+                .copied()
+                .filter(|&i| self.legs[i].transferring_flows < best_tf)
+                .collect();
+            if !overflow.is_empty() {
+                return *overflow
+                    .iter()
+                    .min_by_key(|&&i| {
+                        (
+                            self.legs[i].transferring_flows,
+                            self.legs[i].ewma_rtt_ms.unwrap_or(200),
+                            i,
+                        )
+                    })
+                    .unwrap();
+            }
+        }
+        best_rtt
     }
 
     fn pick_swrr(&mut self, pool: &[usize]) -> usize {
@@ -359,17 +522,31 @@ impl MuxSchedulerState {
         }
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn record_success(&mut self, leg_id: &str, rtt_ms: u64) {
         self.record_success_opt(leg_id, Some(rtt_ms));
     }
 
     pub(crate) fn record_failure(&mut self, leg_id: &str, now_ms: u64) {
         let q_ms = self.quarantine_secs.saturating_mul(1000);
+        let threshold = self.quarantine_threshold.clamp(1, 10);
         if let Some(leg) = self.legs.iter_mut().find(|l| l.config.id == leg_id) {
             leg.consecutive_failures = leg.consecutive_failures.saturating_add(1);
-            if leg.consecutive_failures >= QUARANTINE_FAILURE_THRESHOLD {
+            if leg.consecutive_failures >= threshold {
                 leg.quarantined_until_ms = now_ms.saturating_add(q_ms);
             }
+        }
+    }
+
+    pub(crate) fn mark_flow_active(&mut self, leg_id: &str, flow_id: u64, now_ms: u64) {
+        if let Some(leg) = self.legs.iter_mut().find(|l| l.config.id == leg_id) {
+            leg.flow_last_active.insert(flow_id, now_ms);
+            leg.transferring_flows = leg
+                .flow_last_active
+                .values()
+                .filter(|&&ts| now_ms.saturating_sub(ts) <= TRANSFER_IDLE_MS)
+                .count() as u32;
         }
     }
 
@@ -384,9 +561,27 @@ impl MuxSchedulerState {
         }
     }
 
-    pub(crate) fn release_lease(&mut self, leg_id: &str, target_origin: &str, was_heavy: bool) {
+    pub(crate) fn release_lease(
+        &mut self,
+        leg_id: &str,
+        flow_id: u64,
+        target_origin: &str,
+        was_heavy: bool,
+    ) {
         if let Some(leg) = self.legs.iter_mut().find(|l| l.config.id == leg_id) {
             leg.active_flows = leg.active_flows.saturating_sub(1);
+            if leg.flow_last_active.remove(&flow_id).is_some() {
+                leg.transferring_flows = leg.flow_last_active.len() as u32;
+            }
+            if target_origin != "udp:assoc" {
+                if let Some(cnt) = leg.active_flows_by_target.get_mut(target_origin) {
+                    if *cnt <= 1 {
+                        leg.active_flows_by_target.remove(target_origin);
+                    } else {
+                        *cnt -= 1;
+                    }
+                }
+            }
             if was_heavy {
                 leg.heavy_flows = leg.heavy_flows.saturating_sub(1);
                 if target_origin != "udp:assoc" {
@@ -403,25 +598,46 @@ impl MuxSchedulerState {
     }
 }
 
-/// RAII lease guard ensuring active/heavy flow counters always unwind on cancellation or drop.
+/// RAII lease guard ensuring active/heavy/transferring flow counters always unwind on cancellation or drop.
 pub(crate) struct MuxFlowLease {
     scheduler: Arc<Mutex<MuxSchedulerState>>,
+    flow_id: u64,
     leg_id: String,
     target_origin: String,
     heavy: bool,
+    heavy_threshold_bytes: u64,
+    last_activity_mark_ms: u64,
 }
 
 impl MuxFlowLease {
     fn new(
         scheduler: Arc<Mutex<MuxSchedulerState>>,
+        flow_id: u64,
         leg_id: String,
         target_origin: String,
+        heavy_threshold_bytes: u64,
     ) -> Self {
         Self {
             scheduler,
+            flow_id,
             leg_id,
             target_origin,
             heavy: false,
+            heavy_threshold_bytes,
+            last_activity_mark_ms: 0,
+        }
+    }
+
+    fn note_bytes(&mut self, total_bytes: u64) {
+        let now_ms = Utc::now().timestamp_millis().max(0) as u64;
+        if now_ms.saturating_sub(self.last_activity_mark_ms) >= 200 {
+            self.last_activity_mark_ms = now_ms;
+            if let Ok(mut st) = self.scheduler.lock() {
+                st.mark_flow_active(&self.leg_id, self.flow_id, now_ms);
+            }
+        }
+        if total_bytes >= self.heavy_threshold_bytes {
+            self.promote_heavy();
         }
     }
 
@@ -439,7 +655,7 @@ impl MuxFlowLease {
 impl Drop for MuxFlowLease {
     fn drop(&mut self) {
         if let Ok(mut st) = self.scheduler.lock() {
-            st.release_lease(&self.leg_id, &self.target_origin, self.heavy);
+            st.release_lease(&self.leg_id, self.flow_id, &self.target_origin, self.heavy);
         }
     }
 }
@@ -668,7 +884,7 @@ async fn open_mux_udp_backend_with_failover(
 ) -> Result<(MuxUdpBackend, MuxFlowLease, Arc<AtomicU64>, Arc<AtomicU64>, bool, HashSet<u16>), String>
 {
     let target_origin = "udp:assoc".to_string();
-    let (max_attempts, allow_loopback, blocked_ports) = {
+    let (max_attempts, allow_loopback, blocked_ports, heavy_threshold, strict_bind, nic_cache) = {
         let st = scheduler.lock().map_err(|_| "调度器锁异常".to_string())?;
         let routable = st.legs.iter().filter(|l| l.is_routable()).count();
         let retries = (st.failover_retries as usize).saturating_add(1);
@@ -676,6 +892,9 @@ async fn open_mux_udp_backend_with_failover(
             routable.min(retries).max(1),
             st.allow_loopback_targets_for_test,
             st.blocked_ports.clone(),
+            st.heavy_flow_threshold_bytes,
+            st.strict_source_bind,
+            Arc::clone(&st.nic_cache),
         )
     };
 
@@ -687,11 +906,17 @@ async fn open_mux_udp_backend_with_failover(
             let mut st = scheduler.lock().map_err(|_| "调度器锁异常".to_string())?;
             st.pick_candidate(&target_origin, &excluded, now_ms)
         };
-        let Some((leg_id, leg_cfg, upstream_port, tx_counter, rx_counter)) = picked else {
+        let Some((flow_id, leg_id, leg_cfg, upstream_port, tx_counter, rx_counter)) = picked else {
             break;
         };
         excluded.insert(leg_id.clone());
-        let lease = MuxFlowLease::new(Arc::clone(scheduler), leg_id.clone(), target_origin.clone());
+        let lease = MuxFlowLease::new(
+            Arc::clone(scheduler),
+            flow_id,
+            leg_id.clone(),
+            target_origin.clone(),
+            heavy_threshold,
+        );
         let start = Instant::now();
 
         let opened: Result<(MuxUdpBackend, Option<u64>), MuxUdpOpenErr> = if leg_cfg.mode == "proxy" {
@@ -724,11 +949,38 @@ async fn open_mux_udp_backend_with_failover(
                 }),
             }
         } else {
-            match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await {
-                Ok(out_v4) => match bind_udp_socket_to_interface(&out_v4, leg_cfg.if_index, false) {
+            let resolved_nic = if leg_cfg.if_index > 0 || !leg_cfg.nic_alias.is_empty() {
+                nic_cache
+                    .lock()
+                    .ok()
+                    .and_then(|mut c| c.resolve(leg_cfg.if_index, &leg_cfg.nic_alias))
+            } else {
+                None
+            };
+            let effective_if = resolved_nic
+                .as_ref()
+                .map(|n| n.if_index)
+                .unwrap_or(leg_cfg.if_index);
+            let bind_v4 = if strict_bind {
+                resolved_nic
+                    .as_ref()
+                    .and_then(|n| n.ipv4)
+                    .unwrap_or(Ipv4Addr::UNSPECIFIED)
+            } else {
+                Ipv4Addr::UNSPECIFIED
+            };
+            let sock_res = match UdpSocket::bind((bind_v4, 0)).await {
+                Ok(s) => Ok(s),
+                Err(_) if bind_v4 != Ipv4Addr::UNSPECIFIED => {
+                    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await
+                }
+                Err(e) => Err(e),
+            };
+            match sock_res {
+                Ok(out_v4) => match bind_udp_socket_to_interface(&out_v4, effective_if, false) {
                     Ok(()) => Ok((
                         MuxUdpBackend::Direct {
-                            if_index: leg_cfg.if_index,
+                            if_index: effective_if,
                             out_v4,
                             out_v6: None,
                         },
@@ -1062,15 +1314,20 @@ async fn dial_direct_bound(
     host: &str,
     port: u16,
     if_index: u32,
+    nic_alias: &str,
     allow_loopback: bool,
     blocked_ports: &HashSet<u16>,
+    dial_timeout: Duration,
+    strict_source_bind: bool,
+    skip_unsupported_ip_family: bool,
+    nic_cache: &Arc<Mutex<NicSnapshotCache>>,
 ) -> Result<(TcpStream, u64), DialFailure> {
     let trimmed = host
         .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
         .trim_end_matches('.');
-    let addrs: Vec<SocketAddr> = if let Ok(ip) = trimmed.parse::<IpAddr>() {
+    let mut addrs: Vec<SocketAddr> = if let Ok(ip) = trimmed.parse::<IpAddr>() {
         vec![SocketAddr::new(ip, port)]
     } else {
         let lookup = tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host((trimmed, port)))
@@ -1093,6 +1350,31 @@ async fn dial_direct_bound(
         });
     }
 
+    let resolved_nic = if if_index > 0 || !nic_alias.is_empty() {
+        nic_cache
+            .lock()
+            .ok()
+            .and_then(|mut c| c.resolve(if_index, nic_alias))
+    } else {
+        None
+    };
+    let effective_if = resolved_nic
+        .as_ref()
+        .map(|n| n.if_index)
+        .unwrap_or(if_index);
+    let nic_v4 = resolved_nic.as_ref().and_then(|n| n.ipv4);
+    let nic_v6 = resolved_nic.as_ref().and_then(|n| n.ipv6);
+
+    if skip_unsupported_ip_family && resolved_nic.is_some() {
+        let has_v4_target = addrs.iter().any(|a| a.is_ipv4());
+        let has_v6_target = addrs.iter().any(|a| a.is_ipv6());
+        if nic_v6.is_none() && has_v4_target {
+            addrs.retain(|a| a.is_ipv4());
+        } else if nic_v4.is_none() && nic_v6.is_some() && has_v6_target {
+            addrs.retain(|a| a.is_ipv6());
+        }
+    }
+
     let mut last_err = String::new();
     let mut saw_leg_error = false;
     let mut saw_policy_block = false;
@@ -1107,24 +1389,64 @@ async fn dial_direct_bound(
             saw_policy_block = true;
             continue;
         }
-        let socket = if addr.is_ipv6() {
-            TcpSocket::new_v6().map_err(|e| DialFailure {
-                message: format!("创建 IPv6 Socket 失败: {}", e),
-                leg_unhealthy: true,
-            })?
-        } else {
-            TcpSocket::new_v4().map_err(|e| DialFailure {
-                message: format!("创建 IPv4 Socket 失败: {}", e),
-                leg_unhealthy: true,
-            })?
+        let make_socket = |src_ip: Option<IpAddr>| -> Result<TcpSocket, DialFailure> {
+            let sock = if addr.is_ipv6() {
+                TcpSocket::new_v6().map_err(|e| DialFailure {
+                    message: format!("创建 IPv6 Socket 失败: {}", e),
+                    leg_unhealthy: true,
+                })?
+            } else {
+                TcpSocket::new_v4().map_err(|e| DialFailure {
+                    message: format!("创建 IPv4 Socket 失败: {}", e),
+                    leg_unhealthy: true,
+                })?
+            };
+            if let Some(ip) = src_ip {
+                sock.bind(SocketAddr::new(ip, 0)).map_err(|e| DialFailure {
+                    message: format!("绑定源地址 {} 失败: {}", ip, e),
+                    leg_unhealthy: false,
+                })?;
+            }
+            Ok(sock)
         };
-        if let Err(e) = bind_socket_to_interface(&socket, if_index, addr.is_ipv6()) {
+        let preferred_src = if strict_source_bind && !addr.ip().is_loopback() {
+            if addr.is_ipv6() {
+                nic_v6.map(IpAddr::V6)
+            } else {
+                nic_v4.map(IpAddr::V4)
+            }
+        } else {
+            None
+        };
+        let socket = match make_socket(preferred_src) {
+            Ok(s) => s,
+            Err(_) if preferred_src.is_some() => {
+                #[cfg(target_os = "windows")]
+                if let Ok(mut c) = nic_cache.lock() {
+                    c.invalidate();
+                }
+                match make_socket(None) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        last_err = e.message;
+                        saw_leg_error = e.leg_unhealthy;
+                        continue;
+                    }
+                }
+            }
+            Err(e) => {
+                last_err = e.message;
+                saw_leg_error = e.leg_unhealthy;
+                continue;
+            }
+        };
+        if let Err(e) = bind_socket_to_interface(&socket, effective_if, addr.is_ipv6()) {
             last_err = e;
             saw_leg_error = true;
             continue;
         }
         let start = Instant::now();
-        match tokio::time::timeout(DIAL_TIMEOUT, socket.connect(addr)).await {
+        match tokio::time::timeout(dial_timeout, socket.connect(addr)).await {
             Ok(Ok(stream)) => {
                 let _ = stream.set_nodelay(true);
                 let rtt = start.elapsed().as_millis().max(1) as u64;
@@ -1154,10 +1476,11 @@ async fn dial_via_socks5_leg(
     upstream_port: u16,
     host: &str,
     port: u16,
+    dial_timeout: Duration,
 ) -> Result<(TcpStream, u64), String> {
     let start = Instant::now();
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, upstream_port));
-    let mut stream = tokio::time::timeout(DIAL_TIMEOUT, TcpStream::connect(addr))
+    let mut stream = tokio::time::timeout(dial_timeout, TcpStream::connect(addr))
         .await
         .map_err(|_| format!("连接代理支路 127.0.0.1:{} 超时", upstream_port))?
         .map_err(|e| format!("连接代理支路 127.0.0.1:{} 失败: {}", upstream_port, e))?;
@@ -1257,7 +1580,16 @@ async fn try_connect_with_failover(
         .trim_end_matches('.')
         .to_ascii_lowercase();
     let target_origin = format!("{}:{}", norm_host, port);
-    let (max_attempts, allow_loopback, blocked_ports) = {
+    let (
+        max_attempts,
+        allow_loopback,
+        blocked_ports,
+        dial_timeout,
+        heavy_threshold,
+        strict_source_bind,
+        skip_unsupported_ip_family,
+        nic_cache,
+    ) = {
         let st = scheduler.lock().map_err(|_| "调度器锁异常".to_string())?;
         let routable = st.legs.iter().filter(|l| l.is_routable()).count();
         let retries = (st.failover_retries as usize).saturating_add(1);
@@ -1265,6 +1597,11 @@ async fn try_connect_with_failover(
             routable.min(retries).max(1),
             st.allow_loopback_targets_for_test,
             st.blocked_ports.clone(),
+            Duration::from_millis(st.dial_timeout_ms.clamp(1000, 15000)),
+            st.heavy_flow_threshold_bytes,
+            st.strict_source_bind,
+            st.skip_unsupported_ip_family,
+            Arc::clone(&st.nic_cache),
         )
     };
 
@@ -1276,15 +1613,21 @@ async fn try_connect_with_failover(
             let mut st = scheduler.lock().map_err(|_| "调度器锁异常".to_string())?;
             st.pick_candidate(&target_origin, &excluded, now_ms)
         };
-        let Some((leg_id, leg_cfg, upstream_port, tx_counter, rx_counter)) = picked else {
+        let Some((flow_id, leg_id, leg_cfg, upstream_port, tx_counter, rx_counter)) = picked else {
             break;
         };
         excluded.insert(leg_id.clone());
-        let lease = MuxFlowLease::new(Arc::clone(scheduler), leg_id.clone(), target_origin.clone());
+        let lease = MuxFlowLease::new(
+            Arc::clone(scheduler),
+            flow_id,
+            leg_id.clone(),
+            target_origin.clone(),
+            heavy_threshold,
+        );
 
         let dial_res: Result<(TcpStream, u64), DialFailure> = if leg_cfg.mode == "proxy" {
             match upstream_port {
-                Some(up_port) => dial_via_socks5_leg(up_port, host, port)
+                Some(up_port) => dial_via_socks5_leg(up_port, host, port, dial_timeout)
                     .await
                     .map_err(|message| DialFailure {
                         message,
@@ -1296,13 +1639,25 @@ async fn try_connect_with_failover(
                 }),
             }
         } else {
-            dial_direct_bound(host, port, leg_cfg.if_index, allow_loopback, &blocked_ports).await
+            dial_direct_bound(
+                host,
+                port,
+                leg_cfg.if_index,
+                &leg_cfg.nic_alias,
+                allow_loopback,
+                &blocked_ports,
+                dial_timeout,
+                strict_source_bind,
+                skip_unsupported_ip_family,
+                &nic_cache,
+            )
+            .await
         };
 
         match dial_res {
             Ok((stream, rtt_ms)) => {
                 if let Ok(mut st) = scheduler.lock() {
-                    st.record_success(&leg_id, rtt_ms);
+                    st.record_success_opt(&leg_id, Some(rtt_ms));
                 }
                 return Ok((stream, lease, tx_counter, rx_counter));
             }
@@ -1344,8 +1699,8 @@ async fn bidirectional_copy_with_accounting(
     let mut cbuf = vec![0u8; RELAY_BUF_SIZE];
     let mut ubuf = vec![0u8; RELAY_BUF_SIZE];
     let mut total_bytes: u64 = initial_bytes;
-    if total_bytes >= HEAVY_FLOW_THRESHOLD_BYTES {
-        lease.promote_heavy();
+    if total_bytes > 0 {
+        lease.note_bytes(total_bytes);
     }
     let mut client_eof = false;
     let mut upstream_eof = false;
@@ -1372,9 +1727,7 @@ async fn bidirectional_copy_with_accounting(
                         }
                         tx_counter.fetch_add(n as u64, Ordering::Relaxed);
                         total_bytes = total_bytes.saturating_add(n as u64);
-                        if total_bytes >= HEAVY_FLOW_THRESHOLD_BYTES {
-                            lease.promote_heavy();
-                        }
+                        lease.note_bytes(total_bytes);
                     }
                     Err(_) => break,
                 }
@@ -1391,9 +1744,7 @@ async fn bidirectional_copy_with_accounting(
                         }
                         rx_counter.fetch_add(n as u64, Ordering::Relaxed);
                         total_bytes = total_bytes.saturating_add(n as u64);
-                        if total_bytes >= HEAVY_FLOW_THRESHOLD_BYTES {
-                            lease.promote_heavy();
-                        }
+                        lease.note_bytes(total_bytes);
                     }
                     Err(_) => break,
                 }
@@ -1467,6 +1818,16 @@ async fn handle_socks5_client(
 
     let (cmd, host, port) = parsed;
     if cmd == 0x03 {
+        let udp_ok = scheduler
+            .lock()
+            .map(|st| st.udp_relay_enabled)
+            .unwrap_or(true);
+        if !udp_ok {
+            let _ = client
+                .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await;
+            return Err("UDP ASSOCIATE 聚合已禁用".to_string());
+        }
         return handle_socks5_udp_associate(client, scheduler, shutdown).await;
     }
     let (allow_loopback, blocked_ports) = {
@@ -1973,10 +2334,19 @@ impl MultipathMuxManager {
         }
     }
 
+    pub fn reset_quarantine(&self, leg_id: Option<&str>) {
+        if let Ok(inner) = self.inner.lock() {
+            if let Ok(mut st) = inner.scheduler.lock() {
+                st.reset_quarantine(leg_id);
+            }
+        }
+    }
+
     pub fn snapshot(&self, base: &Path) -> LinkAggregationSnapshot {
         let cfg = load_link_aggregation_config(base);
         let samples = collect_physical_nic_counters();
         let now_ms = Utc::now().timestamp_millis();
+        let now_u64 = now_ms.max(0) as u64;
 
         let available_nics: Vec<LiveNicTelemetry> = samples
             .iter()
@@ -1990,17 +2360,13 @@ impl MultipathMuxManager {
                 down_bps: 0,
                 rx_bytes: s.rx_bytes,
                 tx_bytes: s.tx_bytes,
+                ipv4: s.ipv4.map(|ip| ip.to_string()),
+                ipv6: s.ipv6.map(|ip| ip.to_string()),
+                link_speed_mbps: s.link_speed_mbps,
                 history: Vec::new(),
                 minute_history: Vec::new(),
             })
             .collect();
-
-        let nic_by_alias: HashMap<String, &crate::net_monitor::PhysicalNicSample> = samples
-            .iter()
-            .map(|s| (s.alias.to_ascii_lowercase(), s))
-            .collect();
-        let nic_by_idx: HashMap<u32, &crate::net_monitor::PhysicalNicSample> =
-            samples.iter().map(|s| (s.if_index, s)).collect();
 
         let (running, active_listen_port, last_error, sched, leg_ports) = match self.inner.lock() {
             Ok(inner) => (
@@ -2031,15 +2397,19 @@ impl MultipathMuxManager {
 
         if let Ok(mut st) = sched.lock() {
             for leg_cfg in &cfg.legs {
-                let sample_opt = if leg_cfg.if_index > 0 {
-                    nic_by_idx.get(&leg_cfg.if_index).copied()
-                } else {
+                let resolved_opt = if leg_cfg.mode == "proxy" {
                     None
-                }
-                .or_else(|| nic_by_alias.get(&leg_cfg.nic_alias.to_ascii_lowercase()).copied());
+                } else {
+                    resolve_live_nic_binding_from_samples(
+                        &samples,
+                        leg_cfg.if_index,
+                        &leg_cfg.nic_alias,
+                    )
+                };
 
-                let (active_flows, heavy_flows, ewma_rtt_ms, consecutive_failures, quarantined_until_ms, assigned_streams, total_tx, total_rx, up_bps, down_bps) =
+                let (active_flows, transferring_flows, heavy_flows, ewma_rtt_ms, consecutive_failures, quarantined_until_ms, assigned_streams, total_tx, total_rx, up_bps, down_bps) =
                     if let Some(ls) = st.legs.iter_mut().find(|l| l.config.id == leg_cfg.id) {
+                        ls.refresh_dynamic_metrics(now_u64);
                         let tx = ls.tx_bytes.load(Ordering::Relaxed);
                         let rx = ls.rx_bytes.load(Ordering::Relaxed);
                         if ls.last_rate_ts_ms > 0 && now_ms > ls.last_rate_ts_ms {
@@ -2052,6 +2422,7 @@ impl MultipathMuxManager {
                         ls.last_rate_rx = rx;
                         (
                             ls.active_flows,
+                            ls.transferring_flows,
                             ls.heavy_flows,
                             ls.ewma_rtt_ms,
                             ls.consecutive_failures,
@@ -2063,7 +2434,7 @@ impl MultipathMuxManager {
                             ls.down_bps,
                         )
                     } else {
-                        (0, 0, None, 0, 0, 0, 0, 0, 0, 0)
+                        (0, 0, 0, None, 0, 0, 0, 0, 0, 0, 0)
                     };
 
                 total_active_flows = total_active_flows.saturating_add(active_flows);
@@ -2071,7 +2442,7 @@ impl MultipathMuxManager {
                 let connected = if leg_cfg.mode == "proxy" {
                     leg_ports.contains_key(&leg_cfg.id)
                 } else {
-                    sample_opt.map(|s| s.connected).unwrap_or(false)
+                    resolved_opt.as_ref().map(|s| s.connected).unwrap_or(false)
                 };
 
                 runtime_legs.push(LinkAggregationLegRuntime {
@@ -2079,18 +2450,26 @@ impl MultipathMuxManager {
                     label: leg_cfg.label.clone(),
                     nic_alias: leg_cfg.nic_alias.clone(),
                     if_index: leg_cfg.if_index,
+                    resolved_if_index: resolved_opt
+                        .as_ref()
+                        .map(|s| s.if_index)
+                        .unwrap_or(leg_cfg.if_index),
                     mode: leg_cfg.mode.clone(),
                     proxy_name: leg_cfg.proxy_name.clone(),
                     weight: leg_cfg.weight,
+                    role: leg_cfg.role.clone(),
+                    max_active_flows: leg_cfg.max_active_flows,
                     enabled: leg_cfg.enabled,
                     connected,
-                    ipv4: None,
-                    ipv6: None,
+                    ipv4: resolved_opt.as_ref().and_then(|s| s.ipv4.map(|ip| ip.to_string())),
+                    ipv6: resolved_opt.as_ref().and_then(|s| s.ipv6.map(|ip| ip.to_string())),
+                    link_speed_mbps: resolved_opt.as_ref().and_then(|s| s.link_speed_mbps),
                     up_bps,
                     down_bps,
                     total_tx_bytes: total_tx,
                     total_rx_bytes: total_rx,
                     active_flows,
+                    transferring_flows,
                     heavy_flows,
                     ewma_rtt_ms,
                     consecutive_failures,
@@ -2119,6 +2498,18 @@ impl MultipathMuxManager {
         cfg: &LinkAggregationConfig,
     ) -> Result<LinkAggregationSelftestResult, String> {
         run_isolated_loopback_selftest(cfg, 8).await
+    }
+
+    pub async fn run_selftest_with_options(
+        &self,
+        cfg: &LinkAggregationConfig,
+        total_streams: u32,
+        payload_kib: u32,
+    ) -> Result<LinkAggregationSelftestResult, String> {
+        let clamped_streams = total_streams.clamp(1, 64);
+        let clamped_payload = payload_kib.clamp(1, 2048);
+        run_isolated_loopback_selftest_with_options(cfg, clamped_streams, clamped_payload, None)
+            .await
     }
 }
 
@@ -2150,18 +2541,23 @@ async fn spawn_echo_target() -> Result<(SocketAddr, JoinHandle<()>), String> {
 
 async fn spawn_mock_socks5_leg(
     counter: Arc<AtomicU64>,
+    bytes_counter: Arc<AtomicU64>,
     hold_ms: u64,
+    cap_kbps: Option<u64>,
 ) -> Result<(u16, JoinHandle<()>), String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|e| format!("启动测试 SOCKS5 支路失败: {}", e))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let bucket = Arc::new(tokio::sync::Mutex::new(Instant::now()));
     let handle = tokio::spawn(async move {
         loop {
             let Ok((mut c, _)) = listener.accept().await else {
                 break;
             };
             let cnt = Arc::clone(&counter);
+            let bcnt = Arc::clone(&bytes_counter);
+            let leg_bucket = Arc::clone(&bucket);
             tokio::spawn(async move {
                 let mut hdr = [0u8; 2];
                 if c.read_exact(&mut hdr).await.is_err() {
@@ -2227,7 +2623,55 @@ async fn spawn_mock_socks5_leg(
                 if hold_ms > 0 {
                     tokio::time::sleep(Duration::from_millis(hold_ms)).await;
                 }
-                let _ = tokio::io::copy_bidirectional(&mut c, &mut up).await;
+                let (mut cr, mut cw) = c.split();
+                let (mut ur, mut uw) = up.split();
+                let bc1 = Arc::clone(&bcnt);
+                let bc2 = Arc::clone(&bcnt);
+                let lb1 = Arc::clone(&leg_bucket);
+                let c2u = async move {
+                    let mut buf = [0u8; 16384];
+                    loop {
+                        let Ok(n) = cr.read(&mut buf).await else { break };
+                        if n == 0 {
+                            let _ = uw.shutdown().await;
+                            break;
+                        }
+                        if let Some(kbps) = cap_kbps {
+                            let bps = (kbps.max(1) * 1024) as f64;
+                            let dur = Duration::from_secs_f64((n as f64) / bps);
+                            let sleep_until = {
+                                let mut next = lb1.lock().await;
+                                let now = Instant::now();
+                                let base = if *next > now { *next } else { now };
+                                let target = base + dur;
+                                *next = target;
+                                target
+                            };
+                            if sleep_until > Instant::now() {
+                                tokio::time::sleep_until(tokio::time::Instant::from_std(sleep_until)).await;
+                            }
+                        }
+                        if uw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                        bc1.fetch_add(n as u64, Ordering::Relaxed);
+                    }
+                };
+                let u2c = async move {
+                    let mut buf = [0u8; 16384];
+                    loop {
+                        let Ok(n) = ur.read(&mut buf).await else { break };
+                        if n == 0 {
+                            let _ = cw.shutdown().await;
+                            break;
+                        }
+                        if cw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                        bc2.fetch_add(n as u64, Ordering::Relaxed);
+                    }
+                };
+                tokio::join!(c2u, u2c);
             });
         }
     });
@@ -2270,9 +2714,34 @@ impl Drop for AbortHandlesGuard {
     }
 }
 
+fn compute_jain_fairness(normalized_values: &[f64]) -> f64 {
+    if normalized_values.is_empty() {
+        return 0.0;
+    }
+    let sum: f64 = normalized_values.iter().sum();
+    if sum <= 0.0 {
+        return 0.0;
+    }
+    let sum_sq: f64 = normalized_values.iter().map(|v| v * v).sum();
+    if sum_sq <= 0.0 {
+        return 0.0;
+    }
+    let n = normalized_values.len() as f64;
+    ((sum * sum) / (n * sum_sq)).clamp(0.0, 1.0)
+}
+
 pub async fn run_isolated_loopback_selftest(
     cfg: &LinkAggregationConfig,
     total_streams: u32,
+) -> Result<LinkAggregationSelftestResult, String> {
+    run_isolated_loopback_selftest_with_options(cfg, total_streams, 1, None).await
+}
+
+pub async fn run_isolated_loopback_selftest_with_options(
+    cfg: &LinkAggregationConfig,
+    total_streams: u32,
+    payload_kib: u32,
+    cap_kbps_per_leg: Option<u64>,
 ) -> Result<LinkAggregationSelftestResult, String> {
     let start = Instant::now();
     let mut guard = AbortHandlesGuard(Vec::new());
@@ -2296,6 +2765,8 @@ pub async fn run_isolated_loopback_selftest(
                     mode: "proxy".to_string(),
                     proxy_name: "SIM-A".to_string(),
                     weight: 10,
+                    max_active_flows: 0,
+                    role: "primary".to_string(),
                     enabled: true,
                 },
                 LinkAggregationLeg {
@@ -2306,6 +2777,8 @@ pub async fn run_isolated_loopback_selftest(
                     mode: "proxy".to_string(),
                     proxy_name: "SIM-B".to_string(),
                     weight: 10,
+                    max_active_flows: 0,
+                    role: "primary".to_string(),
                     enabled: true,
                 },
             ],
@@ -2313,15 +2786,23 @@ pub async fn run_isolated_loopback_selftest(
         )
     };
 
+    let hold_ms = if cap_kbps_per_leg.is_none() && payload_kib <= 8 {
+        25
+    } else {
+        0
+    };
     let mut leg_ports = HashMap::new();
     let mut leg_counters = Vec::new();
     let mut proxy_legs = Vec::with_capacity(test_legs.len());
     for l in &test_legs {
         let cnt = Arc::new(AtomicU64::new(0));
-        let (p, h) = spawn_mock_socks5_leg(Arc::clone(&cnt), 25).await?;
+        let bcnt = Arc::new(AtomicU64::new(0));
+        let (p, h) =
+            spawn_mock_socks5_leg(Arc::clone(&cnt), Arc::clone(&bcnt), hold_ms, cap_kbps_per_leg)
+                .await?;
         guard.0.push(h);
         leg_ports.insert(l.id.clone(), p);
-        leg_counters.push((l.id.clone(), cnt));
+        leg_counters.push((l.id.clone(), l.weight.max(1), cnt, bcnt));
         let mut cloned = l.clone();
         cloned.mode = "proxy".to_string();
         proxy_legs.push(cloned);
@@ -2330,10 +2811,8 @@ pub async fn run_isolated_loopback_selftest(
     let test_cfg = LinkAggregationConfig {
         enabled: true,
         listen_port: 0,
-        scheduler: norm.scheduler.clone(),
-        failover_retries: norm.failover_retries,
-        quarantine_secs: norm.quarantine_secs,
         legs: proxy_legs,
+        ..norm.clone()
     };
     let sched = Arc::new(Mutex::new(MuxSchedulerState::new(
         &test_cfg,
@@ -2344,13 +2823,26 @@ pub async fn run_isolated_loopback_selftest(
     let mux = EphemeralMuxServer::bind(0, sched).await?;
     let mux_addr = mux.listen_addr;
 
-    let mut tasks = Vec::new();
+    let payload_len = (payload_kib.clamp(1, 2048) as usize) * 1024;
+    let mut tasks = Vec::with_capacity(total_streams as usize);
     for i in 0..total_streams {
-        let msg = format!("sparklex-mux-stream-{}", i).into_bytes();
+        let mut msg = vec![((i % 251) as u8).wrapping_add(1); payload_len];
+        let tag = format!("prismline-mux-stream-{}", i);
+        let copy_n = tag.len().min(msg.len());
+        msg[..copy_n].copy_from_slice(&tag.as_bytes()[..copy_n]);
         tasks.push(tokio::spawn(async move {
-            let echoed = socks5_roundtrip(mux_addr, target_addr, &msg).await?;
-            if echoed != msg {
-                return Err("回环数据校验不一致".to_string());
+            let echoed = if payload_len > 16 * 1024 {
+                socks5_roundtrip_concurrent(mux_addr, target_addr, msg).await?
+            } else {
+                let expected = msg.clone();
+                let got = socks5_roundtrip(mux_addr, target_addr, &msg).await?;
+                if got != expected {
+                    return Err("回环数据校验不一致".to_string());
+                }
+                got
+            };
+            if echoed.len() != payload_len {
+                return Err("回环字节长度不一致".to_string());
             }
             Ok::<(), String>(())
         }));
@@ -2366,28 +2858,42 @@ pub async fn run_isolated_loopback_selftest(
     mux.stop();
     drop(guard);
 
+    let elapsed_ms = start.elapsed().as_millis().max(1) as u64;
     let mut per_leg_streams = HashMap::new();
+    let mut per_leg_bytes = HashMap::new();
+    let mut per_leg_bps = HashMap::new();
+    let mut norm_vals = Vec::with_capacity(leg_counters.len());
+    let mut total_bytes = 0u64;
     let mut summary_parts = Vec::new();
-    for (id, cnt) in leg_counters {
+    for (id, weight, cnt, bcnt) in leg_counters {
         let v = cnt.load(Ordering::SeqCst) as u32;
+        let b = bcnt.load(Ordering::Relaxed);
+        let bps = b.saturating_mul(1000) / elapsed_ms;
+        total_bytes = total_bytes.saturating_add(b);
         per_leg_streams.insert(id.clone(), v);
-        summary_parts.push(format!("{}: {}", id, v));
+        per_leg_bytes.insert(id.clone(), b);
+        per_leg_bps.insert(id.clone(), bps);
+        norm_vals.push((b as f64) / (weight as f64));
+        summary_parts.push(format!("{}: {} 流/{:.1} KiB", id, v, (b as f64) / 1024.0));
     }
-    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let aggregate_bps = total_bytes.saturating_mul(1000) / elapsed_ms;
+    let fairness_index = (compute_jain_fairness(&norm_vals) * 1000.0).round() / 1000.0;
     let detail = if simulated {
         format!(
-            "已使用双路模拟支路完成 {} 线程隔离回环自检（成功 {}/{}，分发：{}）",
+            "已使用双路模拟支路完成 {} 线程隔离回环压测（成功 {}/{}，公平度 {:.3}，分发：{}）",
             total_streams,
             succeeded,
             total_streams,
+            fairness_index,
             summary_parts.join("，")
         )
     } else {
         format!(
-            "已按当前启用线路权重完成 {} 线程隔离回环自检（成功 {}/{}，分发：{}）",
+            "已按当前启用线路权重完成 {} 线程隔离回环压测（成功 {}/{}，公平度 {:.3}，分发：{}）",
             total_streams,
             succeeded,
             total_streams,
+            fairness_index,
             summary_parts.join("，")
         )
     };
@@ -2397,8 +2903,60 @@ pub async fn run_isolated_loopback_selftest(
         succeeded_streams: succeeded,
         elapsed_ms,
         per_leg_streams,
+        per_leg_bytes,
+        per_leg_bps,
+        total_bytes,
+        aggregate_bps,
+        fairness_index,
+        payload_kib_per_stream: payload_kib,
         detail,
     })
+}
+
+async fn socks5_roundtrip_concurrent(
+    mux_addr: SocketAddr,
+    target: SocketAddr,
+    payload: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    let mut s = TcpStream::connect(mux_addr).await.map_err(|e| e.to_string())?;
+    s.write_all(&[0x05, 0x01, 0x00]).await.map_err(|e| e.to_string())?;
+    let mut resp = [0u8; 2];
+    s.read_exact(&mut resp).await.map_err(|e| e.to_string())?;
+    if resp != [0x05, 0x00] {
+        return Err("SOCKS5 协商失败".to_string());
+    }
+    let IpAddr::V4(v4) = target.ip() else {
+        return Err("测试仅使用 IPv4 回环".to_string());
+    };
+    let mut req = vec![0x05, 0x01, 0x00, 0x01];
+    req.extend_from_slice(&v4.octets());
+    req.extend_from_slice(&target.port().to_be_bytes());
+    s.write_all(&req).await.map_err(|e| e.to_string())?;
+    let mut rep = [0u8; 10];
+    s.read_exact(&mut rep).await.map_err(|e| e.to_string())?;
+    if rep[1] != 0x00 {
+        return Err(format!("SOCKS5 CONNECT 失败 rep={}", rep[1]));
+    }
+    let expected_len = payload.len();
+    let expected = payload.clone();
+    let (mut r, mut w) = s.split();
+    let write_task = async move {
+        w.write_all(&payload).await.map_err(|e| e.to_string())?;
+        w.shutdown().await.map_err(|e| e.to_string())?;
+        Ok::<(), String>(())
+    };
+    let read_task = async move {
+        let mut out = Vec::with_capacity(expected_len);
+        r.read_to_end(&mut out).await.map_err(|e| e.to_string())?;
+        Ok::<Vec<u8>, String>(out)
+    };
+    let (wr, rr) = tokio::join!(write_task, read_task);
+    wr?;
+    let out = rr?;
+    if out != expected {
+        return Err("并发回环数据校验不一致".to_string());
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -2414,6 +2972,8 @@ mod tests {
             mode: "proxy".to_string(),
             proxy_name: id.to_string(),
             weight,
+            max_active_flows: 0,
+            role: "primary".to_string(),
             enabled: true,
         }
     }
@@ -2423,10 +2983,11 @@ mod tests {
         let cfg = LinkAggregationConfig {
             enabled: true,
             listen_port: 17901,
-            scheduler: "anti_starvation".to_string(),
+            scheduler: "adaptive_balanced".to_string(),
             failover_retries: 2,
             quarantine_secs: 12,
             legs: vec![mk_proxy_leg("a", 10), mk_proxy_leg("b", 10)],
+            ..Default::default()
         };
         let res = run_isolated_loopback_selftest(&cfg, 8).await.unwrap();
         assert_eq!(res.succeeded_streams, 8);
@@ -2439,10 +3000,11 @@ mod tests {
         let cfg = LinkAggregationConfig {
             enabled: true,
             listen_port: 17901,
-            scheduler: "anti_starvation".to_string(),
+            scheduler: "adaptive_balanced".to_string(),
             failover_retries: 2,
             quarantine_secs: 12,
             legs: vec![mk_proxy_leg("a", 3), mk_proxy_leg("b", 1)],
+            ..Default::default()
         };
         let res = run_isolated_loopback_selftest(&cfg, 8).await.unwrap();
         assert_eq!(res.succeeded_streams, 8);
@@ -2450,15 +3012,144 @@ mod tests {
         assert_eq!(res.per_leg_streams.get("b").copied(), Some(2));
     }
 
+    #[tokio::test]
+    async fn multithread_16_streams_same_target_balanced_bytes_and_high_fairness() {
+        let cfg = LinkAggregationConfig {
+            enabled: true,
+            listen_port: 0,
+            scheduler: "adaptive_balanced".to_string(),
+            legs: vec![mk_proxy_leg("nic_a", 10), mk_proxy_leg("nic_b", 10)],
+            ..Default::default()
+        };
+        let res = run_isolated_loopback_selftest_with_options(&cfg, 16, 256, None)
+            .await
+            .unwrap();
+        assert_eq!(res.succeeded_streams, 16);
+        let sa = res.per_leg_streams.get("nic_a").copied().unwrap_or(0);
+        let sb = res.per_leg_streams.get("nic_b").copied().unwrap_or(0);
+        let ba = res.per_leg_bytes.get("nic_a").copied().unwrap_or(0) as f64;
+        let bb = res.per_leg_bytes.get("nic_b").copied().unwrap_or(0) as f64;
+        let total = (ba + bb).max(1.0);
+        assert!((6..=10).contains(&sa), "nic_a streams out of range: {}", sa);
+        assert!((6..=10).contains(&sb), "nic_b streams out of range: {}", sb);
+        assert!(ba / total >= 0.40 && ba / total <= 0.60, "byte skew: {}/{}", ba, total);
+        assert!(res.fairness_index >= 0.96, "fairness too low: {}", res.fairness_index);
+    }
+
+    #[tokio::test]
+    async fn multithread_weighted_3_to_1_large_transfer_matches_weight_ratio() {
+        let cfg = LinkAggregationConfig {
+            enabled: true,
+            listen_port: 0,
+            scheduler: "adaptive_balanced".to_string(),
+            legs: vec![mk_proxy_leg("fast", 3), mk_proxy_leg("slow", 1)],
+            ..Default::default()
+        };
+        let res = run_isolated_loopback_selftest_with_options(&cfg, 16, 128, None)
+            .await
+            .unwrap();
+        assert_eq!(res.succeeded_streams, 16);
+        let sf = res.per_leg_streams.get("fast").copied().unwrap_or(0);
+        let ss = res.per_leg_streams.get("slow").copied().unwrap_or(0);
+        assert!(sf >= 10 && sf <= 14, "expected ~12 fast streams, got {}", sf);
+        assert!(ss >= 2 && ss <= 6, "expected ~4 slow streams, got {}", ss);
+        assert!(res.fairness_index >= 0.92, "weighted fairness too low: {}", res.fairness_index);
+    }
+
+    #[test]
+    fn idle_keepalive_on_secondary_leg_does_not_starve_it_under_adaptive_balanced() {
+        let cfg = LinkAggregationConfig {
+            enabled: true,
+            listen_port: 17901,
+            scheduler: "adaptive_balanced".to_string(),
+            legs: vec![mk_proxy_leg("primary_busy", 10), mk_proxy_leg("secondary_idle", 10)],
+            ..Default::default()
+        };
+        let mut ports = HashMap::new();
+        ports.insert("primary_busy".to_string(), 19001);
+        ports.insert("secondary_idle".to_string(), 19002);
+        let mut st = MuxSchedulerState::new(&cfg, &ports, HashSet::new(), true);
+        let now = 10_000u64;
+        st.legs[0].active_flows = 1;
+        st.legs[0].active_flows_by_target.insert("cdn.example.com:443".to_string(), 1);
+        st.mark_flow_active("primary_busy", 1, now);
+        st.legs[0].recent_bps = 10 * 1024 * 1024;
+        st.legs[0].rate_window_ts_ms = now;
+        // Secondary holds an old idle keep-alive (last active 10s ago -> dropped from transferring_flows).
+        st.legs[1].active_flows = 1;
+        st.legs[1].flow_last_active.insert(2, 100);
+        st.legs[1].rate_window_ts_ms = now;
+
+        let picked = st
+            .pick_candidate("cdn.example.com:443", &HashSet::new(), now)
+            .unwrap();
+        assert_eq!(picked.1, "secondary_idle");
+    }
+
+    #[test]
+    fn recovered_leg_does_not_cause_lifetime_starvation_oscillation() {
+        let cfg = LinkAggregationConfig {
+            enabled: true,
+            listen_port: 17901,
+            scheduler: "adaptive_balanced".to_string(),
+            legs: vec![mk_proxy_leg("a", 10), mk_proxy_leg("b", 10)],
+            ..Default::default()
+        };
+        let mut ports = HashMap::new();
+        ports.insert("a".to_string(), 19001);
+        ports.insert("b".to_string(), 19002);
+        let mut st = MuxSchedulerState::new(&cfg, &ports, HashSet::new(), true);
+        // Simulate leg a having served 5,000 streams while b was offline, then b recovers.
+        st.legs[0].assigned_streams = 5_000;
+        st.legs[1].assigned_streams = 0;
+
+        let mut picks = HashMap::new();
+        for _ in 0..8 {
+            let p = st.pick_candidate("cdn.example.com:443", &HashSet::new(), 5_000).unwrap();
+            *picks.entry(p.1.clone()).or_insert(0usize) += 1;
+            st.release_lease(&p.1, p.0, "cdn.example.com:443", false);
+        }
+        assert_eq!(picks.get("a").copied().unwrap_or(0), 4);
+        assert_eq!(picks.get("b").copied().unwrap_or(0), 4);
+    }
+
+    #[tokio::test]
+    async fn asymmetric_bandwidth_capped_legs_aggregate_throughput_exceeds_single_leg() {
+        let cfg = LinkAggregationConfig {
+            enabled: true,
+            listen_port: 0,
+            scheduler: "adaptive_balanced".to_string(),
+            legs: vec![mk_proxy_leg("cap_a", 10), mk_proxy_leg("cap_b", 10)],
+            ..Default::default()
+        };
+        let cap_kbps = 1536u64; // ~1.5 MB/s per leg
+        let res = run_isolated_loopback_selftest_with_options(&cfg, 16, 128, Some(cap_kbps))
+            .await
+            .unwrap();
+        assert_eq!(res.succeeded_streams, 16);
+        let single_cap_bps = cap_kbps * 1024;
+        assert!(
+            res.aggregate_bps > (single_cap_bps as f64 * 1.35) as u64,
+            "expected aggregate bps > 1.35x single cap ({}), got {}",
+            single_cap_bps,
+            res.aggregate_bps
+        );
+        let ba = res.per_leg_bytes.get("cap_a").copied().unwrap_or(0) as f64;
+        let bb = res.per_leg_bytes.get("cap_b").copied().unwrap_or(0) as f64;
+        let ratio = ba / (ba + bb).max(1.0);
+        assert!(ratio >= 0.35 && ratio <= 0.65, "bytes not balanced across capped legs: {}", ratio);
+    }
+
     #[test]
     fn elephant_flow_anti_collision_routes_same_target_to_other_leg() {
         let cfg = LinkAggregationConfig {
             enabled: true,
             listen_port: 17901,
-            scheduler: "anti_starvation".to_string(),
+            scheduler: "adaptive_balanced".to_string(),
             failover_retries: 2,
             quarantine_secs: 12,
             legs: vec![mk_proxy_leg("heavy_fast", 20), mk_proxy_leg("other", 1)],
+            ..Default::default()
         };
         let mut ports = HashMap::new();
         ports.insert("heavy_fast".to_string(), 19001);
@@ -2466,18 +3157,23 @@ mod tests {
         let mut st = MuxSchedulerState::new(&cfg, &ports, HashSet::new(), true);
         let origin = "cdn.example.com:443";
         st.legs[0].active_flows = 1;
+        st.legs[0].active_flows_by_target.insert(origin.to_string(), 1);
+        st.mark_flow_active("heavy_fast", 99, 1000);
         st.promote_heavy("heavy_fast", origin);
 
         let picked = st.pick_candidate(origin, &HashSet::new(), 1000).unwrap();
-        assert_eq!(picked.0, "other", "must avoid leg carrying elephant flow to same target");
+        assert_eq!(picked.1, "other", "must avoid leg carrying heavy flow to same target");
     }
 
     #[tokio::test]
     async fn dead_leg_quarantines_after_three_failures_and_fails_over_pre_first_byte() {
         let (target_addr, target_handle) = spawn_echo_target().await.unwrap();
         let healthy_cnt = Arc::new(AtomicU64::new(0));
+        let healthy_bytes = Arc::new(AtomicU64::new(0));
         let (healthy_port, healthy_handle) =
-            spawn_mock_socks5_leg(Arc::clone(&healthy_cnt), 0).await.unwrap();
+            spawn_mock_socks5_leg(Arc::clone(&healthy_cnt), Arc::clone(&healthy_bytes), 0, None)
+                .await
+                .unwrap();
 
         // Bind then drop a listener to guarantee a closed dead port.
         let closed_port = {
@@ -2492,6 +3188,7 @@ mod tests {
             failover_retries: 2,
             quarantine_secs: 15,
             legs: vec![mk_proxy_leg("dead", 20), mk_proxy_leg("ok", 1)],
+            ..Default::default()
         };
         let mut ports = HashMap::new();
         ports.insert("dead".to_string(), closed_port);
@@ -2544,10 +3241,11 @@ mod tests {
         let cfg = LinkAggregationConfig {
             enabled: true,
             listen_port: 17901,
-            scheduler: "anti_starvation".to_string(),
+            scheduler: "adaptive_balanced".to_string(),
             failover_retries: 2,
             quarantine_secs: 12,
             legs: vec![mk_proxy_leg("late", 20), mk_proxy_leg("soon", 1)],
+            ..Default::default()
         };
         let mut ports = HashMap::new();
         ports.insert("late".to_string(), 19001);
@@ -2556,7 +3254,7 @@ mod tests {
         st.legs[0].quarantined_until_ms = 50_000;
         st.legs[1].quarantined_until_ms = 10_000;
         let picked = st.pick_candidate("example.com:443", &HashSet::new(), 1_000).unwrap();
-        assert_eq!(picked.0, "soon");
+        assert_eq!(picked.1, "soon");
     }
 
     #[tokio::test]
@@ -2564,7 +3262,7 @@ mod tests {
         let cfg = LinkAggregationConfig {
             enabled: true,
             listen_port: 0,
-            scheduler: "anti_starvation".to_string(),
+            scheduler: "adaptive_balanced".to_string(),
             failover_retries: 2,
             quarantine_secs: 12,
             legs: vec![LinkAggregationLeg {
@@ -2575,8 +3273,11 @@ mod tests {
                 mode: "direct".to_string(),
                 proxy_name: String::new(),
                 weight: 10,
+                max_active_flows: 0,
+                role: "primary".to_string(),
                 enabled: true,
             }],
+            ..Default::default()
         };
         let sched = Arc::new(Mutex::new(MuxSchedulerState::new(
             &cfg,
@@ -2605,7 +3306,7 @@ mod tests {
         let cfg = LinkAggregationConfig {
             enabled: true,
             listen_port: 0,
-            scheduler: "anti_starvation".to_string(),
+            scheduler: "adaptive_balanced".to_string(),
             failover_retries: 2,
             quarantine_secs: 12,
             legs: vec![LinkAggregationLeg {
@@ -2616,8 +3317,11 @@ mod tests {
                 mode: "direct".to_string(),
                 proxy_name: String::new(),
                 weight: 10,
+                max_active_flows: 0,
+                role: "primary".to_string(),
                 enabled: true,
             }],
+            ..Default::default()
         };
         let sched = Arc::new(Mutex::new(MuxSchedulerState::new(
             &cfg,
@@ -2699,6 +3403,7 @@ mod tests {
             failover_retries: 2,
             quarantine_secs: 15,
             legs: vec![mk_proxy_leg("dead", 20), mk_proxy_leg("ok", 1)],
+            ..Default::default()
         };
         let mut ports = HashMap::new();
         ports.insert("dead".to_string(), closed_port);
@@ -2745,10 +3450,11 @@ mod tests {
         let cfg = LinkAggregationConfig {
             enabled: true,
             listen_port: 17901,
-            scheduler: "anti_starvation".to_string(),
+            scheduler: "adaptive_balanced".to_string(),
             failover_retries: 2,
             quarantine_secs: 12,
             legs: vec![mk_proxy_leg("fast", 100), mk_proxy_leg("slow", 1)],
+            ..Default::default()
         };
         let mut ports = HashMap::new();
         ports.insert("fast".to_string(), 19001);
@@ -2761,11 +3467,10 @@ mod tests {
             st.legs[0].heavy_flows_by_target.is_empty(),
             "udp:assoc must not populate heavy_flows_by_target"
         );
-        // Weighted load score keeps heavy high-weight leg favored over loaded low-weight leg.
         st.legs[1].active_flows = 1;
         let picked = st.pick_candidate("udp:assoc", &HashSet::new(), 1000).unwrap();
-        assert_eq!(picked.0, "fast");
-        st.release_lease("fast", "udp:assoc", true);
+        assert_eq!(picked.1, "fast");
+        st.release_lease("fast", picked.0, "udp:assoc", true);
         assert_eq!(st.legs[0].heavy_flows, 0);
     }
 
@@ -2801,6 +3506,7 @@ mod tests {
             failover_retries: 1,
             quarantine_secs: 10,
             legs: vec![mk_proxy_leg("v6", 10)],
+            ..Default::default()
         };
         let mut ports = HashMap::new();
         ports.insert("v6".to_string(), up_port);
@@ -2816,7 +3522,6 @@ mod tests {
             .unwrap();
         let cli = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
 
-        // Proxy UDP blocks loopback blocked_port when allow_loopback=false
         let blocked_wire = encode_socks5_udp_datagram(
             &Socks5UdpAddr::Ipv4(Ipv4Addr::LOCALHOST),
             17897,
@@ -2831,7 +3536,6 @@ mod tests {
                 .is_err()
         );
 
-        // Allowed public IPv6 target echoes via IPv6 upstream [::1]:port
         let ok_wire = encode_socks5_udp_datagram(
             &Socks5UdpAddr::Ipv6("2001:db8::7".parse().unwrap()),
             53,
@@ -2846,7 +3550,6 @@ mod tests {
         assert_eq!(parse_socks5_udp_datagram(&rbuf[..n]).unwrap().payload, b"mux-v6");
         assert_eq!(sched.lock().unwrap().legs[0].active_flows, 1);
 
-        // mux.stop() must release active_flows promptly even while TCP ctrl stays open!
         mux.stop();
         tokio::time::sleep(Duration::from_millis(120)).await;
         assert_eq!(sched.lock().unwrap().legs[0].active_flows, 0);
