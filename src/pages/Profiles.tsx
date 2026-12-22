@@ -20,10 +20,12 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { CodeEditor } from '../components/CodeEditor'
 import { CSelect, type CSelectOption } from '../components/CSelect'
 import { FlagText } from '../components/FlagIcon'
 import { Modal } from '../components/Modal'
 import { ModuleCustomizerPopover } from '../components/ModuleCustomizerPopover'
+import { OverridesManagerPanel } from '../components/OverridesManagerPanel'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ToggleSwitch } from '../components/ToggleSwitch'
 import { usePointerReorder } from '../hooks/usePointerReorder'
@@ -1371,6 +1373,13 @@ export function ProfilesPage() {
         })}
       </div>
 
+      {/* Runtime Overrides Manager (YAML Merge / Sandboxed JS) */}
+      <OverridesManagerPanel
+        activeProfileId={profiles.activeId}
+        profiles={profiles.profiles}
+        onApplied={syncAfterProfileMutation}
+      />
+
       {/* YAML / URL Import Modal */}
       <Modal
         open={importOpen}
@@ -1585,10 +1594,14 @@ export function ProfilesPage() {
           </>
         }
       >
-        <textarea
-          className="sx-input font-mono text-xs leading-relaxed h-[50vh] min-h-[220px] resize-none"
+        <CodeEditor
+          testId="profile-yaml-editor"
+          ariaLabel="编辑订阅 YAML"
+          language="yaml"
           value={editYaml}
-          onChange={(e) => setEditYaml(e.target.value)}
+          minRows={16}
+          maxHeightClass="max-h-[55vh]"
+          onChange={setEditYaml}
         />
       </Modal>
 
@@ -1610,17 +1623,25 @@ export function ProfilesPage() {
         open={deleteTarget !== null}
         title="确认删除订阅配置"
         subtitle={deleteTarget ? `即将移除「${deleteTarget.name}」及其本地 YAML 文件` : undefined}
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          if (!busy) setDeleteTarget(null)
+        }}
+        closeDisabled={busy}
         widthClass="max-w-sm"
         footer={
           <>
-            <button type="button" className="sx-btn" onClick={() => setDeleteTarget(null)}>
+            <button
+              type="button"
+              disabled={busy}
+              className="sx-btn disabled:opacity-45"
+              onClick={() => setDeleteTarget(null)}
+            >
               取消
             </button>
             <button
               type="button"
               disabled={busy}
-              className="sx-btn sx-pressable bg-[var(--red)] text-white border-transparent hover:opacity-90"
+              className="sx-btn sx-pressable bg-[var(--red-solid)] text-white border-transparent hover:opacity-90"
               onClick={() => {
                 if (!deleteTarget) return
                 const id = deleteTarget.id

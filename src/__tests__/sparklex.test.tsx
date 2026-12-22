@@ -6505,4 +6505,205 @@ describe('SparkleX core UI & interactions', () => {
       useAppStore.setState({ settings: prevSettings, toast: prevToast })
     }
   })
+
+  it('Round 53: Override Manager CRUD/reorder/toggle/profile-scope/diff modal and CSP-safe zero-network JS sandbox', async () => {
+    const prevSettings = useAppStore.getState().settings
+    const prevProfiles = useAppStore.getState().profiles
+    const prevToast = useAppStore.getState().toast
+    try {
+      await useAppStore.getState().bootstrap()
+      const {
+        buildSandboxedWorkerSource,
+        computeConfigPatchObject,
+        runJsOverrideInSandbox
+      } = await import('../utils/jsOverrideSandbox')
+      const { ProfilesPage } = await import('../pages/Profiles')
+
+      // 1. Worker source avoids new Function/eval (CSP-safe) and locks down network/IPC globals
+      const src = buildSandboxedWorkerSource('function main(c) { c.x = 1; return c; }')
+      expect(src).not.toContain('new Function')
+      expect(src).not.toContain('eval(')
+      expect(src).toContain("'fetch'")
+      expect(src).toContain("'XMLHttpRequest'")
+      expect(src).toContain("'WebSocket'")
+      expect(src).toContain("'WebTransport'")
+      expect(src).toContain("'importScripts'")
+      expect(src).toContain("'Worker'")
+      expect(src).toContain('Object.prototype')
+      expect(src).toContain("'postMessage'")
+      expect(src).toContain("'addEventListener'")
+      expect(src).toContain("'onmessage'")
+      expect(src).toContain('configurable: false')
+      // __sxPost must stay block-scoped above __sxRunMain so userScript cannot access it
+      expect(src.indexOf('const __sxPost')).toBeLessThan(src.indexOf('function __sxRunMain'))
+      expect(src.slice(src.indexOf('function __sxRunMain'))).not.toContain('__sxPost')
+
+      // Key-level patch preserves untouched keys & emits -deletedKey
+      const patch = computeConfigPatchObject(
+        { 'mixed-port': 17890, 'drop-key': 1, rules: ['MATCH,PROXY'] },
+        { 'mixed-port': 17890, 'log-level': 'debug', rules: ['MATCH,DIRECT'] }
+      )
+      expect(patch).toEqual({
+        '-drop-key': true,
+        'log-level': 'debug',
+        rules: ['MATCH,DIRECT']
+      })
+
+      // jsdom has no Worker — returns clean structured error
+      const sbRes = await runJsOverrideInSandbox('mixed-port: 17890\n', 'function main(c){return c;}')
+      expect(sbRes.ok).toBe(false)
+      expect(sbRes.error).toContain('Web Worker')
+
+      // 2. ProfilesPage Override Manager full flow: create YAML -> switch kind swaps default snippet -> create JS -> toggle -> reorder -> diff -> delete
+      const pv = render(<ProfilesPage />)
+      expect(await pv.findByTestId('profiles-overrides-panel')).toBeInTheDocument()
+
+      fireEvent.click(pv.getByTestId('overrides-new-yaml-btn'))
+      const editor = (await screen.findByTestId('override-content-editor')) as HTMLTextAreaElement
+      expect(editor.value).toContain('+rules:')
+      // Switching YAML -> JS swaps default snippet automatically
+      fireEvent.click(screen.getByRole('button', { name: 'JS 沙箱' }))
+      expect(editor.value).toContain('function main(config)')
+      // Empty name shows inline error instead of silently creating
+      fireEvent.click(screen.getByTestId('override-run-sandbox-btn'))
+      expect(await screen.findByTestId('override-editor-error')).toHaveTextContent('覆写名称')
+      // Switch back to YAML and save first override
+      fireEvent.click(screen.getByRole('button', { name: 'YAML 合并' }))
+      expect(editor.value).toContain('+rules:')
+      fireEvent.change(screen.getByTestId('override-name-input'), {
+        target: { value: 'YamlFirst' }
+      })
+      fireEvent.click(screen.getByTestId('override-save-btn'))
+      expect(await pv.findByText('YamlFirst')).toBeInTheDocument()
+
+      // Create second profile-scoped JS override using target selector
+      fireEvent.click(pv.getByTestId('overrides-new-js-btn'))
+      fireEvent.change(await screen.findByTestId('override-name-input'), {
+        target: { value: 'JsSecond' }
+      })
+      fireEvent.click(screen.getByRole('button', { name: '指定订阅' }))
+      expect(await screen.findByTestId('override-profile-select-wrap')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('override-save-btn'))
+      expect(await pv.findByText('JsSecond')).toBeInTheDocument()
+
+      // Reorder second override up
+      fireEvent.click(pv.getByRole('button', { name: '上移覆写 JsSecond' }))
+      await waitFor(() => {
+        const listText = pv.getByTestId('overrides-list').textContent ?? ''
+        expect(listText.indexOf('JsSecond')).toBeLessThan(listText.indexOf('YamlFirst'))
+      })
+
+      // Toggle off first override
+      const toggleBtn = pv.getByRole('switch', { name: '切换覆写 YamlFirst' })
+      fireEvent.click(toggleBtn)
+      await waitFor(() => {
+        expect(pv.getByRole('switch', { name: '切换覆写 YamlFirst' })).toHaveAttribute(
+          'aria-checked',
+          'false'
+        )
+      })
+
+      // Diff preview shows enabled JsSecond
+      fireEvent.click(pv.getByTestId('overrides-preview-diff-btn'))
+      expect(await screen.findByTestId('override-diff-modal')).toHaveTextContent('JsSecond')
+      fireEvent.keyDown(window, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByTestId('override-diff-modal')).not.toBeInTheDocument())
+
+      // Delete both overrides to keep mock state clean
+      for (const n of ['JsSecond', 'YamlFirst']) {
+        fireEvent.click(pv.getByRole('button', { name: `删除覆写 ${n}` }))
+        fireEvent.click(await screen.findByTestId('override-confirm-delete-btn'))
+        await waitFor(() => expect(pv.queryByText(n)).not.toBeInTheDocument())
+      }
+      pv.unmount()
+    } finally {
+      const rem = await api.listOverrides()
+      for (const it of rem.items) await api.deleteOverride(it.id)
+      useAppStore.setState({
+        settings: prevSettings,
+        profiles: prevProfiles,
+        toast: prevToast
+      })
+    }
+  })
+
+  it('Round 54: Zero-dep CodeEditor handles YAML lint line pin, Ctrl+F Escape inside Modal, Tab/Shift+Tab indent, and mounts in Profiles/Overrides/Settings', async () => {
+    const { CodeEditor } = await import('../components/CodeEditor')
+    const { Modal } = await import('../components/Modal')
+    const { SettingsPage } = await import('../pages/Settings')
+    const { ProfilesPage } = await import('../pages/Profiles')
+
+    // 1. Standalone CodeEditor inside Modal: Ctrl+F -> match count -> Escape keeps Modal open
+    const modalClose = vi.fn()
+    const Wrapper = () => {
+      const [val, setVal] = useState('rules:\n  - DOMAIN,alpha.test,PROXY\n  - DOMAIN,alpha.test,DIRECT\n')
+      return (
+        <Modal open title="编辑器测试弹窗" onClose={modalClose}>
+          <CodeEditor
+            testId="demo-editor"
+            ariaLabel="YAML 编辑器"
+            language="yaml"
+            value={val}
+            onChange={setVal}
+          />
+        </Modal>
+      )
+    }
+    const view = render(<Wrapper />)
+    const ta = (await screen.findByTestId('demo-editor')) as HTMLTextAreaElement
+
+    // Tab inserts 2 spaces, Shift+Tab outdents 2 spaces
+    ta.setSelectionRange(0, 0)
+    fireEvent.keyDown(ta, { key: 'Tab' })
+    await waitFor(() => expect(ta.value.startsWith('  rules:')).toBe(true))
+    ta.setSelectionRange(0, 2)
+    fireEvent.keyDown(ta, { key: 'Tab', shiftKey: true })
+    await waitFor(() => expect(ta.value.startsWith('rules:')).toBe(true))
+
+    // Ctrl+F search finds 2 matches; Enter advances; Escape closes search bar WITHOUT closing Modal
+    fireEvent.keyDown(ta, { key: 'f', ctrlKey: true })
+    const searchInput = await screen.findByTestId('code-editor-search-input')
+    fireEvent.change(searchInput, { target: { value: 'alpha.test' } })
+    expect(screen.getByTestId('code-editor-search-count')).toHaveTextContent('1/2')
+    fireEvent.keyDown(searchInput, { key: 'Enter' })
+    expect(screen.getByTestId('code-editor-search-count')).toHaveTextContent('2/2')
+    fireEvent.keyDown(searchInput, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('code-editor-search-bar')).not.toBeInTheDocument())
+    expect(modalClose).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+
+    // Invalid YAML triggers debounced lint error line pin
+    fireEvent.change(ta, { target: { value: 'ok: 1\nbad: [1, 2\n' } })
+    const errBox = await screen.findByTestId('code-editor-error', {}, { timeout: 1500 })
+    expect(errBox).toHaveAttribute('role', 'alert')
+    const errGutter = screen.getByTestId('code-editor-gutter').querySelector('[data-error-line="true"]')
+    expect(errGutter).not.toBeNull()
+    view.unmount()
+
+    // 2. SettingsPage mounts CodeEditor for custom CSS
+    const prevSettings = useAppStore.getState().settings
+    const prevProfiles = useAppStore.getState().profiles
+    try {
+      await useAppStore.getState().bootstrap()
+      const sv = render(<SettingsPage />)
+      fireEvent.click(await sv.findByRole('tab', { name: '界面与模块定制' }))
+      expect(await sv.findByTestId('settings-custom-css-editor')).toBeInTheDocument()
+      sv.unmount()
+
+      // 3. ProfilesPage Override modal mounts CodeEditor with override-content-editor testId & 4 YAML presets
+      const pv = render(<ProfilesPage />)
+      fireEvent.click(await pv.findByTestId('overrides-new-yaml-btn'))
+      const ovEditor = (await screen.findByTestId('override-content-editor')) as HTMLTextAreaElement
+      expect(screen.getByTestId('override-content-editor-wrapper')).toBeInTheDocument()
+      expect(screen.getByTestId('override-yaml-presets')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('override-preset-ai-routing'))
+      expect(ovEditor.value).toContain('openai.com')
+      expect((screen.getByTestId('override-name-input') as HTMLInputElement).value).toBe('AI 服务增强路由')
+      fireEvent.click(screen.getByTestId('override-preset-fake-ip-skip'))
+      expect(ovEditor.value).toContain('fake-ip-filter+')
+      pv.unmount()
+    } finally {
+      useAppStore.setState({ settings: prevSettings, profiles: prevProfiles })
+    }
+  })
 })
