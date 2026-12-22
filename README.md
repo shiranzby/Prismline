@@ -5,9 +5,9 @@
 <h1 align="center">Prismline</h1>
 
 <p align="center">
-  Modern Windows desktop proxy console powered by <strong>Tauri v2 + Rust + React 19 + Mihomo</strong>.
+  基于 <strong>Tauri v2 + Rust + React 19 + Mihomo</strong> 构建的现代 Windows 桌面代理控制台。
   <br />
-  Per-app split routing, visual proxy chaining, multi-port proxy pool, multipath aggregation, overlay coexistence, and built-in diagnostics.
+  按应用分流、可视化链式代理、多端口代理池、多路径链路聚合、异地组网共存与内置网络诊断。
 </p>
 
 <p align="center">
@@ -16,58 +16,62 @@
   <a href="https://github.com/shiranzby/Prismline/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/shiranzby/Prismline?include_prereleases&label=release" /></a>
 </p>
 
+<p align="center">
+  <strong>简体中文</strong> · <a href="README_EN.md">English</a>
+</p>
+
 ---
 
-## Core Features
+## 核心功能
 
-- **Overview & Telemetry**: Bento dashboard with real-time proxy/physical-NIC throughput charts, quick group/node switching, `Rule` / `Global` / `Direct` / `TUN` / `PAC` controls, and dual-track exit IP & AI-service availability probes with an interactive map.
-- **Per-App Split Routing (`RuleInject` / `OnDemandTun`)**: Scan installed apps, running processes, and shortcuts with parent-process icon resolution, three routing modes (`auto`, `whitelist`, `blacklist`), per-rule rate limiting, QUIC/Tailscale/LAN toggles, and stale-target health checks.
-- **Proxy Groups & Visual Chaining**: Virtualized node grid with offline SVG flags, customizable node card layout, concurrent latency testing, two-hop `dialer-proxy` chain builder with cycle detection, and first-hop attribution.
-- **Multi-Port Proxy Pool**: Expose dedicated local ports (`20101+`) mapped to individual nodes with optional authentication, batch risk probing, remarks, and JSON export.
-- **Multipath Link Aggregation**: Native Rust SOCKS5/HTTP dispatcher combining multiple physical NICs or proxy legs with health checks, elephant-flow stickiness, anti-starvation weighting, and automatic failover.
-- **Overlay Mesh Coexistence**: Non-destructive discovery and coexistence rules for `EasyTier` and `Tailscale` (external virtual NIC mode or managed `--no-tun --socks5` mode with network-profile firewall guidance).
-- **Overrides & Built-In Code Editor**: YAML deep-merge overrides (`+key`, `key+`, `-key`, anchor/alias bomb protection), zero-network Blob Web Worker JS sandbox (strict CSP, no `'unsafe-eval'`), and a lightweight syntax-highlighted editor with inline search and live YAML linting.
-- **Profiles, Rules & External Resources**: Subscription management with quota tracking, QR/deep-link sharing (`prismline://`, `clash://`, `mihomo://`), YAML/rule-set/proxy-provider/GeoData management, built-in rule-match simulator, and Mihomo `/dns/query` workbench.
-- **Diagnostics & Live Monitoring**: Mihomo + Win32 IPHelper socket monitor with CSV export (formula-injection safe), hourly persistent traffic stats, safe-regex log viewer, DNS/DoH/STUN/QUIC/PMTU network probes, and WPAD detection/rollback.
-- **Desktop Integration**: Frameless custom window, floating always-on-top traffic HUD, global hotkeys, dynamic tray menu, portable mode (`portable.flag` or `<exe_dir>/data`), user-level `HKCU` URL scheme registration, workspace presets, `Ctrl+K` command palette, HTTPS WebDAV backups with atomic rollback, and SHA256-verified Mihomo kernel updates.
+- **概览与实时遥测**：Bento 仪表盘展示代理 / 物理网卡实时吞吐曲线、策略组与节点快捷切换、`规则` / `全局` / `直连` / `TUN` / `PAC` 控制，以及带交互地图的双轨出口 IP 与 AI 服务可用性探测。
+- **按应用分流（`RuleInject` / `OnDemandTun`）**：扫描已安装应用、运行中进程与快捷方式并支持父进程图标解析，提供三种分流模式（`auto`、`whitelist`、`blacklist`）、单规则限速、QUIC / Tailscale / 局域网开关，以及失效目标健康检查。
+- **代理组与可视化链式代理**：虚拟化节点网格搭配离线 SVG 国旗、可自定义节点卡片布局、并发延迟测速、带环路检测的两跳 `dialer-proxy` 链式构建器与第一跳归因展示。
+- **多端口代理池**：为单个节点暴露独立本地监听端口（`20101+`），支持可选鉴权、批量风险探测、备注管理与 JSON 导出。
+- **多路径链路聚合**：基于原生 Rust 的 SOCKS5 / HTTP 调度器，聚合多张物理网卡或多条代理链路，内置健康检查、大流粘性、防饿死加权与自动故障转移。
+- **异地组网共存**：对 `EasyTier` 与 `Tailscale` 进行非破坏式发现与共存规则管理（支持外部虚拟网卡模式或受管的 `--no-tun --socks5` 模式，并提供网络配置文件防火墙指引）。
+- **覆写引擎与内置代码编辑器**：YAML 深度合并覆写（支持 `+key`、`key+`、`-key` 及锚点 / 别名炸弹防护）、无网络 Blob Web Worker JS 沙箱（严格 CSP，禁用 `'unsafe-eval'`），以及内置语法高亮、页内搜索与实时 YAML 校验的轻量编辑器。
+- **订阅、规则与外部资源**：订阅管理与流量配额追踪、二维码 / 深链分享（`prismline://`、`clash://`、`mihomo://`）、YAML / rule-set / proxy-provider / GeoData 管理、内置规则匹配模拟器与 Mihomo `/dns/query` 工作台。
+- **诊断与实时监控**：融合 Mihomo 与 Win32 IPHelper 的实时连接监控（支持防公式注入的 CSV 导出）、按小时持久化流量统计、安全正则日志查看器、DNS / DoH / STUN / QUIC / PMTU 网络探测与 WPAD 检测 / 回滚。
+- **桌面深度集成**：无边框自定义窗口、置顶悬浮流量 HUD、全局快捷键、动态托盘菜单、便携模式（`portable.flag` 或 `<exe_dir>/data`）、用户级 `HKCU` URL Scheme 注册、工作区预设、`Ctrl+K` 命令面板、支持原子回滚的 HTTPS WebDAV 备份，以及经 SHA256 校验的 Mihomo 内核更新。
 
-## Download & Install
+## 下载与安装
 
-Pre-built binaries are published on [GitHub Releases](https://github.com/shiranzby/Prismline/releases):
+预编译发行包发布于 [GitHub Releases](https://github.com/shiranzby/Prismline/releases)：
 
-| Architecture | Installer | Portable |
+| 架构 | 安装包 | 便携版 |
 | --- | --- | --- |
 | Windows x64 | `Prismline_<ver>_x64-setup.exe` | `Prismline_<ver>_x64-portable.zip` |
 | Windows ARM64 | `Prismline_<ver>_arm64-setup.exe` | `Prismline_<ver>_arm64-portable.zip` |
 
-Verify checksums against `SHA256SUMS.txt` attached to each release.
+请对照各版本附带的 `SHA256SUMS.txt` 校验文件完整性。
 
-- **Single binary**: The optional privileged helper (`PrismlineService`) is built directly into `Prismline.exe` (`--service`). Default `RuleInject` mode runs as a standard user with no background service required.
-- **Portable mode**: Extract the portable ZIP anywhere; the bundled `portable.flag` keeps all data inside `<app_dir>/data`.
-- **Mihomo core**: Select an existing `mihomo.exe` in **Settings**, place it under `<data_dir>/bin/mihomo.exe`, or use the built-in SHA256-verified updater.
+- **单二进制架构**：可选的提权辅助服务（`PrismlineService`）已直接内置于 `Prismline.exe`（`--service`）。默认的 `RuleInject` 模式以普通用户权限运行，无需后台服务。
+- **便携模式**：将便携版 ZIP 解压至任意目录即可使用；内置的 `portable.flag` 会将所有数据保存在 `<app_dir>/data` 中。
+- **Mihomo 内核**：可在 **设置** 中选择现有 `mihomo.exe`、手动放入 `<data_dir>/bin/mihomo.exe`，或使用内置的 SHA256 校验更新器获取。
 
-## Security & Isolation
+## 安全与隔离
 
-- **Isolated Ports**: Defaults to `:17890` (Mixed) and `:17897` (Controller) so existing proxy clients are not disrupted.
-- **Leased System Proxy & PAC**: Only writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` while explicitly enabled, tracks external takeover via a lease file, and restores cleanly on exit or disable.
-- **Least Privilege & Hardened Service**: Runs at standard user (`Medium Mandatory Level`) by default; the optional Windows service stages itself into `%ProgramData%\PrismlineService\PrismlineService.exe` with a `SYSTEM` + `Administrators` DACL, explicit Named Pipe SDDL, and server-PID verification before sending the auth token.
-- **Strict CSP & Sandboxing**: `script-src 'self'; worker-src blob:;` with zero `'unsafe-eval'`; JS overrides execute in a zero-network Blob Web Worker with a 1.5s hard timeout.
-- **Supply-Chain Verification**: Kernel updates enforce an HTTPS GitHub allowlist, 128 MiB streaming cap, SHA256 verification, ZIP central-directory ZipSlip/zip-bomb checks, PE header validation, and `-v`/`-t` smoke testing with automatic rollback.
-- **Environment Isolation**: Setting `PRISMLINE_DATA_DIR` isolates all state, disables host proxy/run-key/URL-scheme/service mutations, and disables automatic first-run migrations.
+- **端口隔离**：默认使用 `:17890`（Mixed）与 `:17897`（Controller），避免干扰现有代理客户端。
+- **租约式系统代理与 PAC**：仅在显式启用时写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`，通过租约文件感知外部接管，并在退出或关闭时干净恢复原状。
+- **最小权限与加固服务**：默认以普通用户权限（`Medium Mandatory Level`）运行；可选 Windows 服务会部署至 `%ProgramData%\PrismlineService\PrismlineService.exe`，并配置 `SYSTEM` + `Administrators` DACL、显式命名管道 SDDL，以及在发送鉴权令牌前校验服务端 PID。
+- **严格 CSP 与沙箱**：启用 `script-src 'self'; worker-src blob:;`，完全禁用 `'unsafe-eval'`；JS 覆写在无网络的 Blob Web Worker 中运行，并强制 1.5s 超时终止。
+- **供应链校验**：内核更新强制限制 HTTPS GitHub 白名单、128 MiB 流式上限、SHA256 校验、ZIP 中央目录 ZipSlip / 压缩炸弹检查、PE 头校验，以及带自动回滚的 `-v` / `-t` 冒烟测试。
+- **环境变量隔离**：设置 `PRISMLINE_DATA_DIR` 后可完全隔离全部状态，禁用宿主机代理 / 开机自启 / URL Scheme / 服务变更，并跳过首次启动自动迁移。
 
-## Keyboard Shortcuts
+## 快捷键
 
-| Shortcut | Action |
+| 快捷键 | 功能 |
 | --- | --- |
-| `Ctrl/Cmd + K` | Open command palette |
-| `Ctrl/Cmd + F` | Focus page search or editor find |
-| `Ctrl/Cmd + ,` | Open Settings |
-| `Ctrl/Cmd + B` | Toggle sidebar |
-| `Ctrl/Cmd + S` | Save & reload rules / profile YAML |
+| `Ctrl/Cmd + K` | 打开命令面板 |
+| `Ctrl/Cmd + F` | 聚焦页面搜索或编辑器查找 |
+| `Ctrl/Cmd + ,` | 打开设置 |
+| `Ctrl/Cmd + B` | 折叠 / 展开侧边栏 |
+| `Ctrl/Cmd + S` | 保存并重载规则 / 配置 YAML |
 
-## Build from Source
+## 从源码构建
 
-Prerequisites: Windows 10/11 (x64 or ARM64), Node.js 22+, pnpm 10+, Rust stable toolchain (MSVC), WebView2 Runtime.
+前置环境：Windows 10/11（x64 或 ARM64）、Node.js 22+、pnpm 10+、Rust stable 工具链（MSVC）、WebView2 Runtime。
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -78,20 +82,20 @@ pnpm build
 cargo check --manifest-path src-tauri/Cargo.toml --all-targets
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 
-# Build desktop binary (--no-bundle) and sync local shortcut
+# 构建桌面二进制（--no-bundle）并同步本地快捷方式
 pnpm build:desktop
 ```
 
-## Contributing & Security
+## 参与贡献与安全披露
 
-- Release history: [`CHANGELOG.md`](CHANGELOG.md)
-- Contributing guidelines: [`CONTRIBUTING.md`](CONTRIBUTING.md)
-- Security disclosures: [`SECURITY.md`](SECURITY.md)
+- 版本变更记录：[`CHANGELOG.md`](CHANGELOG.md)
+- 贡献指南：[`CONTRIBUTING.md`](CONTRIBUTING.md)
+- 安全漏洞披露：[`SECURITY.md`](SECURITY.md)
 
-## License & Attribution
+## 开源协议与署名
 
-Licensed under **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** with additional attribution terms under GPL-3.0 Section 7(b) (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)).
+本项目基于 **GNU 通用公共许可证 v3.0 或更高版本（`GPL-3.0-or-later`）** 授权，并依据 GPL-3.0 第 7(b) 条附带额外署名要求（详见 [`LICENSE`](LICENSE) 与 [`NOTICE`](NOTICE)）。
 
-- **Author**: `shiranzby`
-- **Repository**: <https://github.com/shiranzby/Prismline>
-- Third-party components and external runtime binaries (such as Mihomo, `GPL-3.0-only`) are documented in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+- **作者**：`shiranzby`
+- **仓库地址**：<https://github.com/shiranzby/Prismline>
+- 第三方组件及外部运行时二进制（如 Mihomo，`GPL-3.0-only`）详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
