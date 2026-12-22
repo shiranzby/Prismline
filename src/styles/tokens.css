@@ -39,7 +39,7 @@
   --app-font-weight: 400;
 }
 
-/* ==================== SparkleX 统一视觉体系（Sparkle × HeroUI 风格 · Light） ==================== */
+/* ==================== Prismline Design System (Light) ==================== */
 :root,
 html[data-mode="light"],
 html[data-theme="light"] {
@@ -62,7 +62,7 @@ html[data-theme="light"] {
   --win-btn-active: color-mix(in srgb, #18181b 17%, var(--surface-solid));
   --ink: #11181c;
   --ink-2: #3f3f46;
-  --muted: #71717a;
+  --muted: #5f5f67;
   --muted-2: #a1a1aa;
   --line: rgba(17, 17, 17, 0.09);
   --line-strong: rgba(17, 17, 17, 0.16);
@@ -80,7 +80,7 @@ html[data-theme="light"] {
   --green-ink: #0b6e36;
   --amber: #f5a524;
   --amber-bg: rgba(245, 165, 36, 0.14);
-  --amber-ink: #b45309;
+  --amber-ink: #92400e;
   --red: #f31260;
   --red-solid: #c20e4d;
   --red-bg: rgba(243, 18, 96, 0.12);
@@ -106,7 +106,7 @@ html[data-theme="light"] {
   --popover-blur: none;
 }
 
-/* ==================== SparkleX 统一视觉体系（Sparkle × HeroUI 风格 · Dark） ==================== */
+/* ==================== Prismline Design System (Dark) ==================== */
 html[data-mode="dark"],
 html[data-theme="dark"],
 html.dark {
@@ -134,7 +134,7 @@ html.dark {
   --line: rgba(255, 255, 255, 0.12);
   --line-strong: rgba(255, 255, 255, 0.18);
   --brand: #006FEE;
-  --brand-hover: #338EF7;
+  --brand-hover: #0061d5;
   --brand-text: #60A5FA;
   --brand-ink: #ffffff;
   --brand-soft: color-mix(in srgb, var(--brand) 22%, transparent);

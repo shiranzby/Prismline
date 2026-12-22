@@ -42,10 +42,45 @@ function hexRelativeLuminance(hex: string): number | null {
   return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
 }
 
-const CUSTOM_CSS_STYLE_ID = 'sparklex-custom-css'
+const CUSTOM_CSS_STYLE_ID = 'prismline-custom-css'
 let filterIntentSeq = 0
 let toastIdSeq = 0
 let selectProxyReqSeq = 0
+
+export function applyBrandAccentTokens(root: HTMLElement, accentColor?: string): void {
+  const accent = (accentColor || '').trim()
+  if (!accent || accent.toUpperCase() === '#006FEE') {
+    // Let tokens.css drive exact Light (#005BC4) / Dark (#0061d5 / #60A5FA) shades automatically
+    root.style.removeProperty('--brand')
+    root.style.removeProperty('--brand-hover')
+    root.style.removeProperty('--brand-ink')
+    root.style.removeProperty('--brand-text')
+    return
+  }
+  root.style.setProperty('--brand', accent)
+  root.style.setProperty('--brand-hover', `color-mix(in srgb, ${accent} 86%, #000000)`)
+  const lum = hexRelativeLuminance(accent)
+  if (lum !== null) {
+    const contrastWhite = 1.05 / (lum + 0.05)
+    const contrastDark = (lum + 0.05) / (hexRelativeLuminance('#11181c')! + 0.05)
+    if (contrastDark > contrastWhite) {
+      root.style.setProperty('--brand-ink', '#11181c')
+    } else {
+      root.style.removeProperty('--brand-ink')
+    }
+    const isDarkMode = root.dataset.theme === 'dark' || root.dataset.mode === 'dark'
+    if (!isDarkMode && lum > 0.18) {
+      root.style.setProperty('--brand-text', `color-mix(in srgb, ${accent} 62%, #000000)`)
+    } else if (isDarkMode && lum < 0.25) {
+      root.style.setProperty('--brand-text', `color-mix(in srgb, ${accent} 58%, #ffffff)`)
+    } else {
+      root.style.setProperty('--brand-text', accent)
+    }
+  } else {
+    root.style.setProperty('--brand-text', accent)
+    root.style.removeProperty('--brand-ink')
+  }
+}
 
 export function applyVisualCustomizationToDocument(settings: AppSettings): void {
   if (typeof document === 'undefined') return
@@ -53,42 +88,12 @@ export function applyVisualCustomizationToDocument(settings: AppSettings): void 
   const root = document.documentElement
   root.dataset.skin = 'sparkle'
   try {
-    localStorage.setItem('sparklex-skin', 'sparkle')
+    localStorage.setItem('prismline-skin', 'sparkle')
   } catch {
     // ignore storage quota/restricted webview errors
   }
-  document.title = settings.brandName || 'SparkleX'
-  if (adv.accentColor.toUpperCase() === '#006FEE') {
-    // Let tokens.css drive exact Light (#005BC4) / Dark (#338EF7 / #60A5FA) shades automatically
-    root.style.removeProperty('--brand')
-    root.style.removeProperty('--brand-hover')
-    root.style.removeProperty('--brand-ink')
-    root.style.removeProperty('--brand-text')
-  } else {
-    root.style.setProperty('--brand', adv.accentColor)
-    root.style.setProperty('--brand-hover', `color-mix(in srgb, ${adv.accentColor} 86%, #000000)`)
-    const lum = hexRelativeLuminance(adv.accentColor)
-    if (lum !== null) {
-      const contrastWhite = 1.05 / (lum + 0.05)
-      const contrastDark = (lum + 0.05) / (hexRelativeLuminance('#11181c')! + 0.05)
-      if (contrastDark > contrastWhite) {
-        root.style.setProperty('--brand-ink', '#11181c')
-      } else {
-        root.style.removeProperty('--brand-ink')
-      }
-      const isDarkMode = root.dataset.theme === 'dark' || root.dataset.mode === 'dark'
-      if (!isDarkMode && lum > 0.18) {
-        root.style.setProperty('--brand-text', `color-mix(in srgb, ${adv.accentColor} 62%, #000000)`)
-      } else if (isDarkMode && lum < 0.25) {
-        root.style.setProperty('--brand-text', `color-mix(in srgb, ${adv.accentColor} 58%, #ffffff)`)
-      } else {
-        root.style.setProperty('--brand-text', adv.accentColor)
-      }
-    } else {
-      root.style.setProperty('--brand-text', adv.accentColor)
-      root.style.removeProperty('--brand-ink')
-    }
-  }
+  document.title = settings.brandName || 'Prismline'
+  applyBrandAccentTokens(root, adv.accentColor)
   root.style.setProperty('--sidebar-base-w', `${adv.sidebarWidth}px`)
   root.style.setProperty('--ui-scale', String((adv.uiScalePct || 100) / 100))
   root.style.setProperty('--font-scale', String((adv.fontScalePct || 100) / 100))
@@ -118,12 +123,15 @@ export function applyVisualCustomizationToDocument(settings: AppSettings): void 
   }
 }
 
-const PROXY_OPEN_GROUPS_KEY = 'sparklex-proxy-open-groups'
+const PROXY_OPEN_GROUPS_KEY = 'prismline-proxy-open-groups'
+const LEGACY_PROXY_OPEN_GROUPS_KEY = 'sparklex-proxy-open-groups'
 
 function loadPersistedOpenGroups(): Record<string, boolean> {
   if (typeof localStorage === 'undefined') return {}
   try {
-    const raw = localStorage.getItem(PROXY_OPEN_GROUPS_KEY)
+    const raw =
+      localStorage.getItem(PROXY_OPEN_GROUPS_KEY) ??
+      localStorage.getItem(LEGACY_PROXY_OPEN_GROUPS_KEY)
     if (!raw) return {}
     const parsed: unknown = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
@@ -207,7 +215,11 @@ let lastConfirmedSettings: AppSettings | null = null
 let lastOptimisticSettings: AppSettings | null = null
 let backendSyncSeq = 0
 let proxiesRefreshSeq = 0
+let profilesRefreshSeq = 0
+let coreRefreshSeq = 0
+let connectionsRefreshSeq = 0
 let rulesChainsRefreshSeq = 0
+let userRulesRefreshSeq = 0
 
 // Deduplicated concurrency-4 process icon extraction queue
 const MAX_ICON_CONCURRENCY = 4
@@ -323,12 +335,17 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           }
           lastConfirmedSettings = saved
           if (mySeq === settingsWriteSeq) {
-            const inv = get().fontInventory ?? (await api.getFontInventory())
-            const stack = await applyFontSettingsToDocument(
-              saved.font,
-              inv,
-              api.readCustomFontDataUrl
-            )
+            let stack = get().activeFontStack
+            try {
+              const inv = get().fontInventory ?? (await api.getFontInventory())
+              stack = await applyFontSettingsToDocument(
+                saved.font,
+                inv,
+                api.readCustomFontDataUrl
+              )
+            } catch (fontErr) {
+              console.warn('[Prismline] 应用字体失败（设置已保存）:', fontErr)
+            }
             if (mySeq === settingsWriteSeq) {
               lastOptimisticSettings = null
               applyVisualCustomizationToDocument(saved)
@@ -436,8 +453,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               .filter((c) => !c.id.startsWith('sys-'))
               .map((c) => api.closeConnection(c.id))
           )
+          if (seq !== selectProxyReqSeq) return false
           void get().refreshConnections().catch(() => undefined)
         }
+        if (seq !== selectProxyReqSeq) return false
         await get().refreshProxies()
         return seq === selectProxyReqSeq
       } catch (e) {
@@ -593,8 +612,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     refreshProfiles: async () => {
+      const seq = ++profilesRefreshSeq
       const profiles = await api.listProfiles()
-      set({ profiles })
+      if (seq === profilesRefreshSeq) {
+        set({ profiles })
+      }
     },
 
     refreshProxies: async () => {
@@ -606,12 +628,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     refreshCore: async () => {
+      const cSeq = ++coreRefreshSeq
       const pSeq = ++proxiesRefreshSeq
       const [coreStatus, proxies, winDivert] = await Promise.all([
         api.getCoreStatus(),
         api.getProxiesSnapshot(),
         api.getWinDivertStatus()
       ])
+      if (cSeq !== coreRefreshSeq) {
+        if (pSeq === proxiesRefreshSeq) {
+          set({ proxies })
+        }
+        return
+      }
       const stopClear = coreStatus.running ? {} : { connections: [] as ConnectionItem[] }
       set(
         pSeq === proxiesRefreshSeq
@@ -621,12 +650,16 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     refreshConnections: async () => {
+      const seq = ++connectionsRefreshSeq
       const connections = await api.getConnections()
-      set({ connections })
+      if (seq === connectionsRefreshSeq) {
+        set({ connections })
+      }
     },
 
     refreshRulesAndChains: async () => {
       const seq = ++rulesChainsRefreshSeq
+      const uSeq = ++userRulesRefreshSeq
       const [chains, appRules, userRules] = await Promise.all([
         api.listChains(),
         api.listAppRules(),
@@ -636,14 +669,17 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       set((s) => ({
         chains,
         appRules,
-        userRules,
+        userRules: uSeq === userRulesRefreshSeq ? userRules : s.userRules,
         processIcons: seedIconsFromRules(s.processIcons, appRules)
       }))
     },
 
     refreshUserRules: async () => {
+      const seq = ++userRulesRefreshSeq
       const userRules = await api.listUserRules()
-      set({ userRules })
+      if (seq === userRulesRefreshSeq) {
+        set({ userRules })
+      }
     },
 
     refreshAudit: async () => {

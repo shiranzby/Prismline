@@ -1,8 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SparkleX",
-  "version": "0.7.3",
-  "identifier": "cc.shyai.sparklex",
+  "productName": "Prismline",
+  "mainBinaryName": "prismline",
+  "version": "0.8.0",
+  "identifier": "app.prismline.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "SparkleX",
+        "title": "Prismline",
         "width": 1220,
         "height": 800,
         "minWidth": 960,
@@ -30,6 +31,16 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../NOTICE": "NOTICE",
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "./nsis/hooks.nsh"
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

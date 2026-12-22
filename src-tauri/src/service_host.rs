@@ -1,14 +1,15 @@
 use std::fs;
 use std::path::PathBuf;
 
-use sparklex_lib::service_ipc::{
-    apply_admin_only_dacl, has_reparse_point_in_ancestry, is_valid_pipe_name,
-    load_or_create_token_file, run_named_pipe_server, service_program_data_dir,
-    DEFAULT_PIPE_NAME, DEFAULT_SERVICE_NAME, SCM_PIPE_SDDL, SERVICE_TOKEN_FILE,
-    STANDALONE_PIPE_SDDL,
-};
 use tokio::sync::watch;
 
+use crate::service_ipc::{
+    apply_admin_only_dacl, has_reparse_point_in_ancestry, is_valid_pipe_name,
+    load_or_create_token_file, run_named_pipe_server, service_program_data_dir, DEFAULT_PIPE_NAME,
+    DEFAULT_SERVICE_NAME, SCM_PIPE_SDDL, SERVICE_TOKEN_FILE, STANDALONE_PIPE_SDDL,
+};
+
+#[derive(Debug, PartialEq, Eq)]
 enum CliMode {
     Scm,
     InstallService,
@@ -20,21 +21,42 @@ enum CliMode {
     },
 }
 
-fn parse_cli_args(args: &[String]) -> Result<CliMode, String> {
-    if args.len() <= 1 {
-        return Ok(CliMode::Scm);
+fn parse_service_cli_mode(args: &[String]) -> Option<Result<CliMode, String>> {
+    if args.len() < 2 {
+        return None;
     }
-    if args.len() == 2 && args[1] == "--install-service" {
-        return Ok(CliMode::InstallService);
+    match args[1].as_str() {
+        "--service" => {
+            if args.len() == 2 {
+                Some(Ok(CliMode::Scm))
+            } else {
+                Some(Err(format!("未知参数: {}", args[2])))
+            }
+        }
+        "--install-service" => {
+            if args.len() == 2 {
+                Some(Ok(CliMode::InstallService))
+            } else {
+                Some(Err(format!("未知参数: {}", args[2])))
+            }
+        }
+        "--uninstall-service" => {
+            if args.len() == 2 {
+                Some(Ok(CliMode::UninstallService))
+            } else {
+                Some(Err(format!("未知参数: {}", args[2])))
+            }
+        }
+        "--standalone-pipe" => Some(parse_standalone_args(&args[1..])),
+        _ => None,
     }
-    if args.len() == 2 && args[1] == "--uninstall-service" {
-        return Ok(CliMode::UninstallService);
-    }
+}
 
+fn parse_standalone_args(args: &[String]) -> Result<CliMode, String> {
     let mut pipe_name = None;
     let mut token_file = None;
     let mut data_dir = None;
-    let mut i = 1;
+    let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--standalone-pipe" => {
@@ -121,6 +143,9 @@ mod scm {
         SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
     };
 
+    const STAGED_SERVICE_EXE: &str = "PrismlineService.exe";
+    const LEGACY_SERVICE_EXE: &str = "prismline-service.exe";
+
     static STOP_TX: OnceLock<watch::Sender<bool>> = OnceLock::new();
     static STATUS_HANDLE: OnceLock<usize> = OnceLock::new();
 
@@ -139,7 +164,11 @@ mod scm {
             dwServiceType: SERVICE_WIN32_OWN_PROCESS,
             dwCurrentState: state,
             dwControlsAccepted: accepted,
-            dwWin32ExitCode: if exit_code == 0 { 0 } else { 1066 /* ERROR_SERVICE_SPECIFIC_ERROR */ },
+            dwWin32ExitCode: if exit_code == 0 {
+                0
+            } else {
+                1066 /* ERROR_SERVICE_SPECIFIC_ERROR */
+            },
             dwServiceSpecificExitCode: exit_code,
             dwCheckPoint: 0,
             dwWaitHint: wait_hint,
@@ -248,8 +277,12 @@ mod scm {
             },
         ];
         unsafe {
-            StartServiceCtrlDispatcherW(table.as_ptr())
-                .map_err(|e| format!("启动 SCM 服务分发失败（独立测试请传 --standalone-pipe）: {}", e))
+            StartServiceCtrlDispatcherW(table.as_ptr()).map_err(|e| {
+                format!(
+                    "启动 SCM 服务分发失败（请使用 --service 由 SCM 拉起，或 --standalone-pipe 测试）: {}",
+                    e
+                )
+            })
         }
     }
 
@@ -279,7 +312,7 @@ mod scm {
     }
 
     pub fn install_service() -> Result<(), String> {
-        if !sparklex_lib::startup::is_process_elevated() {
+        if !crate::startup::is_process_elevated() {
             return Err("安装系统服务需要管理员权限".to_string());
         }
         let cur_exe =
@@ -288,7 +321,7 @@ mod scm {
             return Err("拒绝从包含符号链接或重解析点的路径安装系统服务".to_string());
         }
 
-        // Stage the service binary inside %ProgramData%\SparkleXService protected by SYSTEM+Admins DACL
+        // Stage the unified binary inside %ProgramData%\PrismlineService protected by SYSTEM+Admins DACL
         // so modifying the user's app folder cannot escalate to SYSTEM.
         let base = service_program_data_dir();
         if has_reparse_point_in_ancestry(&base) {
@@ -306,36 +339,100 @@ mod scm {
             fs::create_dir_all(&d).map_err(|e| format!("创建服务目录失败: {}", e))?;
             apply_admin_only_dacl(&d)?;
         }
-        let dst_exe = base.join("sparklex-service.exe");
+        let dst_exe = base.join(STAGED_SERVICE_EXE);
         if has_reparse_point_in_ancestry(&dst_exe) {
             return Err("目标服务二进制包含非法重解析点".to_string());
         }
-        let same_exe = cur_exe
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&dst_exe.to_string_lossy());
+        let strip_v = |p: &std::path::Path| {
+            let s = p.to_string_lossy();
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        };
+        let cur_cmp = fs::canonicalize(&cur_exe)
+            .map(|p| strip_v(&p))
+            .unwrap_or_else(|_| strip_v(&cur_exe));
+        let dst_cmp = fs::canonicalize(&dst_exe)
+            .map(|p| strip_v(&p))
+            .unwrap_or_else(|_| strip_v(&dst_exe));
+        let same_exe = cur_cmp.eq_ignore_ascii_case(&dst_cmp);
         if dst_exe.exists() {
+            crate::service_ipc::reject_hardlinks(&dst_exe)?;
             apply_admin_only_dacl(&dst_exe)?;
         }
         if !same_exe {
-            if let Ok(scm_stop) =
-                unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), windows::Win32::System::Services::SC_MANAGER_CONNECT) }
-            {
+            // Stage copy with admin-only DACL BEFORE stopping the old service so partial failure never corrupts dst_exe.
+            let tmp_exe = base.join(format!(
+                "PrismlineService.new-{}.exe",
+                uuid::Uuid::new_v4().simple()
+            ));
+            if let Err(e) = fs::copy(&cur_exe, &tmp_exe) {
+                let _ = fs::remove_file(&tmp_exe);
+                return Err(format!("暂存服务二进制失败: {}", e));
+            }
+            if let Err(e) = apply_admin_only_dacl(&tmp_exe) {
+                let _ = fs::remove_file(&tmp_exe);
+                return Err(e);
+            }
+            if let Ok(scm_stop) = unsafe {
+                OpenSCManagerW(
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    windows::Win32::System::Services::SC_MANAGER_CONNECT,
+                )
+            } {
                 let nw = to_wide_nul(DEFAULT_SERVICE_NAME);
-                if let Ok(svc_stop) = unsafe { OpenServiceW(scm_stop, PCWSTR(nw.as_ptr()), SERVICE_ALL_ACCESS) } {
+                if let Ok(svc_stop) =
+                    unsafe { OpenServiceW(scm_stop, PCWSTR(nw.as_ptr()), SERVICE_ALL_ACCESS) }
+                {
                     let mut st = SERVICE_STATUS::default();
                     let _ = unsafe { ControlService(svc_stop, SERVICE_CONTROL_STOP, &mut st) };
-                    let _ = unsafe { wait_for_state(svc_stop, SERVICE_STOPPED, Duration::from_secs(5)) };
+                    let stopped =
+                        unsafe { wait_for_state(svc_stop, SERVICE_STOPPED, Duration::from_secs(8)) };
                     let _ = unsafe { CloseServiceHandle(svc_stop) };
+                    if !stopped {
+                        let _ = unsafe { CloseServiceHandle(scm_stop) };
+                        let _ = fs::remove_file(&tmp_exe);
+                        return Err("等待旧系统服务停止超时，已放弃覆盖".to_string());
+                    }
                 }
                 let _ = unsafe { CloseServiceHandle(scm_stop) };
             }
-            fs::copy(&cur_exe, &dst_exe).map_err(|e| format!("复制服务二进制失败: {}", e))?;
+            if let Err(e) = fs::rename(&tmp_exe, &dst_exe) {
+                let _ = fs::remove_file(&tmp_exe);
+                return Err(format!("原子替换服务二进制失败: {}", e));
+            }
+        } else {
+            // Stop the running service before rotating the token so IPC never desyncs.
+            if let Ok(scm_stop) = unsafe {
+                OpenSCManagerW(
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    windows::Win32::System::Services::SC_MANAGER_CONNECT,
+                )
+            } {
+                let nw = to_wide_nul(DEFAULT_SERVICE_NAME);
+                if let Ok(svc_stop) =
+                    unsafe { OpenServiceW(scm_stop, PCWSTR(nw.as_ptr()), SERVICE_ALL_ACCESS) }
+                {
+                    let mut st = SERVICE_STATUS::default();
+                    let _ = unsafe { ControlService(svc_stop, SERVICE_CONTROL_STOP, &mut st) };
+                    let stopped =
+                        unsafe { wait_for_state(svc_stop, SERVICE_STOPPED, Duration::from_secs(8)) };
+                    let _ = unsafe { CloseServiceHandle(svc_stop) };
+                    if !stopped {
+                        let _ = unsafe { CloseServiceHandle(scm_stop) };
+                        return Err("等待旧系统服务停止超时，已放弃轮换令牌".to_string());
+                    }
+                }
+                let _ = unsafe { CloseServiceHandle(scm_stop) };
+            }
         }
         apply_admin_only_dacl(&dst_exe)?;
+        // Always regenerate token on install to eliminate any pre-planted token file.
+        crate::service_ipc::regenerate_token_file(&base.join(SERVICE_TOKEN_FILE), true)?;
 
-        let bin_path_quoted = format!("\"{}\"", dst_exe.to_string_lossy());
+        let bin_path_quoted = format!("\"{}\" --service", dst_exe.to_string_lossy());
         let name_w = to_wide_nul(DEFAULT_SERVICE_NAME);
-        let display_w = to_wide_nul("SparkleX Helper Service");
+        let display_w = to_wide_nul("Prismline Helper Service");
         let bin_w = to_wide_nul(&bin_path_quoted);
 
         unsafe {
@@ -405,11 +502,16 @@ mod scm {
                 return Err("系统服务启动超时，请稍后刷新状态确认".to_string());
             }
         }
+        // Best-effort cleanup of legacy standalone binary from earlier builds.
+        let legacy_exe = base.join(LEGACY_SERVICE_EXE);
+        if !has_reparse_point_in_ancestry(&legacy_exe) {
+            let _ = fs::remove_file(&legacy_exe);
+        }
         Ok(())
     }
 
     pub fn uninstall_service() -> Result<(), String> {
-        if !sparklex_lib::startup::is_process_elevated() {
+        if !crate::startup::is_process_elevated() {
             return Err("卸载系统服务需要管理员权限".to_string());
         }
         let name_w = to_wide_nul(DEFAULT_SERVICE_NAME);
@@ -423,31 +525,72 @@ mod scm {
             if let Ok(svc) = OpenServiceW(scm, PCWSTR(name_w.as_ptr()), SERVICE_ALL_ACCESS) {
                 let mut st = SERVICE_STATUS::default();
                 let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut st);
-                let _ = wait_for_state(svc, SERVICE_STOPPED, Duration::from_secs(8));
+                let stopped =
+                    wait_for_state(svc, SERVICE_STOPPED, Duration::from_secs(8));
                 let del_res = DeleteService(svc);
                 let _ = CloseServiceHandle(svc);
                 let _ = CloseServiceHandle(scm);
                 if let Err(e) = del_res {
                     return Err(format!("删除服务失败: {}", e));
                 }
+                if !stopped {
+                    return Err("服务已标记删除，但等待停止超时".to_string());
+                }
             } else {
                 let _ = CloseServiceHandle(scm);
             }
         }
         let base = service_program_data_dir();
-        for f in [SERVICE_TOKEN_FILE, "sparklex-service.exe"] {
+        let strip_v = |p: &std::path::Path| -> String {
+            let s = p.to_string_lossy();
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        };
+        let cur_cmp = std::env::current_exe().ok().map(|p| {
+            fs::canonicalize(&p)
+                .map(|c| strip_v(&c))
+                .unwrap_or_else(|_| strip_v(&p))
+        });
+        for f in [SERVICE_TOKEN_FILE, STAGED_SERVICE_EXE, LEGACY_SERVICE_EXE] {
             let p = base.join(f);
             if !has_reparse_point_in_ancestry(&p) {
-                let _ = fs::remove_file(&p);
+                if let Err(e) = fs::remove_file(&p) {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        continue;
+                    }
+                    let target_cmp = fs::canonicalize(&p)
+                        .map(|c| strip_v(&c))
+                        .unwrap_or_else(|_| strip_v(&p));
+                    let is_self = (f == STAGED_SERVICE_EXE || f == LEGACY_SERVICE_EXE)
+                        && cur_cmp
+                            .as_deref()
+                            .is_some_and(|c| c.eq_ignore_ascii_case(&target_cmp));
+                    if is_self && e.kind() == std::io::ErrorKind::PermissionDenied {
+                        use windows::Win32::Storage::FileSystem::{
+                            MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT,
+                        };
+                        let pw = to_wide_nul(&target_cmp);
+                        let _ = unsafe {
+                            MoveFileExW(
+                                PCWSTR(pw.as_ptr()),
+                                PCWSTR::null(),
+                                MOVEFILE_DELAY_UNTIL_REBOOT,
+                            )
+                        };
+                        continue;
+                    }
+                    return Err(format!("清理 {} 失败: {}", p.display(), e));
+                }
             }
         }
         Ok(())
     }
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let res = match parse_cli_args(&args) {
+/// Handles early headless service CLI modes before Tauri/WebView2 initializes.
+/// Returns `None` for normal GUI launches and deep links (`prismline://...`).
+pub fn try_handle_service_cli(args: &[String]) -> Option<Result<(), String>> {
+    let mode_res = parse_service_cli_mode(args)?;
+    let res = match mode_res {
         Ok(CliMode::Standalone {
             pipe_name,
             token_file,
@@ -460,7 +603,7 @@ fn main() {
             }
             #[cfg(not(target_os = "windows"))]
             {
-                Err("sparklex-service SCM 模式仅支持 Windows".to_string())
+                Err("PrismlineService SCM 模式仅支持 Windows".to_string())
             }
         }
         Ok(CliMode::InstallService) => {
@@ -485,8 +628,68 @@ fn main() {
         }
         Err(err) => Err(err),
     };
-    if let Err(err) = res {
-        eprintln!("[sparklex-service] {}", err);
-        std::process::exit(1);
+    Some(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn service_cli_ignores_normal_gui_and_deep_link_launches() {
+        assert!(try_handle_service_cli(&sv(&["prismline.exe"])).is_none());
+        assert!(try_handle_service_cli(&sv(&[
+            "prismline.exe",
+            "prismline://install-config?url=https://example.com/sub.yaml"
+        ]))
+        .is_none());
+        assert!(parse_service_cli_mode(&sv(&["prismline.exe", "--minimized"])).is_none());
+    }
+
+    #[test]
+    fn service_cli_parses_service_modes_and_rejects_malformed_args() {
+        assert_eq!(
+            parse_service_cli_mode(&sv(&["prismline.exe", "--service"])).unwrap(),
+            Ok(CliMode::Scm)
+        );
+        assert_eq!(
+            parse_service_cli_mode(&sv(&["prismline.exe", "--install-service"])).unwrap(),
+            Ok(CliMode::InstallService)
+        );
+        assert_eq!(
+            parse_service_cli_mode(&sv(&["prismline.exe", "--uninstall-service"])).unwrap(),
+            Ok(CliMode::UninstallService)
+        );
+        assert_eq!(
+            parse_service_cli_mode(&sv(&[
+                "prismline.exe",
+                "--standalone-pipe",
+                r"\\.\pipe\test",
+                "--token-file",
+                "tok.key",
+                "--data-dir",
+                "data",
+            ]))
+            .unwrap(),
+            Ok(CliMode::Standalone {
+                pipe_name: r"\\.\pipe\test".to_string(),
+                token_file: PathBuf::from("tok.key"),
+                data_dir: PathBuf::from("data"),
+            })
+        );
+        assert!(parse_service_cli_mode(&sv(&["prismline.exe", "--service", "--extra"]))
+            .unwrap()
+            .is_err());
+        assert!(parse_service_cli_mode(&sv(&[
+            "prismline.exe",
+            "--standalone-pipe",
+            r"\\.\pipe\test",
+        ]))
+        .unwrap()
+        .is_err());
     }
 }

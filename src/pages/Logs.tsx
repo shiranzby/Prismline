@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpToLine,
   Check,
@@ -175,20 +175,42 @@ export function LogsPage() {
   const [exportedPath, setExportedPath] = useState<string | null>(null)
 
   const viewportRef = useRef<HTMLDivElement | null>(null)
-  const seenKeysRef = useRef<Set<string>>(new Set())
+  const seenKeysRef = useRef<{ core: Set<string>; app: Set<string> }>({
+    core: new Set(),
+    app: new Set()
+  })
   const seededTabsRef = useRef<{ core: boolean; app: boolean }>({ core: false, app: false })
+  const mountedRef = useRef(true)
   const inFlightRef = useRef(false)
+  const pendingTabRef = useRef<LogSourceTab | null>(null)
+  const prevScrollHeightRef = useRef(0)
+  const prevNewestKeyRef = useRef('')
+  const prevViewSigRef = useRef('')
+  const copiedTimerRef = useRef<number | null>(null)
   const docVisible = useDocumentVisible()
   const prevActiveRef = useRef(true)
 
-  const loadLogs = useCallback(async () => {
-    if (inFlightRef.current) return
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+    }
+  }, [])
+
+  const loadLogs = useCallback(async (overrideTab?: LogSourceTab) => {
+    const reqTab = overrideTab ?? tab
+    if (inFlightRef.current) {
+      if (overrideTab) pendingTabRef.current = overrideTab
+      return
+    }
     inFlightRef.current = true
     try {
       const [core, app] = await Promise.all([
         api.getCoreLogs(),
-        tab === 'app' ? api.getAppLogs() : Promise.resolve<string[] | null>(null)
+        reqTab === 'app' ? api.getAppLogs() : Promise.resolve<string[] | null>(null)
       ])
+      if (!mountedRef.current) return
       setCachedLogsSnapshot(app !== null ? { coreLines: core, appLines: app } : { coreLines: core })
       setCoreLines(core)
       if (app !== null) setAppLines(app)
@@ -196,12 +218,17 @@ export function LogsPage() {
       // ignore transient poll failures while core stops
     } finally {
       inFlightRef.current = false
+      const pending = pendingTabRef.current
+      if (pending && mountedRef.current) {
+        pendingTabRef.current = null
+        void loadLogs(pending)
+      }
     }
   }, [tab])
 
   useEffect(() => {
-    void loadLogs()
-  }, [loadLogs])
+    void loadLogs(tab)
+  }, [loadLogs, tab])
 
   useEffect(() => {
     const active = !paused && docVisible
@@ -225,16 +252,22 @@ export function LogsPage() {
   const parsedEntries = useMemo<ParsedLogEntry[]>(() => {
     const rawList = tab === 'core' ? coreLines : appLines
     const seedBaseline = !seededTabsRef.current[tab]
+    const tabSeen = seenKeysRef.current[tab]
     return rawList.map((line, i) =>
-      parseLogLine(line, i, tab, seenKeysRef.current, seedBaseline)
+      parseLogLine(line, i, tab, tabSeen, seedBaseline)
     )
   }, [tab, coreLines, appLines])
 
   useEffect(() => {
     if (parsedEntries.length > 0) {
       seededTabsRef.current[tab] = true
-      for (const e of parsedEntries) {
-        seenKeysRef.current.add(e.raw)
+      const tabSeen = seenKeysRef.current[tab]
+      if (tabSeen.size > 4000) {
+        seenKeysRef.current[tab] = new Set(parsedEntries.slice(-1500).map((e) => e.raw))
+      } else {
+        for (const e of parsedEntries) {
+          tabSeen.add(e.raw)
+        }
       }
     }
   }, [parsedEntries, tab])
@@ -272,15 +305,39 @@ export function LogsPage() {
     return matched.slice().reverse()
   }, [parsedEntries, query, levelFilter, regexMode, compiledRegex])
 
-  useEffect(() => {
-    if (!autoScrollLock && viewportRef.current && atTop) {
-      viewportRef.current.scrollTop = 0
+  const newestEntryKey = filteredNewestFirst[0]?.raw ?? ''
+  const viewSig = `${tab}|${query}|${levelFilter}|${regexMode}`
+  useLayoutEffect(() => {
+    const vp = viewportRef.current
+    if (!vp) return
+    const nextScrollHeight = vp.scrollHeight
+    const prevScrollHeight = prevScrollHeightRef.current
+    const prevNewestKey = prevNewestKeyRef.current
+    const sigChanged = prevViewSigRef.current !== viewSig
+    if (sigChanged) {
+      prevViewSigRef.current = viewSig
+      prevScrollHeightRef.current = nextScrollHeight
+      prevNewestKeyRef.current = newestEntryKey
+      return
     }
-  }, [parsedEntries.length, autoScrollLock, atTop])
+    if (
+      prevNewestKey &&
+      newestEntryKey &&
+      newestEntryKey !== prevNewestKey &&
+      nextScrollHeight > prevScrollHeight &&
+      (autoScrollLock || !atTop)
+    ) {
+      vp.scrollTop += nextScrollHeight - prevScrollHeight
+    } else if (!autoScrollLock && atTop && newestEntryKey !== prevNewestKey) {
+      vp.scrollTop = 0
+    }
+    prevScrollHeightRef.current = nextScrollHeight
+    prevNewestKeyRef.current = newestEntryKey
+  }, [viewSig, newestEntryKey, filteredNewestFirst.length, autoScrollLock, atTop])
 
   const buildDiagnosticHeader = useCallback(() => {
     const lines = [
-      `=== SparkleX Diagnostic Bundle ===`,
+      `=== Prismline Diagnostic Bundle ===`,
       `GeneratedAt: ${new Date().toISOString()}`,
       `CoreRunning: ${coreStatus?.running ? 'true' : 'false'}`,
       `CoreVersion: ${coreStatus?.version ?? 'unknown'}`,
@@ -301,7 +358,8 @@ export function LogsPage() {
     const ok = await copyTextWithFallback(payload)
     if (ok) {
       setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+      copiedTimerRef.current = window.setTimeout(() => setCopied(false), 2000)
       notify('ok', `已复制 ${filteredNewestFirst.length} 条脱敏日志到剪贴板`)
     } else {
       notify('err', '复制失败，请使用「导出诊断包」')
@@ -338,6 +396,9 @@ export function LogsPage() {
         setAppLines([])
         setCachedLogsSnapshot({ appLines: [] })
       }
+      seenKeysRef.current[tab].clear()
+      prevScrollHeightRef.current = 0
+      prevNewestKeyRef.current = ''
       notify('ok', '当前日志视图已清空')
     } catch (e) {
       notify('err', String(e))
@@ -413,7 +474,7 @@ export function LogsPage() {
                   : ''
               }`}
             >
-              {autoScrollLock ? '滚动已锁定' : '跟随最新'}
+              锁定滚动
             </button>
 
             <button
@@ -453,9 +514,10 @@ export function LogsPage() {
             <button
               type="button"
               data-testid="logs-regex-toggle"
+              aria-label="切换正则表达式过滤"
               aria-pressed={regexMode}
               onClick={() => setRegexMode((v) => !v)}
-              className={`sx-btn-sm text-xs font-mono shrink-0 ${
+              className={`sx-btn text-xs font-mono shrink-0 ${
                 regexMode
                   ? 'border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-text)]'
                   : ''
@@ -545,7 +607,7 @@ export function LogsPage() {
         )}
       </div>
 
-      {/* Reverse-chronological Log Console (Newest First + Sparkle .sx-log-fresh-in) */}
+      {/* Reverse-chronological Log Console (Newest First + .sx-log-fresh-in) */}
       <div className="sx-card overflow-hidden flex-1 min-h-0 flex flex-col">
         <div
           ref={viewportRef}

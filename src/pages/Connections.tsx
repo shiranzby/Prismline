@@ -323,22 +323,25 @@ export function ConnectionsPage() {
     const justResumed = !prevActiveRef.current && active
     prevActiveRef.current = active
     if (!active) return
-    const tickClock = setInterval(() => {
-      setNowMs(Date.now())
-    }, 1000)
+    let inFlight = false
     const poll = () => {
+      if (inFlight) return
+      inFlight = true
+      const tasks: Array<Promise<unknown>> = []
       if (monitorMode !== 'system') {
-        void refreshConnections().catch(() => undefined)
+        tasks.push(refreshConnections().catch(() => undefined))
       }
       if (monitorMode === 'system' || (monitorMode === 'auto' && !hasCoreConnsRef.current)) {
-        void fetchSystemSnapshot()
+        tasks.push(fetchSystemSnapshot())
       }
+      void Promise.allSettled(tasks).finally(() => {
+        inFlight = false
+      })
     }
     if (justResumed) poll()
     const intervalMs = Math.max(1000, Math.min(10_000, adv.telemetryIntervalMs || 2200))
     const timer = setInterval(poll, intervalMs)
     return () => {
-      clearInterval(tickClock)
       clearInterval(timer)
     }
   }, [paused, docVisible, monitorMode, adv.telemetryIntervalMs, refreshConnections, fetchSystemSnapshot])
@@ -353,6 +356,19 @@ export function ConnectionsPage() {
     if (connections.length > 0) return connections
     return sysSnap?.connections ?? connections
   }, [monitorMode, connections, sysSnap])
+
+  const showDurationCol = visibleFields.has('duration')
+  const hasActiveConns = activeRawConnections.length > 0
+  useEffect(() => {
+    if (paused || !docVisible || connTab !== 'active' || !hasActiveConns || !showDurationCol) {
+      return
+    }
+    setNowMs(Date.now())
+    const tickClock = setInterval(() => {
+      setNowMs(Date.now())
+    }, 1000)
+    return () => clearInterval(tickClock)
+  }, [paused, docVisible, connTab, hasActiveConns, showDurationCol])
 
   // Compute live per-connection upload/download rates and track newly closed connections
   useEffect(() => {
@@ -1102,12 +1118,15 @@ export function ConnectionsPage() {
                 const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' })
                 const url = URL.createObjectURL(blob)
                 const a = document.createElement('a')
-                a.href = url
-                a.download = `sparklex-connections-${Date.now()}.csv`
-                document.body.appendChild(a)
-                a.click()
-                document.body.removeChild(a)
-                URL.revokeObjectURL(url)
+                try {
+                  a.href = url
+                  a.download = `prismline-connections-${Date.now()}.csv`
+                  document.body.appendChild(a)
+                  a.click()
+                } finally {
+                  if (a.parentNode) a.parentNode.removeChild(a)
+                  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+                }
                 notify('ok', `已导出 ${filtered.length} 条连接记录（已防 CSV 公式注入）`)
               }}
               className="px-3 py-1.5 text-xs rounded-[9px] border border-[var(--line)] hover:border-[var(--line-strong)] flex items-center gap-1 disabled:opacity-40 sx-pressable"
@@ -1119,10 +1138,14 @@ export function ConnectionsPage() {
               data-testid="connections-pause-btn"
               aria-pressed={paused}
               onClick={() => setPaused((p) => !p)}
-              className="px-3 py-1.5 text-xs rounded-[9px] border border-[var(--line)] hover:border-[var(--line-strong)] flex items-center gap-1 sx-pressable"
+              className={`px-3 py-1.5 text-xs rounded-[9px] border flex items-center gap-1 sx-pressable ${
+                paused
+                  ? 'border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-text)]'
+                  : 'border-[var(--line)] hover:border-[var(--line-strong)]'
+              }`}
             >
               {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-              {paused ? '继续' : '暂停'}
+              暂停采样
             </button>
             {paused && (
               <span
@@ -1171,7 +1194,7 @@ export function ConnectionsPage() {
               onClick={() => setExitFilter('all')}
               className={`px-2 py-0.5 rounded-full border cursor-pointer ${
                 exitFilter === 'all'
-                  ? 'bg-[var(--brand)] text-white border-[var(--brand)]'
+                  ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-[var(--brand)]'
                   : 'bg-[var(--surface-2)] text-[var(--ink-2)] border-[var(--line)]'
               }`}
             >
@@ -1184,7 +1207,7 @@ export function ConnectionsPage() {
                 onClick={() => setExitFilter(exitFilter === label ? 'all' : label)}
                 className={`px-2 py-0.5 rounded-full border cursor-pointer ${
                   exitFilter === label
-                    ? 'bg-[var(--brand)] text-white border-[var(--brand)]'
+                    ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-[var(--brand)]'
                     : 'bg-[var(--surface-2)] text-[var(--ink-2)] border-[var(--line)]'
                 }`}
               >
@@ -1194,7 +1217,7 @@ export function ConnectionsPage() {
           </div>
         )}
 
-        {/* Antlane Telemetry Metrics Strip */}
+        {/* Telemetry Metrics Strip */}
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--line)] text-xs num">
           {visibleMetrics.has('relay') && (
             <span className="px-2 py-0.5 rounded-[7px] border border-[var(--line)] bg-[var(--surface-2)] font-mono text-[var(--ink-2)]">
@@ -1334,7 +1357,7 @@ export function ConnectionsPage() {
                       onClick={() => void toggleMetric(m.id)}
                       className={`px-2.5 py-1 text-[11px] rounded-full border transition-colors ${
                         active
-                          ? 'bg-[var(--brand)] text-white border-[var(--brand)] font-medium'
+                          ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-[var(--brand)] font-medium'
                           : 'bg-[var(--surface)] text-[var(--ink-2)] border-[var(--line)]'
                       }`}
                     >
@@ -1636,7 +1659,7 @@ export function ConnectionsPage() {
           <button
             type="button"
             onClick={() => setDetailConn(null)}
-            className="px-4 py-1.5 text-sm rounded-[9px] bg-[var(--brand)] text-white"
+            className="px-4 py-1.5 text-sm rounded-[9px] bg-[var(--brand)] text-[var(--brand-ink)]"
           >
             关闭
           </button>
@@ -1778,7 +1801,7 @@ export function ConnectionsPage() {
                       <button
                         type="button"
                         onClick={() => void handleAddQuickDomainRule()}
-                        className="ml-auto px-3 py-1.5 text-xs rounded-[8px] bg-[var(--brand)] text-white inline-flex items-center gap-1 cursor-pointer border-0"
+                        className="ml-auto px-3 py-1.5 text-xs rounded-[8px] bg-[var(--brand)] text-[var(--brand-ink)] inline-flex items-center gap-1 cursor-pointer border-0"
                       >
                         <Plus className="w-3 h-3" /> 添加并热重载
                       </button>

@@ -367,22 +367,75 @@ pub struct AppState {
     pub seen_hit_connections: Mutex<HashSet<String>>,
     pub pending_deep_link: Mutex<Option<String>>,
     pub active_wv2_dir: Mutex<Option<PathBuf>>,
-    pub download_client: reqwest::Client,
+}
+
+fn is_allowed_subscription_url(url: &url::Url, blocked_ports: &[u16]) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("仅支持 http 或 https 订阅链接".to_string());
+    }
+    if let Some(host) = url.host_str() {
+        let low = host
+            .trim_matches(['[', ']'])
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let ec2_metadata_v6 = std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+        if let Ok(ip) = low.parse::<std::net::IpAddr>() {
+            match ip {
+                std::net::IpAddr::V4(v4) => {
+                    let o = v4.octets();
+                    if v4.is_unspecified() || (o[0] == 169 && o[1] == 254) {
+                        return Err("安全限制：禁止访问链路本地/未指定/元数据地址".to_string());
+                    }
+                    if v4.is_loopback() {
+                        let port = url.port_or_known_default().unwrap_or(0);
+                        if blocked_ports.contains(&port) {
+                            return Err("安全限制：禁止订阅请求访问内部控制或 PAC 端口".to_string());
+                        }
+                    }
+                }
+                std::net::IpAddr::V6(v6) => {
+                    let mapped = v6.to_ipv4_mapped();
+                    let compat_or_zero = v6.segments()[0] == 0;
+                    if v6.is_unspecified()
+                        || v6.is_unicast_link_local()
+                        || v6 == ec2_metadata_v6
+                        || mapped.is_some_and(|m| m.is_unspecified() || (m.octets()[0] == 169 && m.octets()[1] == 254))
+                        || (compat_or_zero && !v6.is_loopback())
+                    {
+                        return Err("安全限制：禁止访问链路本地/未指定/元数据 IPv6 地址".to_string());
+                    }
+                    if v6.is_loopback() || mapped.is_some_and(|m| m.is_loopback()) {
+                        let port = url.port_or_known_default().unwrap_or(0);
+                        if blocked_ports.contains(&port) {
+                            return Err("安全限制：禁止订阅请求访问内部控制或 PAC 端口".to_string());
+                        }
+                    }
+                }
+            }
+        } else if low == "localhost" {
+            let port = url.port_or_known_default().unwrap_or(0);
+            if blocked_ports.contains(&port) {
+                return Err("安全限制：禁止订阅请求访问内部控制或 PAC 端口".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn build_subscription_redirect_policy(blocked_ports: Vec<u16>) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("订阅重定向次数过多");
+        }
+        match is_allowed_subscription_url(attempt.url(), &blocked_ports) {
+            Ok(()) => attempt.follow(),
+            Err(msg) => attempt.error(msg),
+        }
+    })
 }
 
 impl AppState {
     pub fn for_dir(base: &Path) -> Self {
-        let download_client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(20))
-            .user_agent("clash-verge/v2.0")
-            .build()
-            .unwrap_or_else(|_| {
-                reqwest::Client::builder()
-                    .no_proxy()
-                    .build()
-                    .unwrap_or_else(|_| reqwest::Client::new())
-            });
         let _ = ensure_dirs(base);
 
         Self {
@@ -404,7 +457,6 @@ impl AppState {
             seen_hit_connections: Mutex::new(HashSet::new()),
             pending_deep_link: Mutex::new(None),
             active_wv2_dir: Mutex::new(None),
-            download_client,
         }
     }
 }
@@ -715,34 +767,50 @@ async fn reconcile_and_apply_full_opts_for_profile(
         } else {
             HashMap::new()
         };
-        let _ = state
+        if let Err(err) = state
             .multipath_mux
             .reconcile(&mux_cfg, live_leg_ports, blocked_ports)
-            .await;
+            .await
+        {
+            state
+                .mihomo
+                .push_log(format!("[Prismline] 链路聚合同步失败: {}", err));
+        }
     }
     Ok(apply_res)
 }
 
-fn sync_launch_at_login(enabled: bool) {
+fn sync_launch_at_login(base: &Path, enabled: bool) -> Result<(), String> {
+    if crate::storage::is_isolated_data_dir(base) || !crate::storage::is_live_app_dir(base) {
+        return Err("隔离环境禁止修改开机自启注册表".to_string());
+    }
     #[cfg(target_os = "windows")]
     {
         use winreg::enums::HKEY_CURRENT_USER;
         use winreg::RegKey;
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        if let Ok((run_key, _)) = hkcu.create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run") {
-            if enabled {
-                if let Ok(exe) = std::env::current_exe() {
-                    let quoted = format!("\"{}\"", exe.to_string_lossy());
-                    let _ = run_key.set_value("SparkleX", &quoted);
-                }
-            } else {
-                let _ = run_key.delete_value("SparkleX");
+        let (run_key, _) = hkcu
+            .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+            .map_err(|e| format!("打开开机自启注册表失败: {}", e))?;
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("获取当前程序路径失败: {}", e))?;
+            let clean = crate::url_scheme::validate_handler_exe_path(&exe)?;
+            let quoted = format!("\"{}\"", clean);
+            run_key
+                .set_value("Prismline", &quoted)
+                .map_err(|e| format!("写入开机自启项失败: {}", e))?;
+        } else if let Err(e) = run_key.delete_value("Prismline") {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("删除开机自启项失败: {}", e));
             }
         }
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = enabled;
+        Ok(())
     }
 }
 
@@ -1237,15 +1305,14 @@ pub fn parse_web_page_url(raw: &str) -> Option<String> {
 }
 
 async fn fetch_subscription_yaml(
-    client: &reqwest::Client,
     raw_url: &str,
     proxy_port: Option<u16>,
+    blocked_ports: &[u16],
 ) -> Result<(String, SubscriptionMetaHeaders), String> {
     let trimmed = raw_url.trim();
     let parsed = url::Url::parse(trimmed).map_err(|e| format!("订阅地址格式无效: {}", e))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("仅支持 http 或 https 订阅链接".to_string());
-    }
+    let blocked_ports = blocked_ports.to_vec();
+    is_allowed_subscription_url(&parsed, &blocked_ports)?;
 
     let req_client = if let Some(port) = proxy_port {
         let proxy_url = format!("http://127.0.0.1:{}", port);
@@ -1253,12 +1320,19 @@ async fn fetch_subscription_yaml(
             .map_err(|e| format!("构造代理拉取客户端失败 ({}): {}", proxy_url, e))?;
         reqwest::Client::builder()
             .proxy(proxy)
+            .redirect(build_subscription_redirect_policy(blocked_ports))
             .timeout(Duration::from_secs(20))
             .user_agent("clash-verge/v2.0")
             .build()
             .map_err(|e| format!("创建订阅拉取客户端失败: {}", e))?
     } else {
-        client.clone()
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(build_subscription_redirect_policy(blocked_ports))
+            .timeout(Duration::from_secs(20))
+            .user_agent("clash-verge/v2.0")
+            .build()
+            .map_err(|e| format!("创建订阅拉取客户端失败: {}", e))?
     };
 
     let mut resp = req_client
@@ -1488,13 +1562,19 @@ async fn save_settings_unlocked(
                 return Err(save_err);
             }
             if crate::storage::is_live_app_dir(base) {
-                sync_launch_at_login(settings.launch_at_login);
+                if let Err(e) = sync_launch_at_login(base, settings.launch_at_login) {
+                    state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
+                }
             }
-            let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, true);
+            if let Err(e) = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, true) {
+                state.mihomo.push_log(format!("[Prismline] 同步系统代理失败: {}", e));
+            }
         } else {
             save_settings(base, &settings)?;
             if crate::storage::is_live_app_dir(base) {
-                sync_launch_at_login(settings.launch_at_login);
+                if let Err(e) = sync_launch_at_login(base, settings.launch_at_login) {
+                    state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
+                }
             }
             reconcile_pac_and_sysproxy_in_dir(base, &settings, was_running, state).await;
         }
@@ -1571,10 +1651,14 @@ async fn save_settings_unlocked(
             return Err(save_err);
         }
         if crate::storage::is_live_app_dir(base) {
-            sync_launch_at_login(settings.launch_at_login);
+            if let Err(e) = sync_launch_at_login(base, settings.launch_at_login) {
+                state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
+            }
         }
         if want_pac {
-            let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, true);
+            if let Err(e) = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, true) {
+                state.mihomo.push_log(format!("[Prismline] 同步系统代理失败: {}", e));
+            }
         } else {
             reconcile_pac_and_sysproxy_in_dir(base, &settings, was_running, state).await;
         }
@@ -1740,7 +1824,9 @@ async fn save_settings_unlocked(
             settings.normalize_pac_fields();
             save_settings(base, &settings)?;
             if crate::storage::is_live_app_dir(base) {
-                sync_launch_at_login(settings.launch_at_login);
+                if let Err(e) = sync_launch_at_login(base, settings.launch_at_login) {
+                    state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
+                }
             }
             reconcile_pac_and_sysproxy_in_dir(base, &settings, true, state).await;
             replay_saved_group_selections(base, &settings, state).await;
@@ -1868,7 +1954,7 @@ pub async fn save_settings_cmd(
             let cur = load_settings(&base_cl);
             crate::reconcile_floating_widget_window(&h2, &cur, &base_cl);
         });
-        let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "settings-saved");
+        let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "settings-saved");
         let _ = saved;
     }
     crate::tray::refresh_tray(&app);
@@ -1891,7 +1977,7 @@ pub async fn cycle_proxy_mode_cmd(
     })
     .await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "proxy-mode");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "proxy-mode");
     Ok(saved)
 }
 
@@ -1913,7 +1999,7 @@ pub async fn set_floating_widget_visible_cmd(
         crate::reconcile_floating_widget_window(&h2, &cur, &base_cl);
     });
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "floating-widget");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "floating-widget");
     Ok(saved)
 }
 
@@ -1946,7 +2032,7 @@ pub async fn get_service_status_cmd() -> crate::service_client::ServiceStatusSna
 }
 
 #[tauri::command]
-pub async fn install_sparklex_service_cmd() -> Result<crate::service_client::ServiceStatusSnapshot, String> {
+pub async fn install_prismline_service_cmd() -> Result<crate::service_client::ServiceStatusSnapshot, String> {
     let base = app_data_dir();
     let base_for_op = base.clone();
     tokio::task::spawn_blocking(move || {
@@ -1958,7 +2044,7 @@ pub async fn install_sparklex_service_cmd() -> Result<crate::service_client::Ser
 }
 
 #[tauri::command]
-pub async fn uninstall_sparklex_service_cmd() -> Result<crate::service_client::ServiceStatusSnapshot, String> {
+pub async fn uninstall_prismline_service_cmd() -> Result<crate::service_client::ServiceStatusSnapshot, String> {
     let base = app_data_dir();
     let base_for_op = base.clone();
     tokio::task::spawn_blocking(move || {
@@ -2070,28 +2156,29 @@ pub async fn reorder_overrides_cmd(
 }
 
 #[tauri::command]
-pub fn preview_overrides_diff_cmd(
+pub async fn preview_overrides_diff_cmd(
     profile_id: Option<String>,
 ) -> Result<crate::overrides::OverrideDiffPreview, String> {
     let base = app_data_dir();
-    let pstore = load_profile_store(&base);
-    let pid = profile_id.or(pstore.active_id);
-    let raw_yaml = match pid.as_deref() {
-        Some(id) => {
-            let p = safe_profile_yaml_path(&base, id)?;
-            if crate::service_ipc::has_reparse_point_in_ancestry(&p) {
-                return Err("拒绝读取包含符号链接或重解析点的订阅文件".to_string());
+    tokio::task::spawn_blocking(move || {
+        let pstore = load_profile_store(&base);
+        let pid = profile_id.or(pstore.active_id);
+        let raw_yaml = match pid.as_deref() {
+            Some(id) => {
+                let p = safe_profile_yaml_path(&base, id)?;
+                read_regular_file_utf8_capped(
+                    &p,
+                    MAX_SUBSCRIPTION_BYTES,
+                    "订阅文件超过 16 MiB 上限",
+                    "订阅文件不是有效的 UTF-8 文本",
+                )?
             }
-            let meta = fs::symlink_metadata(&p)
-                .map_err(|e| format!("读取订阅文件元数据失败: {}", e))?;
-            if !meta.file_type().is_file() || meta.len() > MAX_SUBSCRIPTION_BYTES as u64 {
-                return Err("订阅文件非法或超过 16 MiB 上限".to_string());
-            }
-            fs::read_to_string(&p).map_err(|e| format!("读取订阅文件失败: {}", e))?
-        }
-        None => String::new(),
-    };
-    crate::overrides::preview_effective_overrides(&base, pid.as_deref(), &raw_yaml)
+            None => String::new(),
+        };
+        crate::overrides::preview_effective_overrides(&base, pid.as_deref(), &raw_yaml)
+    })
+    .await
+    .map_err(|e| format!("预览配置覆写任务异常: {}", e))?
 }
 
 #[tauri::command]
@@ -2123,7 +2210,7 @@ pub async fn save_override_rendered_yaml_cmd(
 }
 
 #[tauri::command]
-pub fn simulate_rule_match_cmd(
+pub async fn simulate_rule_match_cmd(
     host: Option<String>,
     ip: Option<String>,
     process: Option<String>,
@@ -2131,47 +2218,51 @@ pub fn simulate_rule_match_cmd(
     state: State<'_, AppState>,
 ) -> Result<crate::yaml_engine::RuleMatchResult, String> {
     let base = app_data_dir();
-    let settings = load_settings(&base);
-    let chains = load_chains(&base);
-    let rules = load_app_rules(&base);
-    let user_rules = load_user_rules(&base);
-    let store = load_profile_store(&base);
-    let raw = active_raw_yaml(&base, &store);
-    let overridden = crate::overrides::apply_active_overrides_to_yaml(
-        &base,
-        store.active_id.as_deref(),
-        raw.as_deref().unwrap_or(""),
-    )?
-    .0;
-    let pool_cfg = load_proxy_pool(&base);
-    let mux_cfg = load_link_aggregation_config(&base);
-    let overlay_cfg = load_overlay_mesh_config(&base);
     let active_rate_bindings = state.rate_limiter.active_ports_map();
-    let eff = if overridden.trim().is_empty() {
-        None
-    } else {
-        Some(overridden.as_str())
-    };
-    let built = build_runtime_yaml_with_extensions(
-        eff,
-        &settings,
-        &chains,
-        &rules,
-        &user_rules,
-        &active_rate_bindings,
-        Some(&pool_cfg),
-        Some(&mux_cfg),
-        Some(&overlay_cfg),
-    )?;
-    crate::yaml_engine::simulate_rule_match(
-        &built.yaml_text,
-        &crate::yaml_engine::RuleMatchQuery {
-            host,
-            ip,
-            process,
-            dst_port,
-        },
-    )
+    tokio::task::spawn_blocking(move || {
+        let settings = load_settings(&base);
+        let chains = load_chains(&base);
+        let rules = load_app_rules(&base);
+        let user_rules = load_user_rules(&base);
+        let store = load_profile_store(&base);
+        let raw = active_raw_yaml(&base, &store);
+        let overridden = crate::overrides::apply_active_overrides_to_yaml(
+            &base,
+            store.active_id.as_deref(),
+            raw.as_deref().unwrap_or(""),
+        )?
+        .0;
+        let pool_cfg = load_proxy_pool(&base);
+        let mux_cfg = load_link_aggregation_config(&base);
+        let overlay_cfg = load_overlay_mesh_config(&base);
+        let eff = if overridden.trim().is_empty() {
+            None
+        } else {
+            Some(overridden.as_str())
+        };
+        let built = build_runtime_yaml_with_extensions(
+            eff,
+            &settings,
+            &chains,
+            &rules,
+            &user_rules,
+            &active_rate_bindings,
+            Some(&pool_cfg),
+            Some(&mux_cfg),
+            Some(&overlay_cfg),
+        )?;
+        crate::yaml_engine::simulate_rule_match(
+            &built.yaml_text,
+            &crate::yaml_engine::RuleMatchQuery {
+                host,
+                ip,
+                process,
+                dst_port,
+            },
+        )
+    })
+    .await
+    .map_err(|e| format!("规则命中模拟任务异常: {}", e))?
 }
 
 #[tauri::command]
@@ -2201,6 +2292,76 @@ pub fn set_url_scheme_enabled_cmd(enabled: bool) -> Result<crate::url_scheme::Ur
 }
 
 #[tauri::command]
+pub async fn download_and_verify_mihomo_cmd(
+    download_url: String,
+    asset_name: String,
+    expected_sha256: Option<String>,
+    checksum_url: Option<String>,
+    use_proxy: bool,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let base = app_data_dir();
+    let initial_settings = load_settings(&base);
+    let proxy_port = if use_proxy {
+        Some(initial_settings.mixed_port)
+    } else {
+        None
+    };
+
+    // Stage, verify authoritative SHA256, inspect ZIP, and run PE/-v/-t smoke checks
+    // BEFORE stopping the live core (keeps `use_proxy` alive and avoids downtime on failure).
+    let staged = crate::mihomo::stage_and_verify_mihomo(
+        &base,
+        &download_url,
+        &asset_name,
+        expected_sha256.as_deref(),
+        checksum_url.as_deref(),
+        proxy_port,
+    )
+    .await?;
+
+    let _tx = state.tx_lock.lock().await;
+    let mut settings = load_settings(&base);
+    let was_running = state.mihomo.status(&base, &settings).running;
+    if was_running {
+        stop_core_unlocked(&base, &state).await?;
+    }
+    if let Err(err) = crate::mihomo::swap_staged_mihomo_binary(&base, &staged.staged_exe) {
+        if was_running {
+            let _ = start_core_unlocked(&base, &state).await;
+        }
+        return Err(err);
+    }
+    let cleared_custom_path = settings
+        .mihomo_path
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if cleared_custom_path {
+        settings.mihomo_path = None;
+        save_settings(&base, &settings)?;
+    }
+    if was_running {
+        start_core_unlocked(&base, &state)
+            .await
+            .map_err(|e| format!("内核已更新至 {}，但重启失败: {}", staged.version_line, e))?;
+    }
+    if cleared_custom_path {
+        Ok(format!("{}（已切换至托管路径）", staged.version_line))
+    } else {
+        Ok(staged.version_line.clone())
+    }
+}
+
+#[tauri::command]
+pub async fn check_app_release_cmd(use_proxy: bool) -> Result<CoreReleaseCheck, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let proxy_port = if use_proxy { Some(settings.mixed_port) } else { None };
+    crate::mihomo::check_latest_app_release(env!("CARGO_PKG_VERSION"), proxy_port).await
+}
+
+#[tauri::command]
 pub fn get_font_inventory_cmd() -> FontInventory {
     let base = app_data_dir();
     let _ = ensure_dirs(&base);
@@ -2208,20 +2369,26 @@ pub fn get_font_inventory_cmd() -> FontInventory {
 }
 
 #[tauri::command]
-pub fn import_custom_font_cmd(
+pub async fn import_custom_font_cmd(
     source_path: String,
     family_hint: Option<String>,
 ) -> Result<CustomFontMeta, String> {
     let base = app_data_dir();
-    ensure_dirs(&base)?;
-    import_custom_font_file(&base, PathBuf::from(source_path).as_path(), family_hint.as_deref())
+    tokio::task::spawn_blocking(move || {
+        ensure_dirs(&base)?;
+        import_custom_font_file(&base, PathBuf::from(source_path).as_path(), family_hint.as_deref())
+    })
+    .await
+    .map_err(|e| format!("导入自定义字体任务异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn read_custom_font_data_url_cmd(font_id: String) -> Result<String, String> {
-    let clean_id = validate_safe_id(&font_id)?;
+pub async fn read_custom_font_data_url_cmd(font_id: String) -> Result<String, String> {
+    let clean_id = validate_safe_id(&font_id)?.to_string();
     let base = app_data_dir();
-    read_custom_font_data_url(&base, clean_id)
+    tokio::task::spawn_blocking(move || read_custom_font_data_url(&base, &clean_id))
+        .await
+        .map_err(|e| format!("读取自定义字体任务异常: {}", e))?
 }
 
 #[tauri::command]
@@ -2350,7 +2517,7 @@ pub async fn import_profile_yaml_cmd(
     )
     .await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-imported");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-imported");
     Ok(store)
 }
 
@@ -2372,7 +2539,8 @@ pub async fn import_profile_url_cmd(
     } else {
         None
     };
-    let (body, headers) = fetch_subscription_yaml(&state.download_client, &url, proxy_port).await?;
+    let blocked_ports = [settings.controller_port, settings.pac_port];
+    let (body, headers) = fetch_subscription_yaml(&url, proxy_port, &blocked_ports).await?;
     let store = import_profile_yaml_with_quota(
         &base,
         name,
@@ -2386,7 +2554,7 @@ pub async fn import_profile_url_cmd(
     )
     .await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-imported");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-imported");
     Ok(store)
 }
 
@@ -2427,10 +2595,19 @@ pub async fn export_profile_yaml_to_file_cmd(id: String, path: String) -> Result
 }
 
 #[tauri::command]
-pub fn get_profile_yaml_cmd(id: String) -> Result<String, String> {
+pub async fn get_profile_yaml_cmd(id: String) -> Result<String, String> {
     let base = app_data_dir();
-    let path = safe_profile_yaml_path(&base, &id)?;
-    fs::read_to_string(path).map_err(|e| format!("读取订阅 YAML 失败: {}", e))
+    tokio::task::spawn_blocking(move || {
+        let path = safe_profile_yaml_path(&base, &id)?;
+        read_regular_file_utf8_capped(
+            &path,
+            MAX_SUBSCRIPTION_BYTES,
+            "订阅文件超过 16 MiB 安全上限",
+            "订阅文件不是有效的 UTF-8 文本",
+        )
+    })
+    .await
+    .map_err(|e| format!("读取订阅 YAML 任务异常: {}", e))?
 }
 
 async fn save_profile_yaml_with_quota(
@@ -2518,7 +2695,7 @@ pub async fn save_profile_yaml_cmd(
     let base = app_data_dir();
     let store = save_profile_yaml_with_quota(&base, id, yaml_content, None, None, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-updated");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-updated");
     Ok(store)
 }
 
@@ -2575,7 +2752,7 @@ pub async fn activate_profile_cmd(
     let base = app_data_dir();
     let store = activate_profile_in_dir(&base, &id, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-activated");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-activated");
     Ok(store)
 }
 
@@ -2641,7 +2818,7 @@ pub async fn delete_profile_cmd(
     let base = app_data_dir();
     let store = delete_profile_in_dir(&base, &id, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-deleted");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-deleted");
     Ok(store)
 }
 
@@ -2669,7 +2846,8 @@ pub async fn update_profile_by_id_in_dir(
     } else {
         None
     };
-    let (body, headers) = fetch_subscription_yaml(&state.download_client, &url, proxy_port).await?;
+    let blocked_ports = [settings.controller_port, settings.pac_port];
+    let (body, headers) = fetch_subscription_yaml(&url, proxy_port, &blocked_ports).await?;
     let res = save_profile_yaml_with_quota(
         base,
         clean_id,
@@ -2693,7 +2871,7 @@ pub async fn update_profile_url_cmd(
     let base = app_data_dir();
     let store = update_profile_by_id_in_dir(&base, id, use_proxy, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-updated");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-updated");
     Ok(store)
 }
 
@@ -2732,7 +2910,7 @@ pub async fn reorder_profiles_cmd(
     let base = app_data_dir();
     let store = reorder_profiles_in_dir(&base, ordered_ids, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-reordered");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-reordered");
     Ok(store)
 }
 
@@ -2782,15 +2960,34 @@ pub async fn update_profile_info_cmd(
     }
     save_profile_store(&base, &store)?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-updated");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-updated");
     Ok(store)
 }
 
 #[tauri::command]
-pub fn get_runtime_yaml_cmd() -> Result<String, String> {
+pub async fn get_runtime_yaml_cmd() -> Result<String, String> {
     let base = app_data_dir();
-    fs::read_to_string(runtime_config_path(&base))
-        .map_err(|_| "尚未生成运行配置，请先导入订阅".to_string())
+    tokio::task::spawn_blocking(move || {
+        let path = runtime_config_path(&base);
+        if crate::service_ipc::has_reparse_point_in_ancestry(&path) {
+            return Err("拒绝读取包含符号链接或重解析点的运行配置".to_string());
+        }
+        read_regular_file_utf8_capped(
+            &path,
+            MAX_SUBSCRIPTION_BYTES,
+            "运行配置超过 16 MiB 安全上限",
+            "运行配置不是有效的 UTF-8 文本",
+        )
+        .map_err(|e| {
+            if !path.is_file() {
+                "尚未生成运行配置，请先导入订阅".to_string()
+            } else {
+                e
+            }
+        })
+    })
+    .await
+    .map_err(|e| format!("读取运行配置任务异常: {}", e))?
 }
 
 #[tauri::command]
@@ -2873,7 +3070,7 @@ pub async fn save_chain_cmd(
     let base = app_data_dir();
     let list = save_chain_in_dir(&base, chain, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "chain-saved");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "chain-saved");
     Ok(list)
 }
 
@@ -2919,7 +3116,7 @@ pub async fn delete_chain_cmd(
     let base = app_data_dir();
     let list = delete_chain_in_dir(&base, &id, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "chain-deleted");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "chain-deleted");
     Ok(list)
 }
 
@@ -3136,48 +3333,52 @@ pub async fn delete_user_rule_cmd(
 }
 
 #[tauri::command]
-pub fn preview_app_injected_rules_cmd() -> Result<Vec<String>, String> {
+pub async fn preview_app_injected_rules_cmd() -> Result<Vec<String>, String> {
     let base = app_data_dir();
-    let settings = load_settings(&base);
-    let store = load_profile_store(&base);
-    let chains = load_chains(&base);
-    let app_rules = load_app_rules(&base);
-    let user_rules = load_user_rules(&base);
-    let raw = active_raw_yaml(&base, &store);
+    tokio::task::spawn_blocking(move || {
+        let settings = load_settings(&base);
+        let store = load_profile_store(&base);
+        let chains = load_chains(&base);
+        let app_rules = load_app_rules(&base);
+        let user_rules = load_user_rules(&base);
+        let raw = active_raw_yaml(&base, &store);
 
-    let out = build_runtime_yaml_with_overrides(
-        raw.as_deref(),
-        &settings,
-        &chains,
-        &app_rules,
-        &user_rules,
-    )?;
-    let parsed: serde_yaml::Value = serde_yaml::from_str(&out.yaml_text)
-        .map_err(|e| format!("解析预览规则失败: {}", e))?;
-    let mut preview_lines = Vec::new();
-    if let Some(seq) = parsed
-        .as_mapping()
-        .and_then(|m| m.get(&serde_yaml::Value::String("rules".into())))
-        .and_then(|v| v.as_sequence())
-    {
-        for item in seq {
-            if let Some(line) = item.as_str() {
-                let upper = line.to_ascii_uppercase();
-                if upper.starts_with("PROCESS-")
-                    || upper.starts_with("AND,((PROCESS-")
-                    || upper.starts_with("IP-CIDR,127.0.0.0/8,DIRECT")
-                    || upper.starts_with("IP-CIDR6,::1/128,DIRECT")
-                    || upper.starts_with("DOMAIN,LOCALHOST,DIRECT")
-                    || (settings.app_split_enabled
-                        && settings.app_split_mode.eq_ignore_ascii_case("whitelist")
-                        && line == "MATCH,DIRECT")
-                {
-                    preview_lines.push(line.to_string());
+        let out = build_runtime_yaml_with_overrides(
+            raw.as_deref(),
+            &settings,
+            &chains,
+            &app_rules,
+            &user_rules,
+        )?;
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&out.yaml_text)
+            .map_err(|e| format!("解析预览规则失败: {}", e))?;
+        let mut preview_lines = Vec::new();
+        if let Some(seq) = parsed
+            .as_mapping()
+            .and_then(|m| m.get(&serde_yaml::Value::String("rules".into())))
+            .and_then(|v| v.as_sequence())
+        {
+            for item in seq {
+                if let Some(line) = item.as_str() {
+                    let upper = line.to_ascii_uppercase();
+                    if upper.starts_with("PROCESS-")
+                        || upper.starts_with("AND,((PROCESS-")
+                        || upper.starts_with("IP-CIDR,127.0.0.0/8,DIRECT")
+                        || upper.starts_with("IP-CIDR6,::1/128,DIRECT")
+                        || upper.starts_with("DOMAIN,LOCALHOST,DIRECT")
+                        || (settings.app_split_enabled
+                            && settings.app_split_mode.eq_ignore_ascii_case("whitelist")
+                            && line == "MATCH,DIRECT")
+                    {
+                        preview_lines.push(line.to_string());
+                    }
                 }
             }
         }
-    }
-    Ok(preview_lines)
+        Ok(preview_lines)
+    })
+    .await
+    .map_err(|e| format!("预览注入规则任务异常: {}", e))?
 }
 
 #[tauri::command]
@@ -3255,8 +3456,7 @@ async fn replay_saved_group_selections(
     }
 }
 
-pub async fn start_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStatus, String> {
-    let _tx = state.tx_lock.lock().await;
+async fn start_core_unlocked(base: &Path, state: &AppState) -> Result<CoreStatus, String> {
     let settings = load_settings(base);
     let was_running = state.mihomo.status(base, &settings).running;
     let apply_res = match apply_current_state_opts_unlocked(base, state, true).await {
@@ -3268,7 +3468,7 @@ pub async fn start_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStat
             state.mihomo.set_last_error(Some(err.clone()));
             state
                 .mihomo
-                .push_log(format!("[SparkleX] 启动前配置合成/校验失败: {}", err));
+                .push_log(format!("[Prismline] 启动前配置合成/校验失败: {}", err));
             return Err(err);
         }
     };
@@ -3283,8 +3483,10 @@ pub async fn start_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStat
     let mux_cfg = load_link_aggregation_config(base);
     let pool_cfg = load_proxy_pool(base);
     let overlay_cfg = load_overlay_mesh_config(base);
-    let _ = state.overlay_mesh.reconcile(base, &overlay_cfg).await;
-    let _ = reconcile_mux_for_apply(
+    if let Err(e) = state.overlay_mesh.reconcile(base, &overlay_cfg).await {
+        state.mihomo.push_log(format!("[Prismline] 启动同步异地组网失败: {}", e));
+    }
+    if let Err(e) = reconcile_mux_for_apply(
         base,
         &settings,
         &mux_cfg,
@@ -3292,10 +3494,18 @@ pub async fn start_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStat
         &pool_cfg,
         state,
     )
-    .await;
+    .await
+    {
+        state.mihomo.push_log(format!("[Prismline] 启动同步链路聚合失败: {}", e));
+    }
     reconcile_pac_and_sysproxy_in_dir(base, &settings, true, state).await;
     replay_saved_group_selections(base, &settings, state).await;
     Ok(state.mihomo.status(base, &settings))
+}
+
+pub async fn start_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStatus, String> {
+    let _tx = state.tx_lock.lock().await;
+    start_core_unlocked(base, state).await
 }
 
 #[tauri::command]
@@ -3306,12 +3516,11 @@ pub async fn start_core_cmd(
     let base = app_data_dir();
     let status = start_core_in_dir(&base, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "core-started");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "core-started");
     Ok(status)
 }
 
-pub async fn stop_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStatus, String> {
-    let _tx = state.tx_lock.lock().await;
+async fn stop_core_unlocked(base: &Path, state: &AppState) -> Result<CoreStatus, String> {
     let settings = load_settings(base);
     let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, false);
     state.pac_server.stop();
@@ -3323,6 +3532,11 @@ pub async fn stop_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStatu
     Ok(state.mihomo.status(base, &settings))
 }
 
+pub async fn stop_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStatus, String> {
+    let _tx = state.tx_lock.lock().await;
+    stop_core_unlocked(base, state).await
+}
+
 #[tauri::command]
 pub async fn stop_core_cmd(
     app: tauri::AppHandle,
@@ -3331,7 +3545,7 @@ pub async fn stop_core_cmd(
     let base = app_data_dir();
     let status = stop_core_in_dir(&base, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "core-stopped");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "core-stopped");
     Ok(status)
 }
 
@@ -3625,7 +3839,7 @@ pub async fn select_proxy_cmd(
     let base = app_data_dir();
     select_proxy_in_dir(&base, &group, &node, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "proxy-selected");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "proxy-selected");
     Ok(())
 }
 
@@ -3850,7 +4064,7 @@ pub fn launch_proxied_terminal_cmd() -> Result<String, String> {
         let ps_script = format!(
             "$env:HTTP_PROXY='{hp}'; $env:HTTPS_PROXY='{hp}'; $env:ALL_PROXY='{sp}'; $env:NO_PROXY='{np}'; \
              $env:http_proxy='{hp}'; $env:https_proxy='{hp}'; $env:all_proxy='{sp}'; $env:no_proxy='{np}'; \
-             Write-Host 'SparkleX 代理终端已就绪 ({hp})' -ForegroundColor Cyan",
+             Write-Host 'Prismline 代理终端已就绪 ({hp})' -ForegroundColor Cyan",
             hp = http_proxy,
             sp = socks_proxy,
             np = no_proxy
@@ -3993,10 +4207,12 @@ pub async fn execute_safe_repair_cmd(action_id: String) -> Result<RepairSnapshot
 }
 
 #[tauri::command]
-pub fn rollback_repair_snapshot_cmd(snapshot_id: String) -> Result<(), String> {
-    let clean_id = validate_safe_id(&snapshot_id)?;
+pub async fn rollback_repair_snapshot_cmd(snapshot_id: String) -> Result<(), String> {
+    let clean_id = validate_safe_id(&snapshot_id)?.to_string();
     let base = app_data_dir();
-    rollback_repair_snapshot(&base, clean_id)
+    tokio::task::spawn_blocking(move || rollback_repair_snapshot(&base, &clean_id))
+        .await
+        .map_err(|e| format!("回滚修复快照任务异常: {}", e))?
 }
 
 #[tauri::command]
@@ -4304,10 +4520,16 @@ pub fn export_diagnostic_bundle_in_dir(base: &Path, content: &str) -> Result<Str
         return Err("诊断包大小超出 16 MiB 安全限制".to_string());
     }
     let logs_dir = base.join("logs");
+    if crate::service_ipc::has_reparse_point_in_ancestry(&logs_dir) {
+        return Err("诊断日志目录包含符号链接或重解析点".to_string());
+    }
     fs::create_dir_all(&logs_dir).map_err(|e| format!("创建诊断日志目录失败: {}", e))?;
     let stamp = Utc::now().format("%Y%m%d-%H%M%S");
-    let filename = format!("sparklex-diagnostic-{}.log", stamp);
+    let filename = format!("prismline-diagnostic-{}.log", stamp);
     let target = logs_dir.join(&filename);
+    if crate::service_ipc::has_reparse_point_in_ancestry(&target) {
+        return Err("诊断日志文件路径包含符号链接或重解析点".to_string());
+    }
     atomic_write_str(&target, content)?;
     Ok(target.to_string_lossy().to_string())
 }
@@ -4458,7 +4680,11 @@ pub fn unwrap_subscription_deep_link(raw: &str) -> Option<String> {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if !lower.starts_with("clash://") && !lower.starts_with("mihomo://") {
+    if !lower.starts_with("prismline://")
+        && !lower.starts_with("clash://")
+        && !lower.starts_with("mihomo://")
+        && !lower.starts_with("sparklex://")
+    {
         return None;
     }
     let parsed = url::Url::parse(trimmed).ok()?;
@@ -4484,6 +4710,9 @@ fn read_regular_file_utf8_capped(
     utf8_err: &str,
 ) -> Result<String, String> {
     use std::io::Read;
+    if crate::service_ipc::has_reparse_point_in_ancestry(path) {
+        return Err("安全限制：拒绝导入包含符号链接或重解析点的路径".to_string());
+    }
     let sym_meta = fs::symlink_metadata(path).map_err(|e| format!("无法读取文件信息: {}", e))?;
     if sym_meta.file_type().is_symlink() {
         return Err("安全限制：不支持直接导入符号链接文件".to_string());
@@ -4650,9 +4879,11 @@ pub async fn import_local_backup_from_file_cmd(
 }
 
 #[tauri::command]
-pub fn export_diagnostic_bundle_cmd(content: String) -> Result<String, String> {
+pub async fn export_diagnostic_bundle_cmd(content: String) -> Result<String, String> {
     let base = app_data_dir();
-    export_diagnostic_bundle_in_dir(&base, &content)
+    tokio::task::spawn_blocking(move || export_diagnostic_bundle_in_dir(&base, &content))
+        .await
+        .map_err(|e| format!("导出诊断包任务异常: {}", e))?
 }
 
 #[tauri::command]
@@ -4680,9 +4911,12 @@ pub async fn read_custom_wallpaper_data_url_cmd(file_name: String) -> Result<Opt
 }
 
 #[tauri::command]
-pub fn export_local_backup_cmd(include_webdav_password: Option<bool>) -> Result<String, String> {
+pub async fn export_local_backup_cmd(include_webdav_password: Option<bool>) -> Result<String, String> {
     let base = app_data_dir();
-    build_backup_bundle(&base, include_webdav_password.unwrap_or(false))
+    let inc = include_webdav_password.unwrap_or(false);
+    tokio::task::spawn_blocking(move || build_backup_bundle(&base, inc))
+        .await
+        .map_err(|e| format!("导出备份任务异常: {}", e))?
 }
 
 async fn rollback_restored_backup(
@@ -4778,7 +5012,9 @@ async fn rollback_restored_backup(
     if restored_disk_ok {
         reconcile_pac_and_sysproxy_in_dir(base, old_settings, running_now, state).await;
         if crate::storage::is_live_app_dir(base) {
-            sync_launch_at_login(old_settings.launch_at_login);
+            if let Err(e) = sync_launch_at_login(base, old_settings.launch_at_login) {
+                state.mihomo.push_log(format!("[Prismline] 回滚开机自启失败: {}", e));
+            }
         }
     }
     if notes.is_empty() {
@@ -4879,7 +5115,9 @@ pub async fn restore_backup_with_rollback_in_dir(
         state.node_monitor.prune_removed_targets(&keep_ids);
     }
     if crate::storage::is_live_app_dir(base) {
-        sync_launch_at_login(restored.launch_at_login);
+        if let Err(e) = sync_launch_at_login(base, restored.launch_at_login) {
+            state.mihomo.push_log(format!("[Prismline] 恢复开机自启失败: {}", e));
+        }
     }
     Ok(restored)
 }
@@ -4910,7 +5148,7 @@ pub async fn import_local_backup_cmd(
         let cur = load_settings(&base_cl);
         crate::reconcile_floating_widget_window(&h2, &cur, &base_cl);
     });
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "backup-restored");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "backup-restored");
     Ok(res)
 }
 
@@ -4956,7 +5194,7 @@ pub async fn webdav_restore_backup_cmd(
         let cur = load_settings(&base_cl);
         crate::reconcile_floating_widget_window(&h2, &cur, &base_cl);
     });
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "backup-restored");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "backup-restored");
     Ok(res)
 }
 
@@ -5180,7 +5418,7 @@ pub async fn start_proxy_pool_engine_cmd(
     let _refresh_guard = TrayRefreshOnDrop(&app);
     let base = app_data_dir();
     let status = start_proxy_pool_engine_in_dir(&base, &state).await?;
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "proxy-pool-start");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "proxy-pool-start");
     Ok(status)
 }
 
@@ -5821,7 +6059,7 @@ async fn maybe_apply_node_monitor_auto_switch(
     {
         if let Some(handle) = app {
             crate::tray::refresh_tray(handle);
-            let _ = tauri::Emitter::emit(handle, "sparklex://state-changed", "node-monitor-switched");
+            let _ = tauri::Emitter::emit(handle, "prismline://state-changed", "node-monitor-switched");
         }
         let entry = MonitorSwitchLogEntry {
             ts_ms: now_ms,
@@ -6524,8 +6762,8 @@ rules:
             Some("示例机场")
         );
         assert_eq!(
-            parse_profile_title_header("My Sparkle Airport").as_deref(),
-            Some("My Sparkle Airport")
+            parse_profile_title_header("My Demo Profile").as_deref(),
+            Some("My Demo Profile")
         );
         assert_eq!(
             parse_content_disposition_filename("attachment; filename*=UTF-8''%E7%A4%BA%E4%BE%8B%E6%9C%BA%E5%9C%BA.yaml")

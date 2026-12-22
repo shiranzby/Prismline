@@ -923,6 +923,8 @@ export interface CoreReleaseCheck {
   releaseUrl: string
   downloadUrl?: string | null
   assetName?: string | null
+  assetSha256?: string | null
+  checksumUrl?: string | null
   hasUpdate: boolean
   channel: string
 }
@@ -1626,6 +1628,7 @@ export interface DnsQueryResponse {
 }
 
 export interface UrlSchemeStatus {
+  prismlineRegistered?: boolean
   clashRegistered: boolean
   mihomoRegistered: boolean
   registeredExe: string | null

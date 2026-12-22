@@ -1,6 +1,6 @@
 use chrono::Utc;
-use sparklex_lib::backup_webdav::{build_backup_bundle, FullBackupBundle};
-use sparklex_lib::commands::{
+use prismline_lib::backup_webdav::{build_backup_bundle, FullBackupBundle};
+use prismline_lib::commands::{
     activate_profile_in_dir, evaluate_node_monitor_switch_in_dir, get_proxies_snapshot_in_dir,
     restore_backup_with_rollback_in_dir, save_app_rule_in_dir, save_chain_in_dir,
     save_link_aggregation_config_in_dir, save_node_monitor_config_in_dir,
@@ -8,22 +8,22 @@ use sparklex_lib::commands::{
     select_proxy_in_dir, start_core_in_dir, start_proxy_pool_engine_in_dir, stop_core_in_dir,
     AppState,
 };
-use sparklex_lib::config_guard::validate_with_mihomo_binary_async;
-use sparklex_lib::mihomo::{select_proxy_node, test_proxy_delay};
-use sparklex_lib::models::{
+use prismline_lib::config_guard::validate_with_mihomo_binary_async;
+use prismline_lib::mihomo::{select_proxy_node, test_proxy_delay};
+use prismline_lib::models::{
     AppProxyRule, AppSettings, ChainedProxyRule, LinkAggregationConfig, LinkAggregationLeg,
     MatchKind, OverlayMeshConfig, ProfileMeta, ProxyPoolConfig, ProxyPoolEntry,
     RouteTarget, WebDavConfig,
 };
-use sparklex_lib::multipath_mux::MultipathMuxManager;
-use sparklex_lib::node_monitor::{MonitorPolicy, MonitorTargetConfig, NodeMonitorConfig};
-use sparklex_lib::overlay_mesh::OVERLAY_OUTBOUND_NAME;
-use sparklex_lib::storage::{
+use prismline_lib::multipath_mux::MultipathMuxManager;
+use prismline_lib::node_monitor::{MonitorPolicy, MonitorTargetConfig, NodeMonitorConfig};
+use prismline_lib::overlay_mesh::OVERLAY_OUTBOUND_NAME;
+use prismline_lib::storage::{
     atomic_write_str, ensure_dirs, is_live_app_dir, load_group_selections, load_settings,
     runtime_config_path, safe_profile_yaml_path, save_profile_store, save_settings,
 };
-use sparklex_lib::toolbox::{execute_safe_repair, rollback_repair_snapshot};
-use sparklex_lib::yaml_engine::build_runtime_yaml_with_extensions;
+use prismline_lib::toolbox::{execute_safe_repair, rollback_repair_snapshot};
+use prismline_lib::yaml_engine::build_runtime_yaml_with_extensions;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener as StdTcpListener};
@@ -45,9 +45,14 @@ fn real_mihomo_bin() -> String {
         }
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let p = PathBuf::from(local).join("SparkleX").join("bin").join("mihomo.exe");
-        if p.is_file() {
-            return p.to_string_lossy().to_string();
+        let local_path = PathBuf::from(local);
+        let prismline_bin = local_path.join("Prismline").join("bin").join("mihomo.exe");
+        if prismline_bin.is_file() {
+            return prismline_bin.to_string_lossy().to_string();
+        }
+        let legacy_bin = local_path.join("SparkleX").join("bin").join("mihomo.exe");
+        if legacy_bin.is_file() {
+            return legacy_bin.to_string_lossy().to_string();
         }
     }
     if let Some(path_var) = std::env::var_os("PATH") {
@@ -79,9 +84,11 @@ fn alloc_high_port(avoid: &HashSet<u16>) -> u16 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HostSnapshot {
     internet_settings: String,
-    run_sparklex: String,
+    run_keys: String,
+    url_scheme_classes: String,
     port_7890_owners: Vec<String>,
     live_dir_entries: BTreeMap<String, (u64, u64)>,
+    live_prismline_dir_entries: BTreeMap<String, (u64, u64)>,
 }
 
 fn query_reg_value(key: &str, value_name: Option<&str>) -> String {
@@ -160,6 +167,16 @@ fn snapshot_live_dir() -> BTreeMap<String, (u64, u64)> {
     map
 }
 
+fn snapshot_live_prismline_dir() -> BTreeMap<String, (u64, u64)> {
+    let mut map = BTreeMap::new();
+    let Ok(local) = std::env::var("LOCALAPPDATA") else {
+        return map;
+    };
+    let live = PathBuf::from(local).join("Prismline");
+    snapshot_dir_recursive(&live, &live, &mut map);
+    map
+}
+
 fn snapshot_host() -> HostSnapshot {
     let inet = format!(
         "{}|{}|{}|{}",
@@ -180,15 +197,30 @@ fn snapshot_host() -> HostSnapshot {
             Some("AutoConfigURL")
         )
     );
-    let run_key = query_reg_value(
-        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-        Some("SparkleX"),
+    let run_keys = format!(
+        "{}|{}",
+        query_reg_value(
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            Some("SparkleX"),
+        ),
+        query_reg_value(
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            Some("Prismline"),
+        ),
+    );
+    let url_scheme_classes = format!(
+        "{}|{}|{}",
+        query_reg_value(r"HKCU\Software\Classes\prismline\shell\open\command", None),
+        query_reg_value(r"HKCU\Software\Classes\clash\shell\open\command", None),
+        query_reg_value(r"HKCU\Software\Classes\mihomo\shell\open\command", None),
     );
     HostSnapshot {
         internet_settings: inet,
-        run_sparklex: run_key,
+        run_keys,
+        url_scheme_classes,
         port_7890_owners: query_port_7890_owners(),
         live_dir_entries: snapshot_live_dir(),
+        live_prismline_dir_entries: snapshot_live_prismline_dir(),
     }
 }
 
@@ -269,8 +301,12 @@ impl Drop for IsolatedHostGuard {
                 "宿主机 Internet Settings 被意外修改！"
             );
             assert_eq!(
-                self.before.run_sparklex, after.run_sparklex,
-                "宿主机 HKCU\\Run\\SparkleX 被意外修改！"
+                self.before.run_keys, after.run_keys,
+                "宿主机 HKCU\\Run\\{{SparkleX,Prismline}} 被意外修改！"
+            );
+            assert_eq!(
+                self.before.url_scheme_classes, after.url_scheme_classes,
+                "宿主机 HKCU\\Software\\Classes\\{{prismline,clash,mihomo}} 被意外修改！"
             );
             assert_eq!(
                 self.before.port_7890_owners, after.port_7890_owners,
@@ -279,6 +315,10 @@ impl Drop for IsolatedHostGuard {
             assert_eq!(
                 self.before.live_dir_entries, after.live_dir_entries,
                 "宿主机 %LOCALAPPDATA%\\SparkleX 被意外修改！"
+            );
+            assert_eq!(
+                self.before.live_prismline_dir_entries, after.live_prismline_dir_entries,
+                "宿主机 %LOCALAPPDATA%\\Prismline 被意外修改！"
             );
         }
     }
@@ -456,7 +496,7 @@ async fn spawn_socks5_stub() -> LoopbackServerHandle {
 
 fn seed_profile(base: &Path, id: &str, name: &str, yaml: &str) {
     atomic_write_str(&safe_profile_yaml_path(base, id).unwrap(), yaml).unwrap();
-    let mut store = sparklex_lib::storage::load_profile_store(base);
+    let mut store = prismline_lib::storage::load_profile_store(base);
     store.profiles.retain(|p| p.id != id);
     store.profiles.push(ProfileMeta {
         id: id.to_string(),
@@ -494,7 +534,7 @@ fn make_base_settings(mixed_port: u16, ctrl_port: u16, _echo_port: u16) -> AppSe
 }
 
 #[tokio::test]
-async fn it_01_shiran_profile_quick_switch_hot_reload_and_tolerant_profile_switch() {
+async fn it_01_profile_quick_switch_hot_reload_and_tolerant_profile_switch() {
     let guard = IsolatedHostGuard::new("it01");
     let base = guard.base();
     let state = &guard.state;
@@ -562,7 +602,7 @@ rules:
 "#,
         pa = node_a.port
     );
-    seed_profile(base, "p-shiran", "Shiran-Like", &yaml_a);
+    seed_profile(base, "p-demo", "Demo-Profile", &yaml_a);
     seed_profile(base, "p-alt", "Profile-B", &yaml_b);
 
     // Add chain referencing NODE-B (missing in Profile B)
@@ -1287,7 +1327,7 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
     let base = guard.base();
     let pipe_name = format!(r"\\.\pipe\sparklex-it-{}", Uuid::new_v4().simple());
     let token_path = base.join("service-token.key");
-    let svc_bin = env!("CARGO_BIN_EXE_sparklex-service");
+    let svc_bin = env!("CARGO_BIN_EXE_prismline");
 
     let child = Command::new(svc_bin)
         .args([
@@ -1302,18 +1342,18 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .expect("spawn standalone sparklex-service");
+        .expect("spawn unified prismline --standalone-pipe");
     let expected_pid = child.id();
     let _child_guard = ChildKillGuard(child);
 
     // Wait until standalone service creates token file and starts listening on the pipe (up to 5s)
     let mut token = String::new();
     for _ in 0..100 {
-        if let Ok(t) = sparklex_lib::service_ipc::load_token_file(&token_path) {
-            if sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+        if let Ok(t) = prismline_lib::service_ipc::load_token_file(&token_path) {
+            if prismline_lib::service_ipc::send_pipe_request_with_expected_pid(
                 &pipe_name,
                 &t,
-                sparklex_lib::service_ipc::ServiceRequest::Ping,
+                prismline_lib::service_ipc::ServiceRequest::Ping,
                 Some(expected_pid),
             )
             .await
@@ -1325,13 +1365,13 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(!token.is_empty(), "standalone sparklex-service pipe did not become ready");
+    assert!(!token.is_empty(), "unified prismline --standalone-pipe did not become ready");
 
     // 1. Mismatched expected PID must fail closed BEFORE sending token
-    let wrong_pid_err = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+    let wrong_pid_err = prismline_lib::service_ipc::send_pipe_request_with_expected_pid(
         &pipe_name,
         &token,
-        sparklex_lib::service_ipc::ServiceRequest::Ping,
+        prismline_lib::service_ipc::ServiceRequest::Ping,
         Some(expected_pid.wrapping_add(1)),
     )
     .await
@@ -1340,10 +1380,10 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
 
     // 2. Wrong token must be rejected as unauthorized AND omit service PID
     let wrong_tok = "0".repeat(64);
-    let unauth = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+    let unauth = prismline_lib::service_ipc::send_pipe_request_with_expected_pid(
         &pipe_name,
         &wrong_tok,
-        sparklex_lib::service_ipc::ServiceRequest::Ping,
+        prismline_lib::service_ipc::ServiceRequest::Ping,
         Some(expected_pid),
     )
     .await
@@ -1353,10 +1393,10 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
     assert_eq!(unauth.pid, None, "unauthorized response must not disclose service PID");
 
     // 3. Valid Ping & GetStatus return ok with matching service PID
-    let ping = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+    let ping = prismline_lib::service_ipc::send_pipe_request_with_expected_pid(
         &pipe_name,
         &token,
-        sparklex_lib::service_ipc::ServiceRequest::Ping,
+        prismline_lib::service_ipc::ServiceRequest::Ping,
         Some(expected_pid),
     )
     .await
@@ -1364,10 +1404,10 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
     assert!(ping.ok);
     assert_eq!(ping.pid, Some(expected_pid));
 
-    let status = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+    let status = prismline_lib::service_ipc::send_pipe_request_with_expected_pid(
         &pipe_name,
         &token,
-        sparklex_lib::service_ipc::ServiceRequest::GetStatus,
+        prismline_lib::service_ipc::ServiceRequest::GetStatus,
         Some(expected_pid),
     )
     .await
@@ -1379,10 +1419,10 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
     // 4. Arbitrary executable & outside-work config must be blocked by allowlist
     let dummy_cfg = base.join("work").join("runtime-config.yaml");
     atomic_write_str(&dummy_cfg, "mixed-port: 29999\n").unwrap();
-    let blocked = sparklex_lib::service_ipc::send_pipe_request(
+    let blocked = prismline_lib::service_ipc::send_pipe_request(
         &pipe_name,
         &token,
-        sparklex_lib::service_ipc::ServiceRequest::StartMihomo {
+        prismline_lib::service_ipc::ServiceRequest::StartMihomo {
             bin_path: r"C:\Windows\System32\cmd.exe".to_string(),
             config_path: dummy_cfg.to_string_lossy().to_string(),
             work_dir: base.join("work").to_string_lossy().to_string(),
@@ -1401,10 +1441,10 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
     atomic_write_str(&outside_cfg, "mixed-port: 29998\n").unwrap();
     let mihomo_bin = base.join("bin").join("mihomo.exe");
     atomic_write_str(&mihomo_bin, "stub").unwrap();
-    let outside_res = sparklex_lib::service_ipc::send_pipe_request(
+    let outside_res = prismline_lib::service_ipc::send_pipe_request(
         &pipe_name,
         &token,
-        sparklex_lib::service_ipc::ServiceRequest::StartMihomo {
+        prismline_lib::service_ipc::ServiceRequest::StartMihomo {
             bin_path: mihomo_bin.to_string_lossy().to_string(),
             config_path: outside_cfg.to_string_lossy().to_string(),
             work_dir: base.join("work").to_string_lossy().to_string(),
@@ -1416,10 +1456,10 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
 
     // 5. Invalid firewall ports (low and 65535) must be rejected without touching host firewall
     for bad_port in [80u16, 65535u16] {
-        let bad_fw = sparklex_lib::service_ipc::send_pipe_request(
+        let bad_fw = prismline_lib::service_ipc::send_pipe_request(
             &pipe_name,
             &token,
-            sparklex_lib::service_ipc::ServiceRequest::ApplyFirewallRule { port: bad_port },
+            prismline_lib::service_ipc::ServiceRequest::ApplyFirewallRule { port: bad_port },
         )
         .await
         .unwrap();
@@ -1430,11 +1470,11 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
     {
         use tokio::net::windows::named_pipe::ClientOptions;
         let mut raw_client = ClientOptions::new().open(&pipe_name).unwrap();
-        let bad_len = ((sparklex_lib::service_ipc::MAX_IPC_FRAME_BYTES as u32) + 1).to_be_bytes();
+        let bad_len = ((prismline_lib::service_ipc::MAX_IPC_FRAME_BYTES as u32) + 1).to_be_bytes();
         let _ = raw_client.write_all(&bad_len).await;
         let _ = raw_client.flush().await;
-        if let Ok(resp_raw) = sparklex_lib::service_ipc::read_frame(&mut raw_client).await {
-            let parsed: sparklex_lib::service_ipc::ServiceResponse =
+        if let Ok(resp_raw) = prismline_lib::service_ipc::read_frame(&mut raw_client).await {
+            let parsed: prismline_lib::service_ipc::ServiceResponse =
                 serde_json::from_slice(&resp_raw).unwrap();
             assert!(!parsed.ok);
             assert_eq!(parsed.pid, None, "oversized frame error must not leak PID");
@@ -1444,21 +1484,21 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
         use tokio::net::windows::named_pipe::ClientOptions;
         let mut raw_client = ClientOptions::new().open(&pipe_name).unwrap();
         let garbage = b"{not-json";
-        sparklex_lib::service_ipc::write_frame(&mut raw_client, garbage)
+        prismline_lib::service_ipc::write_frame(&mut raw_client, garbage)
             .await
             .unwrap();
-        let resp_raw = sparklex_lib::service_ipc::read_frame(&mut raw_client)
+        let resp_raw = prismline_lib::service_ipc::read_frame(&mut raw_client)
             .await
             .unwrap();
-        let parsed: sparklex_lib::service_ipc::ServiceResponse =
+        let parsed: prismline_lib::service_ipc::ServiceResponse =
             serde_json::from_slice(&resp_raw).unwrap();
         assert!(!parsed.ok);
         assert_eq!(parsed.pid, None, "malformed JSON error must not leak PID");
     }
-    let still_alive = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+    let still_alive = prismline_lib::service_ipc::send_pipe_request_with_expected_pid(
         &pipe_name,
         &token,
-        sparklex_lib::service_ipc::ServiceRequest::Ping,
+        prismline_lib::service_ipc::ServiceRequest::Ping,
         Some(expected_pid),
     )
     .await
@@ -1479,10 +1519,10 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
         ),
     )
     .unwrap();
-    let started = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+    let started = prismline_lib::service_ipc::send_pipe_request_with_expected_pid(
         &pipe_name,
         &token,
-        sparklex_lib::service_ipc::ServiceRequest::StartMihomo {
+        prismline_lib::service_ipc::ServiceRequest::StartMihomo {
             bin_path: mihomo_bin.to_string_lossy().to_string(),
             config_path: dummy_cfg.to_string_lossy().to_string(),
             work_dir: base.join("work").to_string_lossy().to_string(),
@@ -1493,14 +1533,382 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
     .unwrap();
     assert!(started.ok, "StartMihomo failed: {:?}", started.error);
     assert_eq!(started.mihomo_running, Some(true));
-    let stopped = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+    let stopped = prismline_lib::service_ipc::send_pipe_request_with_expected_pid(
         &pipe_name,
         &token,
-        sparklex_lib::service_ipc::ServiceRequest::StopMihomo,
+        prismline_lib::service_ipc::ServiceRequest::StopMihomo,
         Some(expected_pid),
     )
     .await
     .unwrap();
     assert!(stopped.ok);
     assert_eq!(stopped.mihomo_running, Some(false));
+}
+
+#[tokio::test]
+async fn it_08_wave8_wave9_overrides_simulator_dns_urlscheme_and_updater_guards() {
+    let guard = IsolatedHostGuard::new("it08-wave8-9");
+    let base = guard.base();
+    ensure_dirs(base).unwrap();
+
+    // 1. YAML override CRUD + diff preview + merge + backup_webdav roundtrip
+    let ov_item = prismline_lib::overrides::OverrideItem {
+        id: "ov-it08".to_string(),
+        name: "IT08 LAN Bypass".to_string(),
+        kind: prismline_lib::overrides::OverrideKind::Yaml,
+        scope: prismline_lib::overrides::OverrideScope::Global,
+        profile_id: None,
+        enabled: true,
+        order: 0,
+        updated_at: Utc::now().to_rfc3339(),
+        last_error: None,
+    };
+    let ov_yaml = "+rules:\n  - DOMAIN-SUFFIX,internal.example,DIRECT\n";
+    let store = prismline_lib::overrides::save_override(base, ov_item, ov_yaml).unwrap();
+    assert_eq!(store.items.len(), 1);
+
+    let base_yaml = "mixed-port: 17890\nrules:\n  - RULE-SET,ads,REJECT\n  - MATCH,PROXY\n";
+    let diff = prismline_lib::overrides::preview_effective_overrides(base, None, base_yaml).unwrap();
+    assert!(!diff.applied_ids.is_empty(), "override diff should apply ov-it08");
+    assert!(diff.diff.contains("internal.example"), "override diff should show rule injection");
+    let (merged, applied, skipped) = prismline_lib::overrides::apply_active_overrides_to_yaml(base, None, base_yaml).unwrap();
+    assert_eq!(applied, vec!["ov-it08".to_string()]);
+    assert!(skipped.is_empty());
+    assert!(merged.contains("internal.example"));
+
+    let backup_json = build_backup_bundle(base, false).unwrap();
+    let parsed_backup: FullBackupBundle = serde_json::from_str(&backup_json).unwrap();
+    assert_eq!(parsed_backup.overrides.as_ref().unwrap().items.len(), 1);
+    assert!(parsed_backup.override_files.contains_key("ov-it08"));
+
+    // Restore into a second isolated dir and confirm override survives
+    let restore_dir = base.join("restore-target");
+    ensure_dirs(&restore_dir).unwrap();
+    let _ = prismline_lib::backup_webdav::restore_backup_bundle_with_policy(&restore_dir, &backup_json, true).unwrap();
+    let restored_store = prismline_lib::overrides::load_overrides_store(&restore_dir);
+    assert_eq!(restored_store.items.len(), 1);
+
+    // 2. simulate_rule_match against merged YAML (checks match + dynamic skip counter)
+    let sim = prismline_lib::yaml_engine::simulate_rule_match(
+        &merged,
+        &prismline_lib::yaml_engine::RuleMatchQuery {
+            host: Some("git.internal.example".to_string()),
+            ip: None,
+            process: None,
+            dst_port: Some(443),
+        },
+    )
+    .unwrap();
+    assert!(sim.matched);
+    assert_eq!(sim.target.as_deref(), Some("DIRECT"));
+
+    let sim_skip = prismline_lib::yaml_engine::simulate_rule_match(
+        &merged,
+        &prismline_lib::yaml_engine::RuleMatchQuery {
+            host: Some("unmatched.example".to_string()),
+            ip: None,
+            process: None,
+            dst_port: None,
+        },
+    )
+    .unwrap();
+    assert!(sim_skip.matched);
+    assert_eq!(sim_skip.target.as_deref(), Some("PROXY"));
+    assert_eq!(sim_skip.skipped_dynamic_rules, 1);
+
+    // 3. query_mihomo_dns validation rejects bad inputs & unreachable stopped controller
+    let mut settings = load_settings(base);
+    settings.controller_port = alloc_high_port(&HashSet::new());
+    assert!(prismline_lib::mihomo::validate_dns_qtype("ANY").is_err());
+    assert!(prismline_lib::mihomo::validate_dns_query_name("bad domain!").is_err());
+    let dns_err = prismline_lib::mihomo::query_mihomo_dns(
+        &guard.state.mihomo.http_client,
+        &settings,
+        "example.com",
+        "A",
+    )
+    .await;
+    assert!(dns_err.is_err());
+
+    // 4. url_scheme hard-refuses writes under isolated dir
+    let st = prismline_lib::url_scheme::get_url_scheme_status(base);
+    assert!(!st.can_manage, "isolated dir must never allow URL scheme writes");
+    assert!(prismline_lib::url_scheme::set_url_scheme_enabled(base, true).is_err());
+    assert!(prismline_lib::url_scheme::set_url_scheme_enabled(base, false).is_err());
+
+    // 5. updater URL & ZIP CD hardening guards
+    assert!(prismline_lib::mihomo::parse_github_release_download_url(
+        "https://github.com/evil/mihomo/releases/download/v1.0.0/mihomo.zip",
+        "MetaCubeX/mihomo"
+    )
+    .is_err());
+    assert!(prismline_lib::mihomo::parse_github_release_download_url(
+        "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.10/mihomo-windows-amd64.zip",
+        "MetaCubeX/mihomo"
+    )
+    .is_ok());
+
+    // 6. Portable mode precedence: SPARKLEX_DATA_DIR overrides <exe_dir>/portable.flag + data/
+    let fake_exe_dir = base.join("portable-app");
+    fs::create_dir_all(fake_exe_dir.join("data")).unwrap();
+    atomic_write_str(&fake_exe_dir.join("portable.flag"), "1").unwrap();
+    let env_dir = base.join("env-override");
+    let (resolved_env, is_port_env) = prismline_lib::storage::resolve_data_dir_with(
+        Some(env_dir.clone()),
+        Some(&fake_exe_dir),
+        Some(base.join("local-app-data")),
+        Some(base.join("home")),
+    );
+    assert_eq!(resolved_env, env_dir);
+    assert!(!is_port_env);
+    let (resolved_port, is_port) = prismline_lib::storage::resolve_data_dir_with(
+        None,
+        Some(&fake_exe_dir),
+        Some(base.join("local-app-data")),
+        Some(base.join("home")),
+    );
+    assert_eq!(resolved_port, fake_exe_dir.join("data"));
+    assert!(is_port);
+}
+
+#[tokio::test]
+async fn it_09_prismline_migration_env_compat_and_legacy_backup_roundtrip() {
+    let guard = IsolatedHostGuard::new("it09-prismline-brand");
+    let base = guard.base();
+
+    // 1. Non-destructive legacy SparkleX -> Prismline migration
+    let legacy = base.join("legacy-sparklex");
+    let target = base.join("new-prismline");
+    fs::create_dir_all(legacy.join("profiles")).unwrap();
+    fs::create_dir_all(legacy.join("logs")).unwrap();
+    fs::create_dir_all(legacy.join("cache")).unwrap();
+    fs::create_dir_all(legacy.join("work")).unwrap();
+    fs::write(legacy.join("instance.lock"), b"lock").unwrap();
+    fs::write(legacy.join("system-proxy-lease.json"), b"{}").unwrap();
+    fs::write(legacy.join("profiles").join("legacy.yaml"), b"mixed-port: 17890\n").unwrap();
+    let mut legacy_settings = load_settings(&legacy);
+    legacy_settings.brand_name = "SparkleX".into();
+    legacy_settings.webdav.backup_path = "SparkleX".into();
+    save_settings(&legacy, &legacy_settings).unwrap();
+
+    let did_migrate =
+        prismline_lib::storage::maybe_migrate_from_legacy_sparklex_dir(&target, &legacy).unwrap();
+    assert!(did_migrate);
+    assert!(target.join(".migrated-from-sparklex").is_file());
+    assert!(target.join("profiles").join("legacy.yaml").is_file());
+    assert!(!target.join("instance.lock").exists());
+    assert!(!target.join("logs").exists());
+    assert!(!target.join("work").exists());
+    assert!(!target.join("cache").exists());
+    assert!(!target.join("system-proxy-lease.json").exists());
+    // Legacy source directory remains 100% untouched
+    assert_eq!(load_settings(&legacy).brand_name, "SparkleX");
+    assert!(legacy.join("instance.lock").is_file());
+    // Default brand upgraded, WebDAV remote path preserved
+    let migrated_settings = load_settings(&target);
+    assert_eq!(migrated_settings.brand_name, "Prismline");
+    assert_eq!(migrated_settings.webdav.backup_path, "SparkleX");
+    // Second run is a no-op
+    assert!(!prismline_lib::storage::maybe_migrate_from_legacy_sparklex_dir(&target, &legacy).unwrap());
+
+    // 2. Legacy SparkleX FullBackupBundle restore compatibility
+    assert!(prismline_lib::backup_webdav::validate_backup_filename("sparklex-backup-20261219.json").is_ok());
+    assert!(prismline_lib::backup_webdav::validate_backup_filename("prismline-backup-20261222.json").is_ok());
+    let backup_json = build_backup_bundle(&legacy, false).unwrap();
+    let restore_target = base.join("restore-legacy");
+    ensure_dirs(&restore_target).unwrap();
+    let _ = prismline_lib::backup_webdav::restore_backup_bundle_with_policy(
+        &restore_target,
+        &backup_json,
+        true,
+    )
+    .unwrap();
+    assert_eq!(load_settings(&restore_target).webdav.backup_path, "SparkleX");
+
+    // 3. Deep-link unwrapping accepts prismline://, clash://, mihomo://, and transitional sparklex://
+    for scheme in ["prismline", "clash", "mihomo", "sparklex"] {
+        let link = format!("{scheme}://install-config?url=https%3A%2F%2Fexample.com%2Fsub.yaml");
+        assert_eq!(
+            prismline_lib::commands::unwrap_subscription_deep_link(&link).as_deref(),
+            Some("https://example.com/sub.yaml"),
+            "deep link scheme {scheme}:// should be accepted"
+        );
+    }
+
+    // 4. Default resolution uses Prismline while env override takes precedence
+    let fake_exe = base.join("app-dir");
+    fs::create_dir_all(&fake_exe).unwrap();
+    let env_dir = base.join("env-dir");
+    let (def_dir, def_port) = prismline_lib::storage::resolve_data_dir_with(
+        None,
+        Some(&fake_exe),
+        Some(base.join("local")),
+        Some(base.join("home")),
+    );
+    assert_eq!(def_dir, base.join("local").join("Prismline"));
+    assert!(!def_port);
+    let (env_resolved, env_port) = prismline_lib::storage::resolve_data_dir_with(
+        Some(env_dir.clone()),
+        Some(&fake_exe),
+        Some(base.join("local")),
+        Some(base.join("home")),
+    );
+    assert_eq!(env_resolved, env_dir);
+    assert!(!env_port);
+}
+
+#[tokio::test]
+async fn it_10_explicit_proxy_probe_from_self_process_routes_through_proxy_in_rule_mode() {
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let guard = IsolatedHostGuard::new("it10-self-probe-routing");
+    let base = guard.base();
+    let work_dir = base.join("work");
+    fs::create_dir_all(&work_dir).unwrap();
+
+    let node = spawn_socks5_stub().await;
+    let echo = spawn_http_echo_server().await;
+
+    let mut used = HashSet::new();
+    let mixed_port = alloc_high_port(&used);
+    used.insert(mixed_port);
+    let ctrl_port = alloc_high_port(&used);
+
+    let mut settings = make_base_settings(mixed_port, ctrl_port, echo.port);
+    settings.engine_mode = prismline_lib::models::EngineMode::RuleInject;
+    settings.app_split_enabled = true;
+    settings.app_split_mode = "auto".to_string();
+
+    let dummy_rules = vec![AppProxyRule {
+        id: "r-dummy".into(),
+        name: "DummyDirect".into(),
+        enabled: true,
+        match_kind: MatchKind::ProcessName,
+        match_value: "dummy-direct-app.exe".into(),
+        target: RouteTarget::Direct,
+        ..Default::default()
+    }];
+
+    let profile_yaml = format!(
+        r#"
+proxies:
+  - name: "NODE-PROBE"
+    type: socks5
+    server: 127.0.0.1
+    port: {np}
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "NODE-PROBE"
+rules:
+  - MATCH,PROXY
+"#,
+        np = node.port
+    );
+
+    let empty_rate_ports = HashMap::new();
+    let out = build_runtime_yaml_with_extensions(
+        Some(&profile_yaml),
+        &settings,
+        &[],
+        &dummy_rules,
+        &[],
+        &empty_rate_ports,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        !out.yaml_text.contains("PROCESS-NAME,prismline.exe,DIRECT"),
+        "runtime config must not emit unconditional PROCESS-NAME,prismline.exe,DIRECT"
+    );
+
+    // Substitute the current test executable name into the TUN-scoped guard rule to verify
+    // real Mihomo accepts `AND,((IN-TYPE,TUN),(PROCESS-NAME,...)),DIRECT` AND still routes
+    // explicit mixed-port HTTP proxy requests from THIS process through `MATCH,PROXY`.
+    let current_exe_name = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .expect("current test executable name");
+    let tun_self_rule = format!(
+        "- AND,((IN-TYPE,TUN),(PROCESS-NAME,{})),DIRECT",
+        current_exe_name
+    );
+    let patched_yaml = out.yaml_text.replacen(
+        "- DOMAIN,localhost,DIRECT",
+        &format!("- DOMAIN,localhost,DIRECT\n{}", tun_self_rule),
+        1,
+    );
+    assert!(
+        patched_yaml.contains(&tun_self_rule),
+        "failed to inject TUN-scoped self-process rule for test verification"
+    );
+
+    let cfg_path = runtime_config_path(base);
+    atomic_write_str(&cfg_path, &patched_yaml).unwrap();
+
+    let mihomo_bin = real_mihomo_bin();
+    validate_with_mihomo_binary_async(
+        PathBuf::from(&mihomo_bin),
+        work_dir.clone(),
+        cfg_path.clone(),
+    )
+        .await
+        .expect("real mihomo -t should accept TUN-scoped self-process guard rule");
+
+    let child = Command::new(&mihomo_bin)
+        .args(["-d"])
+        .arg(&work_dir)
+        .args(["-f"])
+        .arg(&cfg_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("failed to spawn isolated mihomo");
+    let _child_guard = KillOnDrop(child);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if TcpStream::connect(("127.0.0.1", mixed_port)).await.is_ok() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "isolated mihomo did not start listening on mixed_port {}",
+            mixed_port
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{}", mixed_port)).unwrap())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    let probe_url = format!("http://echo.sparklex.test:{}/", echo.port);
+    let resp = client
+        .get(&probe_url)
+        .send()
+        .await
+        .expect("explicit proxy request via isolated mihomo should succeed");
+    assert_eq!(resp.status().as_u16(), 200);
+    let body = resp.text().await.unwrap();
+    assert_eq!(body, "sparklex-loopback-ok");
+    assert!(
+        node.hits.load(Ordering::SeqCst) >= 1,
+        "expected SOCKS5 proxy stub to be hit in rule mode (got 0 hits — bypassed DIRECT!)"
+    );
+    assert!(
+        echo.hits.load(Ordering::SeqCst) >= 1,
+        "expected loopback HTTP echo server to be hit via proxy"
+    );
 }

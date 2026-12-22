@@ -18,6 +18,7 @@ pub mod probe_worker;
 pub mod proxy_pool;
 pub mod rate_limiter;
 pub mod service_client;
+pub mod service_host;
 pub mod service_ipc;
 pub mod socks5_udp;
 pub mod startup;
@@ -158,7 +159,7 @@ pub fn reconcile_floating_widget_window(
         FLOATING_WIDGET_LABEL,
         tauri::WebviewUrl::App("index.html?window=floating-widget".into()),
     )
-    .title("SparkleX 悬浮窗")
+    .title("Prismline 悬浮窗")
     .inner_size(220.0, 64.0)
     .resizable(false)
     .decorations(false)
@@ -220,10 +221,23 @@ pub fn run() {
         }
         let msg =
             startup::format_low_integrity_message(exe_path.as_deref(), log_file.as_deref());
-        startup::show_fatal_error_dialog("SparkleX 受限权限拦截", &msg);
+        startup::show_fatal_error_dialog("Prismline 受限权限拦截", &msg);
         std::process::exit(1);
     }
     let is_isolated_data_dir = storage::is_isolated_data_dir(&base_dir);
+    if !is_isolated_data_dir && !storage::is_portable_mode() {
+        match storage::migrate_legacy_data_dir_if_needed(&base_dir) {
+            Ok(true) => startup::append_startup_log(
+                &base_dir,
+                "migrated configuration non-destructively from legacy SparkleX data dir",
+            ),
+            Ok(false) => {}
+            Err(e) => startup::append_startup_log(
+                &base_dir,
+                &format!("legacy SparkleX data dir migration skipped/failed: {}", e),
+            ),
+        }
+    }
     let _isolated_instance_lock = if is_isolated_data_dir {
         match storage::acquire_instance_lock(&base_dir) {
             Ok(Some(file)) => Some(file),
@@ -299,7 +313,7 @@ pub fn run() {
                         *guard = Some(link.clone());
                     }
                 }
-                let _ = app.emit("sparklex://deep-link-import", link);
+                let _ = app.emit("prismline://deep-link-import", link);
             }
         }));
     }
@@ -310,7 +324,7 @@ pub fn run() {
         .setup(move |app| {
             is_primary_for_setup.store(true, std::sync::atomic::Ordering::Release);
             startup::cleanup_stale_recovery_dirs(&base_for_setup, std::process::id());
-            // Clean up only orphan SparkleX-managed <base>/bin/mihomo.exe and stale system proxy leases from a prior crash.
+            // Clean up only orphan Prismline-managed <base>/bin/mihomo.exe and stale system proxy leases from a prior crash.
             startup::reap_orphan_managed_mihomo_in_dir(&base_for_setup);
             let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(
                 &base_for_setup,
@@ -372,7 +386,7 @@ pub fn run() {
                     }
                     if updated_any {
                         tray::refresh_tray(&app_handle_for_sub);
-                        let _ = app_handle_for_sub.emit("sparklex://state-changed", "profile-auto-updated");
+                        let _ = app_handle_for_sub.emit("prismline://state-changed", "profile-auto-updated");
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(600)).await;
                 }
@@ -424,11 +438,11 @@ pub fn run() {
                             state.pac_server.stop();
                             tray::refresh_tray(&app_handle_for_conn);
                             let _ = app_handle_for_conn
-                                .emit("sparklex://state-changed", "core-stopped");
+                                .emit("prismline://state-changed", "core-stopped");
                         } else if !was_running && running {
                             tray::refresh_tray(&app_handle_for_conn);
                             let _ = app_handle_for_conn
-                                .emit("sparklex://state-changed", "core-started");
+                                .emit("prismline://state-changed", "core-started");
                         }
                         was_running = running;
                         (settings, running)
@@ -490,7 +504,7 @@ pub fn run() {
                     }
                     tray::refresh_tray(&app_handle_core);
                     let _ = app_handle_core
-                        .emit("sparklex://state-changed", "auto-start-core");
+                        .emit("prismline://state-changed", "auto-start-core");
                 }
             });
 
@@ -510,7 +524,7 @@ pub fn run() {
                         })
                         .await;
                         tray::refresh_tray(&app);
-                        let _ = app.emit("sparklex://state-changed", "floating-widget-closed");
+                        let _ = app.emit("prismline://state-changed", "floating-widget-closed");
                     });
                     return;
                 }
@@ -661,8 +675,8 @@ pub fn run() {
             commands::show_main_window_cmd,
             commands::cycle_proxy_mode_cmd,
             commands::get_service_status_cmd,
-            commands::install_sparklex_service_cmd,
-            commands::uninstall_sparklex_service_cmd,
+            commands::install_prismline_service_cmd,
+            commands::uninstall_prismline_service_cmd,
             commands::list_overrides_cmd,
             commands::get_override_content_cmd,
             commands::save_override_cmd,
@@ -675,6 +689,8 @@ pub fn run() {
             commands::query_mihomo_dns_cmd,
             commands::get_url_scheme_status_cmd,
             commands::set_url_scheme_enabled_cmd,
+            commands::download_and_verify_mihomo_cmd,
+            commands::check_app_release_cmd,
         ]);
 
     match builder.build(tauri::generate_context!()) {
@@ -701,11 +717,11 @@ pub fn run() {
             startup::append_startup_log(&base_dir, &format!("FATAL builder.build failed: {}", err));
             let log_file = startup::startup_log_path(&base_dir);
             let dialog_body = format!(
-                "SparkleX 无法启动：\n\n{}\n\n诊断日志已写入：\n{}",
+                "Prismline 无法启动：\n\n{}\n\n诊断日志已写入：\n{}",
                 err,
                 log_file.display()
             );
-            startup::show_fatal_error_dialog("SparkleX 启动失败", &dialog_body);
+            startup::show_fatal_error_dialog("Prismline 启动失败", &dialog_body);
             std::process::exit(1);
         }
     }

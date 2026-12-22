@@ -337,7 +337,7 @@ export function LinkAggregationPage() {
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-semibold text-[var(--ink)]">
-                  多网卡链路聚合（HypoMux 级调度）
+                  多网卡链路聚合（多路径调度）
                 </h2>
                 <span
                   data-testid="mux-status-badge"

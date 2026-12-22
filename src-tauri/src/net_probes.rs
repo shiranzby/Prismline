@@ -449,7 +449,7 @@ pub async fn probe_target_latency(
     let mut builder = Client::builder()
         .redirect(Policy::none())
         .timeout(Duration::from_millis(5000))
-        .user_agent("SparkleX-Probe/1.0");
+        .user_agent("Prismline-Probe/1.0");
     if via_proxy {
         let proxy = Proxy::all(format!("http://127.0.0.1:{}", mixed_port))
             .map_err(|e| format!("构造代理客户端失败: {}", e))?;
@@ -1132,7 +1132,7 @@ mod tests {
         assert!(!hj_same_16);
 
         let (_, _, hj_mismatch, _) =
-            evaluate_dns_hijack(&["183.2.172.42".into()], &["140.82.114.4".into()]);
+            evaluate_dns_hijack(&["198.51.100.42".into()], &["203.0.113.4".into()]);
         assert!(hj_mismatch);
 
         let (_, lb_flag, hj_lb, _) =

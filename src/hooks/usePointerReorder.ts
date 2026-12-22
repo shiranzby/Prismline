@@ -487,7 +487,7 @@ export function usePointerReorder<T extends string>({
         document.body.style.userSelect = 'none'
       }
 
-      // Spawn CF Monitor-style translucent floating clone when real layout geometry exists
+      // Spawn translucent floating clone when real layout geometry exists
       removeFloatingPreview(true, null)
       const sourceEl = findSourceElement(id)
       if (sourceEl && typeof document !== 'undefined') {

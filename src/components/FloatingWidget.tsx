@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, Maximize2, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useDocumentVisible } from '../hooks/useDocumentVisible'
 import { api, isTauriEnv } from '../services/api'
+import { applyBrandAccentTokens } from '../store/useAppStore'
 import { normalizeAdvancedCustomization, type AppSettings } from '../types/sparklex'
 
 function formatCompactSpeed(bps: number): string {
@@ -21,7 +22,9 @@ function applyWidgetTheme(accentColor?: string) {
   if (typeof document === 'undefined') return
   let stored = 'light'
   try {
-    stored = localStorage.getItem('sparklex-theme') === 'dark' ? 'dark' : 'light'
+    const raw =
+      localStorage.getItem('prismline-theme') ?? localStorage.getItem('sparklex-theme')
+    stored = raw === 'dark' ? 'dark' : 'light'
   } catch {
     stored = 'light'
   }
@@ -31,15 +34,7 @@ function applyWidgetTheme(accentColor?: string) {
   root.classList.toggle('dark', stored === 'dark')
   root.style.background = 'transparent'
   if (document.body) document.body.style.background = 'transparent'
-  const accent = (accentColor || '').trim()
-  if (!accent || accent.toUpperCase() === '#006FEE') {
-    root.style.removeProperty('--brand')
-    root.style.removeProperty('--brand-text')
-    root.style.removeProperty('--brand-ink')
-    root.style.removeProperty('--brand-hover')
-  } else {
-    root.style.setProperty('--brand', accent)
-  }
+  applyBrandAccentTokens(root, accentColor)
 }
 
 export function FloatingWidget() {
@@ -49,6 +44,7 @@ export function FloatingWidget() {
   const [downBps, setDownBps] = useState(0)
   const [running, setRunning] = useState(false)
   const mountedRef = useRef(true)
+  const accentColorRef = useRef<string | undefined>(undefined)
   const pollingRef = useRef(false)
   const cyclingRef = useRef(false)
   const moveTimerRef = useRef<number | null>(null)
@@ -60,7 +56,9 @@ export function FloatingWidget() {
       const [s, tel] = await Promise.all([api.getSettings(), api.getLiveTelemetry()])
       if (!mountedRef.current) return
       setSettings(s)
-      applyWidgetTheme(normalizeAdvancedCustomization(s.advanced).accentColor)
+      const accent = normalizeAdvancedCustomization(s.advanced).accentColor
+      accentColorRef.current = accent
+      applyWidgetTheme(accent)
       setUpBps(tel.running ? tel.upBps : (tel.sysUpBps ?? 0))
       setDownBps(tel.running ? tel.downBps : (tel.sysDownBps ?? 0))
       setRunning(tel.running)
@@ -73,9 +71,10 @@ export function FloatingWidget() {
 
   useEffect(() => {
     mountedRef.current = true
-    applyWidgetTheme()
+    applyWidgetTheme(accentColorRef.current)
     const onStorage = (e: StorageEvent) => {
-      if (e.key === 'sparklex-theme') applyWidgetTheme()
+      if (e.key === 'prismline-theme' || e.key === 'sparklex-theme')
+        applyWidgetTheme(accentColorRef.current)
     }
     window.addEventListener('storage', onStorage)
     return () => {

@@ -20,7 +20,6 @@ import {
   Server,
   Settings,
   ShieldAlert,
-  Sparkles,
   Square,
   Waypoints,
   Wrench,
@@ -314,8 +313,18 @@ export function Layout({ children }: { children: ReactNode }) {
   const themeCtrlRef = useRef<ShiranThemeController | null>(null)
 
   useEffect(() => {
+    try {
+      if (!localStorage.getItem('prismline-theme')) {
+        const legacy = localStorage.getItem('sparklex-theme')
+        if (legacy === 'light' || legacy === 'dark') {
+          localStorage.setItem('prismline-theme', legacy)
+        }
+      }
+    } catch {
+      // ignore storage access errors
+    }
     const ctrl = initThemeToggle({
-      storageKey: 'sparklex-theme',
+      storageKey: 'prismline-theme',
       attribute: 'data-theme',
       extraAttributes: ['data-mode'],
       darkClassTarget: 'html',
@@ -333,7 +342,15 @@ export function Layout({ children }: { children: ReactNode }) {
       attributes: true,
       attributeFilter: ['data-theme', 'data-mode']
     })
+    const handleExternalTheme = (ev: Event) => {
+      const next = (ev as CustomEvent<string>).detail
+      if (next === 'light' || next === 'dark') {
+        void ctrl.setTheme(next)
+      }
+    }
+    window.addEventListener('prismline:set-theme', handleExternalTheme)
     return () => {
+      window.removeEventListener('prismline:set-theme', handleExternalTheme)
       observer?.disconnect()
       ctrl.destroy()
       themeCtrlRef.current = null
@@ -374,15 +391,18 @@ export function Layout({ children }: { children: ReactNode }) {
       group: '页面',
       label: item.label,
       keywords: item.id,
+      hint: item.id === 'settings' ? 'Ctrl+,' : undefined,
       run: () => setPage(item.id)
     }))
     const mixedPort = settings?.mixedPort ?? 17890
+    const curMode = settings?.proxyMode ?? 'rule'
     const modeActions: CommandPaletteAction[] = [
       {
         id: 'mode-rule',
         group: '模式',
         label: '切换代理模式：规则',
         keywords: 'rule 规则',
+        hint: curMode === 'rule' ? '当前' : undefined,
         run: async () => {
           const cur = useAppStore.getState().settings
           if (cur) await useAppStore.getState().updateSettings({ ...cur, proxyMode: 'rule' })
@@ -394,6 +414,7 @@ export function Layout({ children }: { children: ReactNode }) {
         group: '模式',
         label: '切换代理模式：全局',
         keywords: 'global 全局',
+        hint: curMode === 'global' ? '当前' : undefined,
         run: async () => {
           const cur = useAppStore.getState().settings
           if (cur) await useAppStore.getState().updateSettings({ ...cur, proxyMode: 'global' })
@@ -405,6 +426,7 @@ export function Layout({ children }: { children: ReactNode }) {
         group: '模式',
         label: '切换代理模式：直连',
         keywords: 'direct 直连',
+        hint: curMode === 'direct' ? '当前' : undefined,
         run: async () => {
           const cur = useAppStore.getState().settings
           if (cur) await useAppStore.getState().updateSettings({ ...cur, proxyMode: 'direct' })
@@ -419,14 +441,18 @@ export function Layout({ children }: { children: ReactNode }) {
         label: coreStatus?.running ? '停止托管 Mihomo 内核' : '启动托管 Mihomo 内核',
         keywords: 'core start stop mihomo 内核',
         run: async () => {
-          if (coreStatus?.running) {
-            await api.stopCore()
-            notify('ok', '已停止内核')
-          } else {
-            await api.startCore()
-            notify('ok', '已启动内核')
+          try {
+            if (coreStatus?.running) {
+              await api.stopCore()
+              notify('ok', '已停止内核')
+            } else {
+              await api.startCore()
+              notify('ok', '已启动内核')
+            }
+            await useAppStore.getState().refreshCore()
+          } catch (e) {
+            notify('err', String(e))
           }
-          await useAppStore.getState().refreshCore()
         }
       },
       {
@@ -467,8 +493,11 @@ export function Layout({ children }: { children: ReactNode }) {
         <div
           aria-hidden="true"
           data-testid="layout-wallpaper-layer"
-          className="pointer-events-none fixed -inset-6 -z-10 transition-opacity duration-300"
-          style={wallpaperBgStyle}
+          className="pointer-events-none fixed -z-10 transition-opacity duration-300"
+          style={{
+            ...wallpaperBgStyle,
+            inset: `-${Math.max(24, (adv.wallpaperBlurPx || 0) * 2)}px`
+          }}
         />
       )}
       {/* Left Sidebar */}
@@ -485,12 +514,15 @@ export function Layout({ children }: { children: ReactNode }) {
           aria-expanded={!sidebarCollapsed}
           title="点击展开 / 收起侧边栏"
         >
-          <div className="w-[calc(32px*var(--ui-scale,1))] h-[calc(32px*var(--ui-scale,1))] rounded-xl bg-[var(--brand)] text-[var(--brand-ink)] flex items-center justify-center shrink-0 shadow-xs">
-            <Sparkles className="w-4 h-4" />
-          </div>
+          <img
+            src="/prismline-logo.png"
+            alt=""
+            aria-hidden="true"
+            className="w-[calc(32px*var(--ui-scale,1))] h-[calc(32px*var(--ui-scale,1))] shrink-0 object-contain drop-shadow-xs"
+          />
           <div className="sb-hide min-w-0">
             <div className="text-sm font-semibold text-[var(--ink)] truncate leading-tight">
-              {settings?.brandName || 'SparkleX'}
+              {settings?.brandName || 'Prismline'}
             </div>
             <div className="text-[11px] text-[var(--muted)] truncate leading-tight mt-0.5">
               {coreStatus?.running ? `端口 ${settings?.mixedPort ?? 17890} 运行中` : '隔离待命中'}
@@ -625,7 +657,7 @@ export function Layout({ children }: { children: ReactNode }) {
         >
           <div className="flex items-center gap-3 min-w-0 overflow-hidden">
             <h1 className="text-base font-semibold text-[var(--ink)] truncate shrink-0 leading-none">
-              {NAV_ITEM_BY_ID.get(page)?.label ?? 'SparkleX'}
+              {NAV_ITEM_BY_ID.get(page)?.label ?? 'Prismline'}
             </h1>
             {settings?.brandSubtitle?.trim() && (
               <span className="text-xs text-[var(--muted)] truncate hidden md:inline leading-none">
@@ -731,6 +763,8 @@ export function Layout({ children }: { children: ReactNode }) {
 
       {toast && (
         <div
+          role={toast.type === 'err' ? 'alert' : 'status'}
+          aria-live={toast.type === 'err' ? 'assertive' : 'polite'}
           style={{ backdropFilter: 'var(--popover-blur)', WebkitBackdropFilter: 'var(--popover-blur)' }}
           className={`fixed bottom-5 right-5 z-[var(--z-toast)] max-w-[min(420px,calc(100vw-2.5rem))] break-words bg-[var(--popover-surface)] rounded-[var(--radius-lg)] shadow-[var(--shadow-md)] px-4 py-2.5 text-xs font-medium flex items-center gap-2 cursor-pointer border ${
             toast.type === 'err'

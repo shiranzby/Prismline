@@ -643,7 +643,7 @@
   height: 0;
 }
 
-/* CF Monitor-style floating translucent drag preview & underlying slot placeholder */
+/* Floating translucent drag preview & underlying slot placeholder */
 .sx-drag-floating-preview {
   opacity: 0.86;
   -webkit-backdrop-filter: blur(10px);

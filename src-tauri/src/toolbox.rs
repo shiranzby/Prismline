@@ -543,7 +543,7 @@ pub(crate) fn format_command_failure(
     let cmd_str = format!("{} {}", program, args.join(" "));
     if program.eq_ignore_ascii_case("netsh") && args.first() == Some(&"winhttp") {
         format!(
-            "命令 {} 执行失败: {}（WinHTTP 为系统级代理配置，请以管理员身份运行 SparkleX 后重试）",
+            "命令 {} 执行失败: {}（WinHTTP 为系统级代理配置，请以管理员身份运行 Prismline 后重试）",
             cmd_str, body
         )
     } else {
@@ -769,8 +769,8 @@ pub fn humanize_http_probe_error(
 }
 
 /// Resolves the best active local HTTP proxy port for Toolbox probes:
-/// prefers SparkleX's configured `mixed_port` if listening, otherwise falls back to
-/// an active loopback Windows System Proxy port (e.g. external `Sparkle.exe` on `:7890`).
+/// prefers Prismline's configured `mixed_port` if listening, otherwise falls back to
+/// an active loopback Windows System Proxy port (e.g. an external proxy client on `:7890`).
 pub fn resolve_effective_toolbox_proxy_port(configured_mixed_port: u16) -> u16 {
     if probe_tcp_port(configured_mixed_port) {
         return configured_mixed_port;
@@ -797,7 +797,7 @@ pub fn run_six_layer_audit_in_dir(_base: &Path, settings: &AppSettings) -> SixLa
 
     let mut items = Vec::new();
 
-    // Layer 1: Physical / Campus DNS & Fake-IP check
+    // Layer 1: Local Network DNS & Fake-IP check
     if fake_ip_residual {
         items.push(AuditCheckItem {
             layer: 1,
@@ -913,7 +913,7 @@ pub fn run_six_layer_audit_in_dir(_base: &Path, settings: &AppSettings) -> SixLa
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "存活端口: {}（SparkleX 隔离端口 {}{}）",
+                "存活端口: {}（Prismline 隔离端口 {}{}）",
                 formatted,
                 settings.mixed_port,
                 if conflict_7890 { "，已自动避让 7890" } else { "" }
@@ -1095,19 +1095,23 @@ pub fn execute_safe_repair(base: &Path, action_id: &str) -> Result<RepairSnapsho
             Ok(snap)
         }
         "clear_orphan_sysproxy" => {
-            #[cfg(target_os = "windows")]
-            {
-                use winreg::enums::HKEY_CURRENT_USER;
-                use winreg::RegKey;
-                let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-                let (key, _) = hkcu
-                    .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
-                    .map_err(|e| format!("打开系统代理注册表失败: {}", e))?;
-                key.set_value("ProxyEnable", &0u32)
-                    .map_err(|e| format!("重置 ProxyEnable 失败: {}", e))?;
-                delete_reg_value_if_exists(&key, "AutoConfigURL", "Internet Settings")?;
-                notify_wininet_settings_changed();
-            }
+            crate::sysproxy::with_sysproxy_lock(|| {
+                #[cfg(target_os = "windows")]
+                {
+                    use winreg::enums::HKEY_CURRENT_USER;
+                    use winreg::RegKey;
+                    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+                    let (key, _) = hkcu
+                        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+                        .map_err(|e| format!("打开系统代理注册表失败: {}", e))?;
+                    key.set_value("ProxyEnable", &0u32)
+                        .map_err(|e| format!("重置 ProxyEnable 失败: {}", e))?;
+                    delete_reg_value_if_exists(&key, "AutoConfigURL", "Internet Settings")?;
+                    notify_wininet_settings_changed();
+                }
+                let _ = std::fs::remove_file(base.join("system-proxy-lease.json"));
+                Ok::<(), String>(())
+            })??;
             Ok(snap)
         }
         "clean_dev_proxy_env" => {
@@ -1798,7 +1802,7 @@ mod tests {
     }
 
     #[test]
-    fn audit_omits_layer6_campus_and_humanizes_dead_proxy_errors() {
+    fn audit_omits_legacy_checks_and_humanizes_dead_proxy_errors() {
         let tmp = std::env::temp_dir().join(format!("sparklex-audit-{}", Uuid::new_v4().simple()));
         let settings = AppSettings::default();
         let report = run_six_layer_audit_in_dir(&tmp, &settings);

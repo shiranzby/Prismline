@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.arch }}
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Frontend typecheck
+        run: pnpm typecheck
+
+      - name: Frontend unit tests
+        run: pnpm test
+
+      - name: Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Build Tauri NSIS installer
+        run: pnpm tauri build --bundles nsis
+
+      - name: Package Setup and Portable artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = (Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
+          $arch = '${{ matrix.arch }}'
+          New-Item -ItemType Directory -Path 'release-artifacts' -Force | Out-Null
+
+          $nsis = @(Get-ChildItem -Path 'src-tauri/target/release/bundle/nsis/*.exe' -ErrorAction Stop)
+          if ($nsis.Count -eq 0) { throw "未找到 NSIS 安装包 (.exe)" }
+          Copy-Item -LiteralPath $nsis[0].FullName -Destination "release-artifacts/Prismline_${ver}_${arch}-setup.exe" -Force
+
+          $mainExe = 'src-tauri/target/release/prismline.exe'
+          if (-not (Test-Path -LiteralPath $mainExe)) { throw "未找到主程序 $mainExe" }
+
+          $stage = 'portable-stage'
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item -LiteralPath $mainExe -Destination "$stage/Prismline.exe" -Force
+          New-Item -ItemType File -Path "$stage/portable.flag" -Force | Out-Null
+          foreach ($f in @('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md')) {
+            if (Test-Path -LiteralPath $f) {
+              Copy-Item -LiteralPath $f -Destination "$stage/$f" -Force
+            }
+          }
+          Compress-Archive -Path "$stage/*" -DestinationPath "release-artifacts/Prismline_${ver}_${arch}-portable.zip" -Force
+          Remove-Item -LiteralPath $stage -Recurse -Force
+
+      - name: Upload architecture artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: prismline-${{ matrix.arch }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  publish-release:
+    needs: build-windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all architecture artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: prismline-*
+          path: dist-release
+          merge-multiple: true
+
+      - name: Verify artifacts and generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          ls -la dist-release
+          test "$(find dist-release -maxdepth 1 -name '*-setup.exe' | wc -l)" -ge 2
+          test "$(find dist-release -maxdepth 1 -name '*-portable.zip' | wc -l)" -ge 2
+          (cd dist-release && sha256sum *.exe *.zip > SHA256SUMS.txt)
+          cat dist-release/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist-release/*

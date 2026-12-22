@@ -98,7 +98,7 @@ const FONT_WEIGHT_PRESETS = [
 ]
 
 const ACCENT_PRESETS = [
-  { color: '#006FEE', label: 'Sparkle 蓝' },
+  { color: '#006FEE', label: '棱镜蓝' },
   { color: '#0284C7', label: '晴空蓝' },
   { color: '#7828C8', label: '紫罗兰' },
   { color: '#17C964', label: '翠绿' },
@@ -211,7 +211,7 @@ export function parseCustomNameservers(raw: string): {
 }
 
 const HOTKEY_FIELDS: Array<{ key: keyof HotkeyConfig; label: string; hint: string }> = [
-  { key: 'toggleWindow', label: '显隐主窗口', hint: '显示或隐藏 SparkleX 主窗口' },
+  { key: 'toggleWindow', label: '显隐主窗口', hint: '显示或隐藏 Prismline 主窗口' },
   { key: 'cycleSysproxy', label: '切换系统代理模式', hint: '在关闭 / 手动 / PAC 间循环切换' },
   { key: 'toggleTun', label: '切换 TUN 开关', hint: '快速开启或关闭按需 TUN 模式' },
   { key: 'cycleProxyMode', label: '切换代理模式', hint: '在规则 / 全局 / 直连间循环切换' }
@@ -394,7 +394,7 @@ export function SettingsPage() {
   const [webdavUrlDraft, setWebdavUrlDraft] = useState(
     settings?.webdav?.url || 'https://dav.jianguoyun.com/dav/'
   )
-  const [webdavDirDraft, setWebdavDirDraft] = useState(settings?.webdav?.backupPath || 'SparkleX')
+  const [webdavDirDraft, setWebdavDirDraft] = useState(settings?.webdav?.backupPath || 'Prismline')
   const [webdavUserDraft, setWebdavUserDraft] = useState(settings?.webdav?.username || '')
   const [webdavPassDraft, setWebdavPassDraft] = useState(settings?.webdav?.password || '')
   const [webdavBackups, setWebdavBackups] = useState<string[]>([])
@@ -405,6 +405,11 @@ export function SettingsPage() {
   const [updateUseProxy, setUpdateUseProxy] = useState(false)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [releaseCheck, setReleaseCheck] = useState<CoreReleaseCheck | null>(null)
+  const [updatingCore, setUpdatingCore] = useState(false)
+  const [coreUpdateMsg, setCoreUpdateMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [appReleaseCheck, setAppReleaseCheck] = useState<CoreReleaseCheck | null>(null)
+  const [checkingAppRelease, setCheckingAppRelease] = useState(false)
+  const [appReleaseErr, setAppReleaseErr] = useState<string | null>(null)
   const [releaseCheckErr, setReleaseCheckErr] = useState<string | null>(null)
   const [webdavRestoreTarget, setWebdavRestoreTarget] = useState<string | null>(null)
   const [backupJsonDraft, setBackupJsonDraft] = useState('')
@@ -512,7 +517,7 @@ export function SettingsPage() {
       setWebdavUrlDraft(settings.webdav?.url || 'https://dav.jianguoyun.com/dav/')
     }
     if (focusedFieldRef.current !== 'webdavDir') {
-      setWebdavDirDraft(settings.webdav?.backupPath || 'SparkleX')
+      setWebdavDirDraft(settings.webdav?.backupPath || 'Prismline')
     }
     if (focusedFieldRef.current !== 'webdavUser') {
       setWebdavUserDraft(settings.webdav?.username || '')
@@ -740,13 +745,13 @@ export function SettingsPage() {
     setUrlSchemeErr(null)
     try {
       const next = await api.setUrlSchemeEnabled(enabled)
-      setUrlSchemeStatus(next)
-      notify('ok', enabled ? '已注册 HKCU clash:// 与 mihomo:// 协议关联' : '已解除 clash:// 与 mihomo:// 协议关联')
+      if (mountedRef.current) setUrlSchemeStatus(next)
+      notify('ok', enabled ? '已注册 HKCU prismline://、clash:// 与 mihomo:// 协议关联' : '已解除 prismline://、clash:// 与 mihomo:// 协议关联')
     } catch (e) {
-      setUrlSchemeErr(String(e))
+      if (mountedRef.current) setUrlSchemeErr(String(e))
     } finally {
       urlSchemeBusyRef.current = false
-      setUrlSchemeBusy(false)
+      if (mountedRef.current) setUrlSchemeBusy(false)
     }
   }
 
@@ -763,15 +768,15 @@ export function SettingsPage() {
     try {
       const snap =
         mode === 'install'
-          ? await api.installSparklexService()
-          : await api.uninstallSparklexService()
+          ? await api.installPrismlineService()
+          : await api.uninstallPrismlineService()
       if (!mountedRef.current || reqId !== serviceReqSeqRef.current) return
       setServiceStatus(snap)
       notify(
         'ok',
         mode === 'install'
-          ? '已发起 SparkleXService 安装请求（请在 UAC 窗口确认）'
-          : '已发起 SparkleXService 卸载请求（请在 UAC 窗口确认）'
+          ? '已发起 PrismlineService 安装请求（请在 UAC 窗口确认）'
+          : '已发起 PrismlineService 卸载请求（请在 UAC 窗口确认）'
       )
     } catch (e) {
       if (!mountedRef.current || reqId !== serviceReqSeqRef.current) return
@@ -1122,6 +1127,7 @@ export function SettingsPage() {
         filePath = 'C:\\Pictures\\wallpaper.png'
       }
       const savedName = await api.importCustomWallpaper(filePath)
+      if (!mountedRef.current) return
       await patchAdvanced({ wallpaperMode: 'custom', wallpaperDataPath: savedName })
       notify('ok', '已导入自定义背景壁纸')
     } catch (e) {
@@ -1132,8 +1138,10 @@ export function SettingsPage() {
   const handleClearWallpaper = async () => {
     try {
       await api.clearCustomWallpaper()
+      if (!mountedRef.current) return
+      const curMode = useAppStore.getState().settings?.advanced?.wallpaperMode ?? 'none'
       await patchAdvanced({
-        wallpaperMode: adv.wallpaperMode === 'custom' ? 'none' : adv.wallpaperMode,
+        wallpaperMode: curMode === 'custom' ? 'none' : curMode,
         wallpaperDataPath: null
       })
       notify('info', '已清除自定义背景壁纸')
@@ -1146,7 +1154,7 @@ export function SettingsPage() {
     const cur = useAppStore.getState().settings?.webdav
     const nextWebDav = {
       url: webdavUrlDraft.trim() || 'https://dav.jianguoyun.com/dav/',
-      backupPath: webdavDirDraft.trim() || 'SparkleX',
+      backupPath: webdavDirDraft.trim() || 'Prismline',
       username: webdavUserDraft.trim(),
       password: webdavPassDraft
     }
@@ -1168,8 +1176,8 @@ export function SettingsPage() {
       if (isTauriEnv()) {
         const { save } = await import('@tauri-apps/plugin-dialog')
         const targetPath = await save({
-          defaultPath: `sparklex-backup-${new Date().toISOString().slice(0, 10)}.json`,
-          filters: [{ name: 'SparkleX Backup JSON', extensions: ['json'] }]
+          defaultPath: `prismline-backup-${new Date().toISOString().slice(0, 10)}.json`,
+          filters: [{ name: 'Prismline Backup JSON', extensions: ['json'] }]
         })
         if (!targetPath) return
         const savedPath = await api.exportLocalBackupToFile(targetPath, false)
@@ -1181,13 +1189,13 @@ export function SettingsPage() {
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `sparklex-backup-${new Date().toISOString().slice(0, 10)}.json`
+      a.download = `prismline-backup-${new Date().toISOString().slice(0, 10)}.json`
       document.body.appendChild(a)
       try {
         a.click()
       } finally {
         a.remove()
-        URL.revokeObjectURL(url)
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
       }
       notify('ok', '已导出全量配置备份 JSON（已自动脱敏 WebDAV 与代理池密码）')
     } catch (e) {
@@ -1207,7 +1215,7 @@ export function SettingsPage() {
       const { open } = await import('@tauri-apps/plugin-dialog')
       const selected = await open({
         multiple: false,
-        filters: [{ name: 'SparkleX Backup JSON', extensions: ['json'] }]
+        filters: [{ name: 'Prismline Backup JSON', extensions: ['json'] }]
       })
       const filePath = typeof selected === 'string' ? selected : null
       if (!filePath) return
@@ -1695,12 +1703,24 @@ export function SettingsPage() {
                         try {
                           const parsed = parseWorkspacePresetJson(presetImportText)
                           setPresetImportErr(null)
-                          if (parsed.theme) {
-                            document.documentElement.setAttribute('data-theme', parsed.theme)
-                            document.documentElement.setAttribute('data-mode', parsed.theme)
-                          }
                           void patchAdvanced(parsed.preset)
                             .then(() => {
+                              if (parsed.theme) {
+                                try {
+                                  localStorage.setItem('prismline-theme', parsed.theme)
+                                } catch {
+                                  // ignore storage quota errors
+                                }
+                                document.documentElement.setAttribute('data-theme', parsed.theme)
+                                document.documentElement.setAttribute('data-mode', parsed.theme)
+                                document.documentElement.classList.toggle(
+                                  'dark',
+                                  parsed.theme === 'dark'
+                                )
+                                window.dispatchEvent(
+                                  new CustomEvent('prismline:set-theme', { detail: parsed.theme })
+                                )
+                              }
                               setPresetImportOpen(false)
                               notify('ok', '已导入工作区外观预设')
                             })
@@ -1734,7 +1754,7 @@ export function SettingsPage() {
                       setPresetImportText(e.target.value)
                       if (presetImportErr) setPresetImportErr(null)
                     }}
-                    placeholder='{"schema":"sparklex-workspace-preset","version":1,"preset":{"sidebarStyle":"soft"}}'
+                    placeholder='{"schema":"prismline-workspace-preset","version":1,"preset":{"sidebarStyle":"soft"}}'
                     className="sx-input font-mono text-xs"
                   />
                 </div>
@@ -1904,7 +1924,7 @@ export function SettingsPage() {
                     fontWeight: fontWeightDraft
                   }}
                 >
-                  SparkleX 代理组 · 应用分流 · 链式代理 · 智能出口检测
+                  Prismline 代理组 · 应用分流 · 链式代理 · 智能出口检测
                 </div>
                 <div
                   className="text-[var(--ink-2)] num leading-relaxed"
@@ -2796,7 +2816,7 @@ export function SettingsPage() {
                   }}
                 />
                 {portValidation.mixedError && (
-                  <p className="text-[11px] text-[var(--red-ink)] mt-1">{portValidation.mixedError}</p>
+                  <p role="alert" className="text-[11px] text-[var(--red-ink)] mt-1">{portValidation.mixedError}</p>
                 )}
               </div>
 
@@ -2824,7 +2844,7 @@ export function SettingsPage() {
                   }}
                 />
                 {portValidation.controllerError && (
-                  <p className="text-[11px] text-[var(--red-ink)] mt-1">{portValidation.controllerError}</p>
+                  <p role="alert" className="text-[11px] text-[var(--red-ink)] mt-1">{portValidation.controllerError}</p>
                 )}
               </div>
             </div>
@@ -2862,7 +2882,7 @@ export function SettingsPage() {
                   {showSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
               </div>
-              {secretError && <p className="text-[11px] text-[var(--red-ink)] mt-1">{secretError}</p>}
+              {secretError && <p role="alert" className="text-[11px] text-[var(--red-ink)] mt-1">{secretError}</p>}
             </div>
 
             <div className="space-y-2">
@@ -2914,7 +2934,7 @@ export function SettingsPage() {
                   }
                 }}
               />
-              {delayUrlError && <p className="text-[11px] text-[var(--red-ink)] mt-1">{delayUrlError}</p>}
+              {delayUrlError && <p role="alert" className="text-[11px] text-[var(--red-ink)] mt-1">{delayUrlError}</p>}
             </div>
 
             <div className="space-y-2.5 pt-2 border-t border-[var(--line)]">
@@ -2942,7 +2962,7 @@ export function SettingsPage() {
               <h2 className="text-sm font-semibold text-[var(--ink)]">桌面启动与托盘行为</h2>
               {(
                 [
-                  ['launchAtLogin', '开机自动启动 SparkleX（HKCU Run）'],
+                  ['launchAtLogin', '开机自动启动 Prismline（HKCU Run）'],
                   ['startMinimized', '启动时最小化到系统托盘'],
                   ['closeToTray', '关闭主窗口时隐藏到托盘而非退出']
                 ] as const
@@ -2967,7 +2987,7 @@ export function SettingsPage() {
                 />
               </div>
               <div className="text-[11px] text-[var(--muted)] border-t border-[var(--line)] pt-2">
-                托管内核会随 SparkleX 自动启动。系统代理与 TUN 仍由各自独立开关控制。
+                托管内核会随 Prismline 自动启动。系统代理与 TUN 仍由各自独立开关控制。
               </div>
             </div>
 
@@ -3175,7 +3195,7 @@ export function SettingsPage() {
                 {pacPreviewOpen && (
                   <div className="sx-card-subtle p-3 space-y-2" data-testid="settings-pac-preview-panel">
                     {pacPreviewErr && (
-                      <div className="text-[11px] text-[var(--red-ink)]">{pacPreviewErr}</div>
+                      <div role="alert" className="text-[11px] text-[var(--red-ink)]">{pacPreviewErr}</div>
                     )}
                     {pacPreview && (
                       <>
@@ -3403,14 +3423,16 @@ export function SettingsPage() {
                 </button>
               </div>
               {releaseCheckErr && (
-                <div className="text-[11px] text-[var(--red-ink)]">{releaseCheckErr}</div>
+                <div role="alert" className="text-[11px] text-[var(--red-ink)]">
+                  {releaseCheckErr}
+                </div>
               )}
               {releaseCheck && (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 border-t border-[var(--line)]">
                   <span className="text-[var(--ink-2)] font-mono">
                     当前 {releaseCheck.currentVersion || '未运行'} · 最新 {releaseCheck.latestVersion}
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span
                       className={`px-2 py-0.5 rounded-full font-medium ${
                         releaseCheck.hasUpdate
@@ -3426,6 +3448,46 @@ export function SettingsPage() {
                           ? '已获取 Alpha 滚动构建信息'
                           : '已是最新'}
                     </span>
+                    {releaseCheck.hasUpdate &&
+                      releaseCheck.downloadUrl &&
+                      releaseCheck.assetName &&
+                      (releaseCheck.assetSha256 || releaseCheck.checksumUrl) && (
+                        <button
+                          type="button"
+                          data-testid="settings-core-verify-update-btn"
+                          disabled={updatingCore}
+                          className="sx-btn sx-btn-primary text-[11px] min-h-[26px] px-2 py-0.5"
+                          onClick={() => {
+                            if (!releaseCheck.downloadUrl || !releaseCheck.assetName) return
+                            setUpdatingCore(true)
+                            setCoreUpdateMsg(null)
+                            void api
+                              .downloadAndVerifyMihomo({
+                                downloadUrl: releaseCheck.downloadUrl,
+                                assetName: releaseCheck.assetName,
+                                expectedSha256: releaseCheck.assetSha256 ?? null,
+                                checksumUrl: releaseCheck.checksumUrl ?? null,
+                                useProxy: updateUseProxy
+                              })
+                              .then((ver) => {
+                                if (mountedRef.current) {
+                                  setCoreUpdateMsg({ ok: true, text: `已校验并更新内核：${ver}` })
+                                }
+                                void refreshCore()
+                              })
+                              .catch((e) => {
+                                if (mountedRef.current) {
+                                  setCoreUpdateMsg({ ok: false, text: String(e) })
+                                }
+                              })
+                              .finally(() => {
+                                if (mountedRef.current) setUpdatingCore(false)
+                              })
+                          }}
+                        >
+                          {updatingCore ? '校验更新中...' : '校验并更新内核'}
+                        </button>
+                      )}
                     <button
                       type="button"
                       className="sx-btn text-[11px] min-h-[26px] px-2 py-0.5"
@@ -3434,6 +3496,19 @@ export function SettingsPage() {
                       前往 Release 下载
                     </button>
                   </div>
+                </div>
+              )}
+              {coreUpdateMsg && (
+                <div
+                  role={coreUpdateMsg.ok ? 'status' : 'alert'}
+                  data-testid="settings-core-update-status"
+                  className={`text-[11px] px-2.5 py-1.5 rounded-lg ${
+                    coreUpdateMsg.ok
+                      ? 'bg-[var(--green-bg)] text-[var(--green-ink)]'
+                      : 'bg-[var(--red-bg)] text-[var(--red-ink)]'
+                  }`}
+                >
+                  {coreUpdateMsg.text}
                 </div>
               )}
             </div>
@@ -3598,7 +3673,11 @@ export function SettingsPage() {
                       : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
                   }`}
                 >
-                  {urlSchemeStatus?.portableMode ? '便携模式 (exe/data)' : '标准模式'}
+                  {urlSchemeStatus === null
+                    ? '读取中...'
+                    : urlSchemeStatus.portableMode
+                      ? '便携模式 (exe/data)'
+                      : '标准模式'}
                 </span>
               </div>
               <div className="text-[11px] font-mono text-[var(--ink-2)] break-all">
@@ -3607,18 +3686,24 @@ export function SettingsPage() {
               <div className="flex items-center justify-between gap-3 pt-1">
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-[var(--ink)]">
-                    注册 `clash://` / `mihomo://` 协议关联（HKCU · 免提权）
+                    注册 <code className="font-mono text-[11px]">prismline://</code> /{' '}
+                    <code className="font-mono text-[11px]">clash://</code> /{' '}
+                    <code className="font-mono text-[11px]">mihomo://</code> 协议关联（HKCU · 免提权）
                   </div>
                   <div className="text-[11px] text-[var(--muted)] mt-0.5">
-                    仅写入当前用户注册表 `HKEY_CURRENT_USER\Software\Classes`，点击订阅导入链接自动唤起 SparkleX
+                    仅写入当前用户注册表{' '}
+                    <code className="font-mono text-[11px]">HKEY_CURRENT_USER\Software\Classes</code>
+                    ，点击订阅导入链接自动唤起 Prismline
                   </div>
                 </div>
                 <ToggleSwitch
                   checked={Boolean(
-                    urlSchemeStatus?.clashRegistered && urlSchemeStatus?.mihomoRegistered
+                    urlSchemeStatus?.prismlineRegistered &&
+                      urlSchemeStatus?.clashRegistered &&
+                      urlSchemeStatus?.mihomoRegistered
                   )}
                   disabled={urlSchemeBusy || urlSchemeStatus === null || !urlSchemeStatus.canManage}
-                  ariaLabel="注册 clash 与 mihomo 协议关联"
+                  ariaLabel="注册 prismline、clash 与 mihomo 协议关联"
                   onChange={(next) => void handleToggleUrlScheme(next)}
                 />
               </div>
@@ -3632,7 +3717,7 @@ export function SettingsPage() {
                 </div>
               )}
               {urlSchemeStatus?.canManage === false && (
-                <span className="text-[11px] text-[var(--amber-ink)]">隔离数据目录已禁用注册表修改</span>
+                <div className="text-[11px] text-[var(--amber-ink)]">隔离数据目录已禁用注册表修改</div>
               )}
             </div>
 
@@ -3673,7 +3758,7 @@ export function SettingsPage() {
                     rows={4}
                     aria-label="粘贴备份 JSON"
                     className="sx-input font-mono text-[11px]"
-                    placeholder="粘贴此前导出的 sparklex-backup-*.json 内容..."
+                    placeholder="粘贴此前导出的 prismline-backup-*.json（兼容旧版 sparklex-backup-*.json）内容..."
                     value={backupJsonDraft}
                     onChange={(e) => setBackupJsonDraft(e.target.value)}
                   />
@@ -3708,7 +3793,7 @@ export function SettingsPage() {
                   type="text"
                   aria-label="WebDAV 备份目录"
                   className="sx-input font-mono text-xs"
-                  placeholder="SparkleX"
+                  placeholder="Prismline"
                   value={webdavDirDraft}
                   onFocus={() => {
                     focusedFieldRef.current = 'webdavDir'
@@ -3789,7 +3874,18 @@ export function SettingsPage() {
 
             <div className="sx-card p-5 space-y-2.5" data-testid="settings-about-license-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--ink)]">关于 SparkleX 与开源许可</h2>
+                <div className="flex items-center gap-2.5">
+                  <img
+                    src="/prismline-logo.png"
+                    alt=""
+                    aria-hidden="true"
+                    className="w-8 h-8 shrink-0 object-contain drop-shadow-xs"
+                  />
+                  <div>
+                    <h2 className="text-sm font-semibold text-[var(--ink)]">关于 Prismline 与开源许可</h2>
+                    <div className="text-[11px] text-[var(--muted)]">Windows 按应用分流与代理工作台</div>
+                  </div>
+                </div>
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-[var(--brand-soft)] text-[var(--brand-text)]">
                   v{pkgMeta.version} · GPL-3.0-or-later
                 </span>
@@ -3800,15 +3896,82 @@ export function SettingsPage() {
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <button
                   type="button"
+                  data-testid="settings-check-app-release-btn"
+                  disabled={checkingAppRelease}
                   className="sx-btn text-xs"
-                  onClick={() => openExternalUrl('https://github.com/shiranzby/SparkleX')}
+                  onClick={() => {
+                    setCheckingAppRelease(true)
+                    setAppReleaseErr(null)
+                    void api
+                      .checkAppRelease(updateUseProxy)
+                      .then((res) => {
+                        if (mountedRef.current) setAppReleaseCheck(res)
+                      })
+                      .catch((e) => {
+                        if (mountedRef.current) setAppReleaseErr(String(e))
+                      })
+                      .finally(() => {
+                        if (mountedRef.current) setCheckingAppRelease(false)
+                      })
+                  }}
                 >
-                  GitHub 仓库 (shiranzby/SparkleX)
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingAppRelease ? 'animate-spin' : ''}`} />
+                  <span>{checkingAppRelease ? '检查中...' : '检查应用更新'}</span>
+                </button>
+                <div className="flex items-center gap-1.5 text-[11px] text-[var(--ink-2)]">
+                  <ToggleSwitch
+                    checked={updateUseProxy}
+                    ariaLabel="检查应用更新时通过本地代理"
+                    onChange={setUpdateUseProxy}
+                  />
+                  <span>{updateUseProxy ? '经本地代理' : '直连'}</span>
+                </div>
+                <button
+                  type="button"
+                  className="sx-btn text-xs"
+                  onClick={() => openExternalUrl('https://github.com/shiranzby/Prismline')}
+                >
+                  GitHub 仓库 (shiranzby/Prismline)
                 </button>
                 <span className="text-[11px] text-[var(--muted)]">
                   外部 Mihomo 内核遵循 GPL-3.0-only
                 </span>
               </div>
+              {appReleaseErr && (
+                <div role="alert" className="text-[11px] text-[var(--red-ink)]">
+                  {appReleaseErr}
+                </div>
+              )}
+              {appReleaseCheck && (
+                <div
+                  role="status"
+                  data-testid="settings-app-release-status"
+                  className="text-[11px] text-[var(--ink-2)] flex flex-wrap items-center gap-2 font-mono"
+                >
+                  <span>
+                    当前 v{appReleaseCheck.currentVersion} · 最新 {appReleaseCheck.latestVersion}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full font-sans font-medium ${
+                      appReleaseCheck.hasUpdate
+                        ? 'bg-[var(--amber-bg)] text-[var(--amber-ink)]'
+                        : 'bg-[var(--green-bg)] text-[var(--green-ink)]'
+                    }`}
+                  >
+                    {appReleaseCheck.hasUpdate ? '发现新版本' : '已是最新'}
+                  </span>
+                  {appReleaseCheck.hasUpdate && appReleaseCheck.releaseUrl && (
+                    <button
+                      type="button"
+                      data-testid="settings-app-release-link"
+                      className="sx-btn text-[11px] min-h-[26px] px-2 py-0.5 font-sans"
+                      onClick={() => openExternalUrl(appReleaseCheck.releaseUrl)}
+                    >
+                      前往 Release 下载
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -3877,7 +4040,7 @@ export function SettingsPage() {
                 }}
               />
               {dnsValidation.error && (
-                <p className="text-[11px] text-[var(--red-ink)] mt-1">{dnsValidation.error}</p>
+                <p role="alert" className="text-[11px] text-[var(--red-ink)] mt-1">{dnsValidation.error}</p>
               )}
             </div>
 
@@ -4137,7 +4300,7 @@ export function SettingsPage() {
       </Modal>
       <Modal
         open={serviceConfirmMode !== null}
-        title={serviceConfirmMode === 'uninstall' ? '确认卸载 SparkleXService' : '确认安装 SparkleXService'}
+        title={serviceConfirmMode === 'uninstall' ? '确认卸载 PrismlineService' : '确认安装 PrismlineService'}
         subtitle="该操作需要 Windows 管理员 UAC 授权"
         onClose={() => setServiceConfirmMode(null)}
         widthClass="max-w-md"
@@ -4165,11 +4328,11 @@ export function SettingsPage() {
         <div data-testid="settings-service-confirm-modal" className="text-xs text-[var(--ink-2)] leading-relaxed space-y-2">
           {serviceConfirmMode === 'uninstall' ? (
             <p>
-              卸载将停止并移除可选的 <code className="font-mono">SparkleXService</code> 系统服务，不会影响默认零权限 RuleInject 模式、订阅或分流规则。
+              卸载将停止并移除可选的 <code className="font-mono">PrismlineService</code> 系统服务，不会影响默认零权限 RuleInject 模式、订阅或分流规则。
             </p>
           ) : (
             <p>
-              安装将注册 <code className="font-mono">SparkleXService</code>（Named Pipe + 64 位随机令牌鉴权，仅允许启动受管目录内的 <code className="font-mono">mihomo.exe</code> 与固定防火墙规则）。默认零权限模式无需安装。
+              安装将注册 <code className="font-mono">PrismlineService</code>（Named Pipe + 64 位随机令牌鉴权，仅允许启动受管目录内的 <code className="font-mono">mihomo.exe</code> 与固定防火墙规则）。默认零权限模式无需安装。
             </p>
           )}
         </div>

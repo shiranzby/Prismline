@@ -141,7 +141,7 @@ fn canonical_ip(ip: IpAddr) -> IpAddr {
 }
 
 /// Attributes a raw OS TCP/UDP socket into one of:
-/// - `LOCAL-PROXY` (local app -> local proxy listener such as `:7890` `Sparkle.exe`)
+/// - `LOCAL-PROXY` (local app -> local proxy listener such as `:7890` `external-proxy.exe`)
 /// - `PROXY-UPSTREAM` (proxy process -> external remote endpoint over a NIC)
 /// - `NIC-DIRECT` (any other process -> non-loopback remote endpoint over a NIC)
 /// Returns `None` for pure non-proxy loopback IPC or idle wildcard UDP daemon noise.
@@ -1229,7 +1229,7 @@ mod tests {
             ProxyListenerMeta {
                 port: 7890,
                 pid: 4200,
-                process_name: "Sparkle.exe".to_string(),
+                process_name: "external-proxy.exe".to_string(),
                 is_managed_core: false,
             },
         );
@@ -1238,7 +1238,7 @@ mod tests {
 
         let mut proc_info = HashMap::new();
         proc_info.insert(1001, ("chrome.exe".to_string(), r"C:\chrome.exe".to_string()));
-        proc_info.insert(4200, ("Sparkle.exe".to_string(), r"C:\Sparkle.exe".to_string()));
+        proc_info.insert(4200, ("external-proxy.exe".to_string(), r"C:\Tools\external-proxy.exe".to_string()));
         proc_info.insert(2002, ("Weixin.exe".to_string(), r"C:\Weixin.exe".to_string()));
 
         // 1. chrome -> 127.0.0.1:7890 => LOCAL-PROXY with deterministic tuple ID
@@ -1265,7 +1265,7 @@ mod tests {
         .expect("local proxy socket");
         assert_eq!(c1.id, "sys-tcp-1001-127.0.0.1-51234-127.0.0.1-7890");
         assert_eq!(c1.rule, "LOCAL-PROXY");
-        assert_eq!(c1.chains, vec!["外部代理 (:7890 · Sparkle.exe)"]);
+        assert_eq!(c1.chains, vec!["外部代理 (:7890 · external-proxy.exe)"]);
 
         // 1b. IPv4-mapped IPv6 loopback (::ffff:127.0.0.1 -> :7890) => LOCAL-PROXY
         let mapped_v6 = RawSocketEntry {
@@ -1307,12 +1307,12 @@ mod tests {
         )
         .is_none());
 
-        // 3. Sparkle.exe -> 203.0.113.50:443 => PROXY-UPSTREAM
+        // 3. external-proxy.exe -> 203.0.113.50:443 => PROXY-UPSTREAM
         let upstream = RawSocketEntry {
             protocol: "tcp",
             local_ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
             local_port: 51235,
-            remote_ip: Some(IpAddr::V4(Ipv4Addr::new(82, 109, 96, 150))),
+            remote_ip: Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 50))),
             remote_port: Some(443),
             owning_pid: 4200,
             state_label: "ESTAB",
@@ -1330,14 +1330,14 @@ mod tests {
         )
         .expect("upstream socket");
         assert_eq!(c3.rule, "PROXY-UPSTREAM");
-        assert!(c3.chains[0].contains("Sparkle.exe") && c3.chains[0].contains("WLAN"));
+        assert!(c3.chains[0].contains("external-proxy.exe") && c3.chains[0].contains("WLAN"));
 
-        // 4. Weixin.exe -> 183.3.226.35:443 => NIC-DIRECT (WLAN)
+        // 4. Weixin.exe -> 198.51.100.35:443 => NIC-DIRECT (WLAN)
         let direct = RawSocketEntry {
             protocol: "tcp",
             local_ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
             local_port: 51236,
-            remote_ip: Some(IpAddr::V4(Ipv4Addr::new(183, 3, 226, 35))),
+            remote_ip: Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 35))),
             remote_port: Some(443),
             owning_pid: 2002,
             state_label: "ESTAB",

@@ -1227,7 +1227,7 @@ export function AppProxyPage() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold">{modeOpt.title}</span>
                   {active && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--brand)] text-white">
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--brand)] text-[var(--brand-ink)]">
                       当前
                     </span>
                   )}
@@ -1330,7 +1330,7 @@ export function AppProxyPage() {
               <span>刷新应用</span>
             </button>
 
-            {/* Routa-style List / Card View Switcher + Sort below Refresh */}
+            {/* List / Card View Switcher + Sort below Refresh */}
             <div className="flex items-center gap-2">
               <div className="w-[144px]">
                 <CSelect
@@ -1379,7 +1379,7 @@ export function AppProxyPage() {
               onClick={() => setCategoryFilter(pill.id)}
               className={`px-2.5 py-1 rounded-full text-xs border cursor-pointer transition-colors ${
                 categoryFilter === pill.id
-                  ? 'bg-[var(--brand)] text-white border-transparent font-medium'
+                  ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-transparent font-medium'
                   : 'bg-[var(--surface-2)] hover:bg-[var(--soft)] text-[var(--ink-2)]'
               }`}
             >
@@ -1838,7 +1838,8 @@ export function AppProxyPage() {
                 }`}
               >
                 <div className="text-xs text-[var(--muted)]">
-                  可浏览或直接将 `.exe` / `.lnk` 文件拖入本窗口（自动原生解析真实目标并提取应用图标）。
+                  可浏览或直接将 <code className="font-mono">.exe</code> /{' '}
+                  <code className="font-mono">.lnk</code> 文件拖入本窗口（自动原生解析真实目标并提取应用图标）。
                 </div>
                 <button
                   type="button"
@@ -1961,7 +1962,7 @@ export function AppProxyPage() {
             />
           </div>
 
-          {/* Antlane Core Protection & Collapsible Advanced Network Options */}
+          {/* Core Protection & Collapsible Advanced Network Options */}
           <div className="space-y-2.5">
             <div className="sx-card-subtle p-3 space-y-2.5">
               <div className="text-xs font-semibold text-[var(--ink)]">核心保护</div>
@@ -2188,7 +2189,7 @@ export function AppProxyPage() {
                         }}
                         className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
                           activeChip
-                            ? 'bg-[var(--brand)] text-white border-[var(--brand)]'
+                            ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-[var(--brand)]'
                             : 'bg-[var(--surface)] text-[var(--ink-2)] border-[var(--line)]'
                         }`}
                       >
@@ -2235,7 +2236,7 @@ export function AppProxyPage() {
                         }}
                         className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
                           activeChip
-                            ? 'bg-[var(--brand)] text-white border-[var(--brand)]'
+                            ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-[var(--brand)]'
                             : 'bg-[var(--surface)] text-[var(--ink-2)] border-[var(--line)]'
                         }`}
                       >
@@ -2291,7 +2292,7 @@ export function AppProxyPage() {
             </button>
             <button
               type="button"
-              className="sx-btn bg-[var(--red)] text-white border-transparent hover:opacity-90"
+              className="sx-btn bg-[var(--red-solid)] text-white border-transparent hover:opacity-90"
               onClick={() => {
                 if (!deleteConfirmRule) return
                 const id = deleteConfirmRule.id

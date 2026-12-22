@@ -1053,7 +1053,8 @@ export function ProxiesPage() {
       }
     }
     if (!wasOpen) {
-      window.setTimeout(() => scrollToEl(), 280)
+      if (locateTimerRef.current !== null) window.clearTimeout(locateTimerRef.current)
+      locateTimerRef.current = window.setTimeout(() => scrollToEl(), 280)
     } else {
       scrollToEl()
     }
@@ -1172,10 +1173,12 @@ export function ProxiesPage() {
 
   const mountedRef = useRef(true)
 
+  const locateTimerRef = useRef<number | null>(null)
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      if (locateTimerRef.current !== null) window.clearTimeout(locateTimerRef.current)
     }
   }, [])
 
@@ -1202,7 +1205,8 @@ export function ProxiesPage() {
 
   const handleTestGroup = async (
     group: ProxyGroupView,
-    silent = false
+    silent = false,
+    skipRefresh = false
   ): Promise<{
     ok: number
     total: number
@@ -1242,7 +1246,7 @@ export function ProxiesPage() {
         }
       }
       recordDelays(updates)
-      void refreshProxies().catch(() => undefined)
+      if (!skipRefresh) void refreshProxies().catch(() => undefined)
       if (!silent) {
         if (okCount === 0) {
           notify('err', `整组测速完成（${group.name}）：所有节点均超时或不可达`)
@@ -1260,7 +1264,7 @@ export function ProxiesPage() {
       }
       return { ok: okCount, total: targets.length, delays: resultMap }
     } catch (e) {
-      if (mountedRef.current && profileEpochRef.current === startEpoch) {
+      if (!skipRefresh && mountedRef.current && profileEpochRef.current === startEpoch) {
         void refreshProxies().catch(() => undefined)
       }
       const msg = String(e)
@@ -1297,7 +1301,7 @@ export function ProxiesPage() {
       for (let i = 0; i < groupsToTest.length; i += 2) {
         if (!mountedRef.current || profileEpochRef.current !== startEpoch) return
         const batch = groupsToTest.slice(i, i + 2)
-        const settled = await Promise.allSettled(batch.map((g) => handleTestGroup(g, true)))
+        const settled = await Promise.allSettled(batch.map((g) => handleTestGroup(g, true, true)))
         batch.forEach((g, idx) => {
           const s = settled[idx]
           if (!s || s.status === 'rejected') {
@@ -1322,6 +1326,7 @@ export function ProxiesPage() {
         })
       }
       if (!mountedRef.current || profileEpochRef.current !== startEpoch) return
+      void refreshProxies().catch(() => undefined)
       let okCount = 0
       for (const t of uniqueTargets) {
         if ((measuredDelays.get(t) ?? 0) > 0) okCount += 1
@@ -1444,7 +1449,7 @@ export function ProxiesPage() {
           当前处于直连模式（Direct），所有连接将直接出站；切换为「规则」或「全局」模式后策略组生效。
         </div>
       )}
-      {/* Sparkle Control Toolbar */}
+      {/* Control Toolbar */}
       <div className="sx-card p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
@@ -1780,6 +1785,38 @@ export function ProxiesPage() {
         })()}
       </div>
 
+      {uniqueTagLabels.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="proxies-tag-filter-bar">
+          <button
+            type="button"
+            aria-pressed={activeTagFilter === null}
+            onClick={() => setActiveTagFilter(null)}
+            className={`text-[11px] px-2.5 py-0.5 rounded-full border cursor-pointer ${
+              activeTagFilter === null
+                ? 'bg-[var(--brand-soft)] border-[var(--brand-line)] text-[var(--brand-text)] font-medium'
+                : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)]'
+            }`}
+          >
+            全部标签
+          </button>
+          {uniqueTagLabels.map((lbl) => (
+            <button
+              key={lbl}
+              type="button"
+              aria-pressed={activeTagFilter === lbl}
+              onClick={() => setActiveTagFilter((cur) => (cur === lbl ? null : lbl))}
+              className={`text-[11px] px-2.5 py-0.5 rounded-full border cursor-pointer ${
+                activeTagFilter === lbl
+                  ? 'bg-[var(--brand-soft)] border-[var(--brand-line)] text-[var(--brand-text)] font-medium'
+                  : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)]'
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Smooth CSS Grid Accordion Proxy Groups (Zero unmount flicker) */}
       <div className="space-y-2.5">
         {visibleGroups.length === 0 ? (
@@ -1878,7 +1915,7 @@ export function ProxiesPage() {
                     </button>
                   )}
 
-                  {/* Exact Sparkle right-side action cluster: count pill -> search -> locate -> speed -> chevron */}
+                  {/* Right-side action cluster: count pill -> search -> locate -> speed -> chevron */}
                   <div
                     className="flex items-center gap-0.5 shrink-0"
                     data-reorder-ignore="true"
@@ -2055,38 +2092,6 @@ export function ProxiesPage() {
         )}
       </div>
 
-      {uniqueTagLabels.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5" data-testid="proxies-tag-filter-bar">
-          <button
-            type="button"
-            aria-pressed={activeTagFilter === null}
-            onClick={() => setActiveTagFilter(null)}
-            className={`text-[11px] px-2.5 py-0.5 rounded-full border cursor-pointer ${
-              activeTagFilter === null
-                ? 'bg-[var(--brand-soft)] border-[var(--brand-line)] text-[var(--brand-text)] font-medium'
-                : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)]'
-            }`}
-          >
-            全部标签
-          </button>
-          {uniqueTagLabels.map((lbl) => (
-            <button
-              key={lbl}
-              type="button"
-              aria-pressed={activeTagFilter === lbl}
-              onClick={() => setActiveTagFilter((cur) => (cur === lbl ? null : lbl))}
-              className={`text-[11px] px-2.5 py-0.5 rounded-full border cursor-pointer ${
-                activeTagFilter === lbl
-                  ? 'bg-[var(--brand-soft)] border-[var(--brand-line)] text-[var(--brand-text)] font-medium'
-                  : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)]'
-              }`}
-            >
-              {lbl}
-            </button>
-          ))}
-        </div>
-      )}
-
       {/* Per-group node curation modal */}
       <Modal
         open={curateGroup !== null}
@@ -2191,7 +2196,40 @@ export function ProxiesPage() {
               {tagRuleError}
             </div>
           )}
-          <div className="grid grid-cols-1 sm:grid-cols-[120px_1fr_auto] gap-2">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              const label = tagLabelDraft.trim()
+              const pattern = tagPatternDraft.trim()
+              if (!label || label.length > MAX_NODE_TAG_LABEL) {
+                setTagRuleError(`标签名称长度必须为 1–${MAX_NODE_TAG_LABEL} 字符`)
+                return
+              }
+              if (!pattern) {
+                setTagRuleError('请输入匹配正则表达式')
+                return
+              }
+              if (nodeTagRules.length >= MAX_NODE_TAG_RULES) {
+                setTagRuleError(`最多支持 ${MAX_NODE_TAG_RULES} 条标签规则`)
+                return
+              }
+              const check = safeCompileRegex(pattern, MAX_NODE_TAG_PATTERN)
+              if (check.error || !check.regex) {
+                setTagRuleError(check.error ?? '正则表达式无效')
+                return
+              }
+              const next: NodeTagRule[] = [
+                ...nodeTagRules,
+                { id: `tag-${Date.now().toString(36)}`, label, pattern }
+              ]
+              setNodeTagRules(next)
+              saveNodeTagRules(next)
+              setTagLabelDraft('')
+              setTagPatternDraft('')
+              setTagRuleError(null)
+            }}
+            className="grid grid-cols-1 sm:grid-cols-[120px_1fr_auto] gap-2"
+          >
             <input
               type="text"
               data-testid="proxies-tag-label-input"
@@ -2219,43 +2257,13 @@ export function ProxiesPage() {
               className="sx-input font-mono text-xs"
             />
             <button
-              type="button"
+              type="submit"
               data-testid="proxies-tag-add-btn"
               className="sx-btn sx-btn-primary text-xs"
-              onClick={() => {
-                const label = tagLabelDraft.trim()
-                const pattern = tagPatternDraft.trim()
-                if (!label || label.length > MAX_NODE_TAG_LABEL) {
-                  setTagRuleError(`标签名称长度必须为 1–${MAX_NODE_TAG_LABEL} 字符`)
-                  return
-                }
-                if (!pattern) {
-                  setTagRuleError('请输入匹配正则表达式')
-                  return
-                }
-                if (nodeTagRules.length >= MAX_NODE_TAG_RULES) {
-                  setTagRuleError(`最多支持 ${MAX_NODE_TAG_RULES} 条标签规则`)
-                  return
-                }
-                const check = safeCompileRegex(pattern, MAX_NODE_TAG_PATTERN)
-                if (check.error || !check.regex) {
-                  setTagRuleError(check.error ?? '正则表达式无效')
-                  return
-                }
-                const next: NodeTagRule[] = [
-                  ...nodeTagRules,
-                  { id: `tag-${Date.now().toString(36)}`, label, pattern }
-                ]
-                setNodeTagRules(next)
-                saveNodeTagRules(next)
-                setTagLabelDraft('')
-                setTagPatternDraft('')
-                setTagRuleError(null)
-              }}
             >
               添加
             </button>
-          </div>
+          </form>
           {nodeTagRules.length === 0 ? (
             <div className="text-xs text-[var(--ink-2)] py-4 text-center">
               暂无自定义标签规则

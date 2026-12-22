@@ -136,11 +136,17 @@ export function RulesPage() {
     userRules,
     pageFilterIntent,
     consumePageFilterIntent,
-    refreshUserRules,
     notify
   } = useAppStore()
   const activeProfileId = profiles.activeId
   const scrollParent = useScrollParent()
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // Visual zero-YAML overrides draft (persists across tab/page unmounts while dirty)
   const initialUserRulesJson = useMemo(() => JSON.stringify(userRules), [userRules])
@@ -376,20 +382,23 @@ export function RulesPage() {
       const saved = await api.saveUserRules(submittedDraft)
       const savedJson = JSON.stringify(saved)
       prevUserRulesJsonRef.current = savedJson
-      useAppStore.setState({ userRules: saved })
-      setDraftBaseJson(savedJson)
       if (JSON.stringify(draftLatestRef.current) === submittedJson) {
         savedUserRulesDraft = null
-        setDraft(saved)
       }
-      await refreshUserRules()
+      useAppStore.setState({ userRules: saved })
+      if (mountedRef.current) {
+        setDraftBaseJson(savedJson)
+        if (JSON.stringify(draftLatestRef.current) === submittedJson) {
+          setDraft(saved)
+        }
+      }
       await loadRuntimeYaml()
       notify('ok', '自定义覆写规则已保存并热重载')
     } catch (e) {
       notify('err', String(e))
     } finally {
       savingOverridesRef.current = false
-      setSavingOverrides(false)
+      if (mountedRef.current) setSavingOverrides(false)
     }
   }
   saveOverridesRef.current = handleSaveOverrides
@@ -923,7 +932,7 @@ export function RulesPage() {
               onClick={() => setKindFilter('ALL')}
               className={`px-2 py-0.5 rounded-full text-[11px] border cursor-pointer ${
                 kindFilter === 'ALL'
-                  ? 'bg-[var(--brand)] text-white border-transparent'
+                  ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-transparent'
                   : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
               }`}
             >
@@ -936,7 +945,7 @@ export function RulesPage() {
                 onClick={() => setKindFilter((cur) => (cur === kind ? 'ALL' : kind))}
                 className={`px-2 py-0.5 rounded-full text-[11px] border font-mono num cursor-pointer ${
                   kindFilter === kind
-                    ? 'bg-[var(--brand)] text-white border-transparent'
+                    ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-transparent'
                     : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
                 }`}
               >

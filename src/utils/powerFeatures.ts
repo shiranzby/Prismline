@@ -54,6 +54,68 @@ export function formatConnectionsCsv(rows: ConnectionsCsvRow[]): string {
   return lines.join('\r\n')
 }
 
+function hasNestedQuantifierReDoS(pattern: string): boolean {
+  let groupHasQuantifier = false
+  let groupHasAlternation = false
+  const stack: Array<{ quant: boolean; alt: boolean }> = []
+  let inClass = false
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]
+    if (ch === '\\') {
+      // Backreference with quantifier (including multi-digit like \10+) can trigger exponential backtracking
+      if (i + 1 < pattern.length && /[1-9]/.test(pattern[i + 1])) {
+        let j = i + 1
+        while (j < pattern.length && /[0-9]/.test(pattern[j])) j++
+        const next = pattern[j]
+        if (next === '+' || next === '*' || next === '?' || next === '{') return true
+        i = j - 1
+        continue
+      }
+      i++
+      continue
+    }
+    if (ch === '[') {
+      inClass = true
+      continue
+    }
+    if (ch === ']' && inClass) {
+      inClass = false
+      continue
+    }
+    if (inClass) continue
+    if (ch === '(') {
+      stack.push({ quant: groupHasQuantifier, alt: groupHasAlternation })
+      groupHasQuantifier = false
+      groupHasAlternation = false
+      continue
+    }
+    if (ch === '|') {
+      groupHasAlternation = true
+      continue
+    }
+    if (ch === ')') {
+      const innerHadQuant: boolean = groupHasQuantifier
+      const innerHadAlt: boolean = groupHasAlternation
+      const prev = stack.pop() ?? { quant: false, alt: false }
+      const next = pattern[i + 1]
+      const groupRepeatingQuant: boolean = next === '+' || next === '*' || next === '{'
+      if ((innerHadQuant || innerHadAlt) && groupRepeatingQuant) return true
+      groupHasQuantifier = prev.quant || innerHadQuant || groupRepeatingQuant
+      groupHasAlternation = prev.alt || innerHadAlt
+      continue
+    }
+    if (ch === '+' || ch === '*' || ch === '?') {
+      groupHasQuantifier = true
+    } else if (ch === '{') {
+      const close = pattern.indexOf('}', i + 1)
+      if (close > i && /^\{\d+,?\d*\}/.test(pattern.slice(i, close + 1))) {
+        groupHasQuantifier = true
+      }
+    }
+  }
+  return false
+}
+
 export function safeCompileRegex(
   pattern: string,
   maxLen = 128,
@@ -64,8 +126,12 @@ export function safeCompileRegex(
   if (clean.length > maxLen) {
     return { regex: null, error: `正则表达式长度不能超过 ${maxLen} 字符` }
   }
+  if (hasNestedQuantifierReDoS(clean)) {
+    return { regex: null, error: '正则表达式包含嵌套量词或高回溯风险，已拒绝编译' }
+  }
+  const safeFlags = flags.replace(/[gy]/g, '')
   try {
-    return { regex: new RegExp(clean, flags), error: null }
+    return { regex: new RegExp(clean, safeFlags), error: null }
   } catch (err) {
     return {
       regex: null,
@@ -74,7 +140,8 @@ export function safeCompileRegex(
   }
 }
 
-export const NODE_TAG_RULES_KEY = 'sparklex-node-tag-rules'
+export const NODE_TAG_RULES_KEY = 'prismline-node-tag-rules'
+const LEGACY_NODE_TAG_RULES_KEY = 'sparklex-node-tag-rules'
 export const MAX_NODE_TAG_RULES = 16
 export const MAX_NODE_TAG_LABEL = 24
 export const MAX_NODE_TAG_PATTERN = 64
@@ -88,7 +155,8 @@ export interface NodeTagRule {
 export function loadNodeTagRules(): NodeTagRule[] {
   try {
     if (typeof localStorage === 'undefined') return []
-    const raw = localStorage.getItem(NODE_TAG_RULES_KEY)
+    const raw =
+      localStorage.getItem(NODE_TAG_RULES_KEY) ?? localStorage.getItem(LEGACY_NODE_TAG_RULES_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
@@ -96,12 +164,19 @@ export function loadNodeTagRules(): NodeTagRule[] {
     for (const item of parsed) {
       if (out.length >= MAX_NODE_TAG_RULES) break
       if (!item || typeof item !== 'object') continue
-      const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `tag-${out.length}`
+      const id =
+        typeof item.id === 'string' && item.id.trim()
+          ? item.id.trim().slice(0, 64)
+          : `tag-${out.length}`
       const label =
         typeof item.label === 'string' ? item.label.trim().slice(0, MAX_NODE_TAG_LABEL) : ''
-      const pattern =
-        typeof item.pattern === 'string' ? item.pattern.trim().slice(0, MAX_NODE_TAG_PATTERN) : ''
-      if (label && pattern && safeCompileRegex(pattern, MAX_NODE_TAG_PATTERN).regex) {
+      const pattern = typeof item.pattern === 'string' ? item.pattern.trim() : ''
+      if (
+        label &&
+        pattern &&
+        pattern.length <= MAX_NODE_TAG_PATTERN &&
+        safeCompileRegex(pattern, MAX_NODE_TAG_PATTERN).regex
+      ) {
         out.push({ id, label, pattern })
       }
     }
@@ -144,7 +219,10 @@ export function matchCompiledNodeTags(
   if (!nodeName || compiled.length === 0) return []
   const labels: string[] = []
   for (const r of compiled) {
-    if (r.regex.test(nodeName) && !labels.includes(r.label)) {
+    const rx = r.regex.global || r.regex.sticky
+      ? new RegExp(r.regex.source, r.regex.flags.replace(/[gy]/g, ''))
+      : r.regex
+    if (rx.test(nodeName) && !labels.includes(r.label)) {
       labels.push(r.label)
     }
   }

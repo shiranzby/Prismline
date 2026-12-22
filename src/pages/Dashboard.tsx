@@ -227,18 +227,15 @@ function RealtimeSparkline({
   const width = 440
   const height = 188
 
-  const downVals = points.map((p) => p.downBps)
-  const upVals = points.map((p) => p.upBps)
-  const maxVal = Math.max(SPARKLINE_MIN_SCALE, ...downVals, ...upVals) * 1.15
-
-  const downCurve = useMemo(
-    () => buildCatmullRomPaths(downVals, width, height, maxVal, 8, 4, pointCap),
-    [downVals, maxVal, pointCap]
-  )
-  const upCurve = useMemo(
-    () => buildCatmullRomPaths(upVals, width, height, maxVal, 8, 4, pointCap),
-    [upVals, maxVal, pointCap]
-  )
+  const { downCurve, upCurve } = useMemo(() => {
+    const d = points.map((p) => p.downBps)
+    const u = points.map((p) => p.upBps)
+    const m = Math.max(SPARKLINE_MIN_SCALE, ...d, ...u) * 1.15
+    return {
+      downCurve: buildCatmullRomPaths(d, width, height, m, 8, 4, pointCap),
+      upCurve: buildCatmullRomPaths(u, width, height, m, 8, 4, pointCap)
+    }
+  }, [points, pointCap])
 
   return (
     <div data-testid="overview-live-chart" className="flex-1 min-h-[188px] flex flex-col rounded-xl border bg-[var(--surface-2)]/65 px-2.5 py-2 overflow-hidden">
@@ -436,8 +433,10 @@ export function DashboardPage() {
   useEffect(() => {
     if (!docVisible) return
     let active = true
+    let inFlight = false
     const poll = async () => {
-      if (coreBusyRef.current) return
+      if (coreBusyRef.current || inFlight) return
+      inFlight = true
       const reqId = ++telemetryReqRef.current
       try {
         const snap = await api.getLiveTelemetry()
@@ -452,6 +451,8 @@ export function DashboardPage() {
         }
       } catch {
         // Silent poll recovery
+      } finally {
+        inFlight = false
       }
     }
     void poll()
@@ -826,43 +827,50 @@ export function DashboardPage() {
       : null
 
   const handleToggleCore = async () => {
+    if (coreBusyRef.current) return
     coreBusyRef.current = true
     setCoreBusy(true)
     try {
       const wasRunning = isCoreRunning
       const nextStatus = wasRunning ? await api.stopCore() : await api.startCore()
       setCoreStatus(nextStatus)
-      setTelemetry((prev) => {
-        if (!prev) return prev
-        const patched: LiveTelemetrySnapshot = {
-          ...prev,
-          running: nextStatus.running,
-          uptimeSecs: nextStatus.running ? prev.uptimeSecs : 0
-        }
-        setCachedTelemetry(patched)
-        return patched
-      })
+      if (mountedRef.current) {
+        setTelemetry((prev) => {
+          if (!prev) return prev
+          const patched: LiveTelemetrySnapshot = {
+            ...prev,
+            running: nextStatus.running,
+            uptimeSecs: nextStatus.running ? prev.uptimeSecs : 0
+          }
+          setCachedTelemetry(patched)
+          return patched
+        })
+      }
       prevTelemetryRunningRef.current = nextStatus.running
       notify(wasRunning ? 'info' : 'ok', wasRunning ? '已停止托管内核' : '内核启动成功')
       invalidateEgressCache(['auto', 'proxy'])
       cancelInFlightEgressProbe()
       await refreshCore()
-      const snapReqId = ++telemetryReqRef.current
-      const snap = await api.getLiveTelemetry()
-      if (mountedRef.current && telemetryReqRef.current === snapReqId) {
-        prevTelemetryRunningRef.current = snap.running
-        setCachedTelemetry(snap)
-        setTelemetry(snap)
-        if (snap.running !== (useAppStore.getState().coreStatus?.running ?? false)) {
-          void refreshCore().catch(() => undefined)
+      try {
+        const snapReqId = ++telemetryReqRef.current
+        const snap = await api.getLiveTelemetry()
+        if (mountedRef.current && telemetryReqRef.current === snapReqId) {
+          prevTelemetryRunningRef.current = snap.running
+          setCachedTelemetry(snap)
+          setTelemetry(snap)
+          if (snap.running !== (useAppStore.getState().coreStatus?.running ?? false)) {
+            void refreshCore().catch(() => undefined)
+          }
         }
+      } catch {
+        // Do not emit an error toast after core toggle already succeeded
       }
     } catch (e) {
       void refreshCore().catch(() => undefined)
       notify('err', String(e))
     } finally {
       coreBusyRef.current = false
-      setCoreBusy(false)
+      if (mountedRef.current) setCoreBusy(false)
     }
   }
 
@@ -884,13 +892,22 @@ export function DashboardPage() {
     openExternalUrl('https://github.com/MetaCubeX/mihomo/releases')
   }, [])
 
+  const copiedIpTimerRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (copiedIpTimerRef.current !== null) window.clearTimeout(copiedIpTimerRef.current)
+  }, [])
+
   const handleCopyIp = async () => {
     const ip = activeEgressReport?.ip
     if (!ip) return
     const ok = await copyTextWithFallback(ip)
     if (ok) {
+      if (!mountedRef.current) return
       setCopiedIp(true)
-      window.setTimeout(() => setCopiedIp(false), 1600)
+      if (copiedIpTimerRef.current !== null) window.clearTimeout(copiedIpTimerRef.current)
+      copiedIpTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setCopiedIp(false)
+      }, 1600)
     } else {
       notify('info', `出口 IP：${ip}`)
     }
@@ -1460,7 +1477,7 @@ export function DashboardPage() {
           </div>
 
           {coreStatus?.lastError && (
-            <div className="rounded-xl border border-[var(--red)]/30 bg-[var(--red-bg)] px-3 py-2 flex items-center justify-between gap-2 text-xs text-[var(--red-ink)]" data-reorder-ignore="true">
+            <div role="alert" className="rounded-xl border border-[var(--red)]/30 bg-[var(--red-bg)] px-3 py-2 flex items-center justify-between gap-2 text-xs text-[var(--red-ink)]" data-reorder-ignore="true">
               <span className="flex items-center gap-1.5 min-w-0 truncate">
                 <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{coreStatus.lastError}</span>
@@ -1851,7 +1868,7 @@ export function DashboardPage() {
                   : '尚未导入首个订阅配置'}
             </div>
             <div className="text-[11px] text-[var(--ink-2)]">
-              SparkleX 默认使用独立隔离端口（{settings.mixedPort} / {settings.controllerPort}），不会接管系统代理或现有代理客户端。
+              Prismline 默认使用独立隔离端口（{settings.mixedPort} / {settings.controllerPort}），不会接管系统代理或现有代理客户端。
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">

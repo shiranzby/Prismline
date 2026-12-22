@@ -51,7 +51,12 @@ function sha256File(filePath) {
 
 function cleanupOldBinaries(installDir) {
   for (const name of readdirSync(installDir)) {
-    if (!/^(SparkleX|sparklex-service)\.old-\d+\.exe$/i.test(name)) continue
+    if (
+      !/^(Prismline|prismline-service)\.(old|failed)-\d+\.exe$/i.test(name) &&
+      !/^prismline-service\.exe$/i.test(name)
+    ) {
+      continue
+    }
     try {
       unlinkSync(path.join(installDir, name))
     } catch {
@@ -60,21 +65,33 @@ function cleanupOldBinaries(installDir) {
   }
 }
 
-function swapInstalledBinary(newExePath, installedExe, installDir, baseName = 'SparkleX') {
+function swapInstalledBinary(newExePath, installedExe, installDir, baseName = 'Prismline', cleanupOld = true) {
+  const oldExe = path.join(installDir, `${baseName}.old-${Date.now()}.exe`)
+  let movedAside = false
   if (existsSync(installedExe)) {
-    try {
-      unlinkSync(installedExe)
-    } catch (err) {
-      if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES')) {
-        const oldExe = path.join(installDir, `${baseName}.old-${Date.now()}.exe`)
-        renameSync(installedExe, oldExe)
-        console.log(`[sync-desktop] Active instance locked ${installedExe}; moved to ${oldExe}`)
-      } else {
-        throw err
+    renameSync(installedExe, oldExe)
+    movedAside = true
+  }
+  try {
+    renameSync(newExePath, installedExe)
+  } catch (err) {
+    if (movedAside && existsSync(oldExe) && !existsSync(installedExe)) {
+      try {
+        renameSync(oldExe, installedExe)
+      } catch {
+        // Leave oldExe intact for manual recovery
       }
     }
+    throw err
   }
-  renameSync(newExePath, installedExe)
+  if (movedAside && cleanupOld) {
+    try {
+      unlinkSync(oldExe)
+    } catch {
+      console.log(`[sync-desktop] Active instance locked ${installedExe}; kept old image at ${oldExe}`)
+    }
+  }
+  return movedAside ? oldExe : null
 }
 
 export function syncDesktopReleaseAndShortcut() {
@@ -83,15 +100,14 @@ export function syncDesktopReleaseAndShortcut() {
     return null
   }
 
-  const releaseExe = path.join(rootDir, 'src-tauri', 'target', 'release', 'sparklex.exe')
-  const releaseServiceExe = path.join(rootDir, 'src-tauri', 'target', 'release', 'sparklex-service.exe')
+  const releaseExe = path.join(rootDir, 'src-tauri', 'target', 'release', 'prismline.exe')
   if (!existsSync(releaseExe)) {
     throw new Error(`[sync-desktop] release binary not found: ${releaseExe}`)
   }
 
   const tauriConfPath = path.join(rootDir, 'src-tauri', 'tauri.conf.json')
   const tauriConf = JSON.parse(readFileSync(tauriConfPath, 'utf8'))
-  const productName = tauriConf.productName || 'SparkleX'
+  const productName = tauriConf.productName || 'Prismline'
   const version = tauriConf.version || '0.0.0'
   const commit = readGitShortCommit()
 
@@ -99,8 +115,6 @@ export function syncDesktopReleaseAndShortcut() {
   const installDir = path.join(localAppData, 'Programs', productName)
   const installedExe = path.join(installDir, `${productName}.exe`)
   const newExePath = path.join(installDir, `${productName}.new.exe`)
-  const installedServiceExe = path.join(installDir, 'sparklex-service.exe')
-  const newServiceExePath = path.join(installDir, 'sparklex-service.new.exe')
   const srcIconPath = path.join(rootDir, 'src-tauri', 'icons', 'icon.ico')
   const dstIconPath = path.join(installDir, 'icon.ico')
 
@@ -111,18 +125,17 @@ export function syncDesktopReleaseAndShortcut() {
   if (existsSync(srcIconPath)) {
     copyFileSync(srcIconPath, dstIconPath)
   }
+  for (const noticeFile of ['LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md']) {
+    const srcNotice = path.join(rootDir, noticeFile)
+    if (existsSync(srcNotice)) {
+      copyFileSync(srcNotice, path.join(installDir, noticeFile))
+    }
+  }
 
   runChecked('icacls', [installDir, '/setintegritylevel', '(OI)(CI)medium'], { stdio: 'pipe' })
   runChecked('icacls', [newExePath, '/setintegritylevel', 'medium'], { stdio: 'pipe' })
 
-  swapInstalledBinary(newExePath, installedExe, installDir, productName)
-  if (!existsSync(releaseServiceExe)) {
-    throw new Error(`[sync-desktop] release service binary not found: ${releaseServiceExe}`)
-  }
-  copyFileSync(releaseServiceExe, newServiceExePath)
-  runChecked('icacls', [newServiceExePath, '/setintegritylevel', 'medium'], { stdio: 'pipe' })
-  swapInstalledBinary(newServiceExePath, installedServiceExe, installDir, 'sparklex-service')
-  const serviceSha256 = sha256File(installedServiceExe)
+  swapInstalledBinary(newExePath, installedExe, installDir, productName, true)
 
   const sizeBytes = statSync(installedExe).size
   const sha256 = sha256File(installedExe)
@@ -130,7 +143,7 @@ export function syncDesktopReleaseAndShortcut() {
   const metaPath = path.join(installDir, 'release-meta.json')
   writeFileSync(
     metaPath,
-    JSON.stringify({ productName, version, commit, syncedAt, sizeBytes, sha256, serviceSha256 }, null, 2) + '\n',
+    JSON.stringify({ productName, version, commit, syncedAt, sizeBytes, sha256 }, null, 2) + '\n',
     'utf8'
   )
 

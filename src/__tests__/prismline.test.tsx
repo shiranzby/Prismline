@@ -138,7 +138,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('SparkleX core UI & interactions', () => {
+describe('Prismline core UI & interactions', () => {
   it('CascadeRoutePicker supports selecting a proxy group first and then locking a node inside it', () => {
     const onChange = vi.fn()
     const current: RouteTarget = { kind: 'direct' }
@@ -233,7 +233,7 @@ describe('SparkleX core UI & interactions', () => {
 
   it('App renders without native <select> elements and allows switching to Proxies & Settings', async () => {
     render(<App />)
-    await waitFor(() => expect(screen.queryByText('正在初始化 SparkleX...')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText('正在初始化 Prismline...')).not.toBeInTheDocument())
 
     expect(document.querySelectorAll('select').length).toBe(0)
 
@@ -976,6 +976,7 @@ describe('SparkleX core UI & interactions', () => {
       nodes: nodesRecord
     }
 
+    localStorage.removeItem('prismline-proxy-open-groups')
     localStorage.removeItem('sparklex-proxy-open-groups')
     useAppStore.setState({
       proxies: { groups: [], nodes: {}, coreRunning: false },
@@ -1209,7 +1210,7 @@ describe('SparkleX core UI & interactions', () => {
     useAppStore.setState({ page: 'dashboard' })
     await useAppStore.getState().bootstrap()
     render(<App />)
-    await waitFor(() => expect(screen.queryByText('正在初始化 SparkleX...')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText('正在初始化 Prismline...')).not.toBeInTheDocument())
     expect(document.documentElement.dataset.skin).toBe('sparkle')
     expect(getComputedStyle(document.documentElement).getPropertyValue('--brand').trim().toUpperCase() || '#006FEE').toBe('#006FEE')
 
@@ -1290,7 +1291,7 @@ describe('SparkleX core UI & interactions', () => {
     }
   })
 
-  it('DashboardPage renders Antlane Bento widgets, Catmull-Rom sparkline, IP mask toggle, AI checks, and honors dashboardWidgets', async () => {
+  it('DashboardPage renders Bento widgets, Catmull-Rom sparkline, IP mask toggle, AI checks, and honors dashboardWidgets', async () => {
     resetEgressProbeCacheForTests()
     await useAppStore.getState().bootstrap()
 
@@ -1430,7 +1431,7 @@ describe('SparkleX core UI & interactions', () => {
     expect(qrLong.version).toBeGreaterThanOrEqual(11)
   })
 
-  it('ProxiesPage supports ShardBrowser two-stage Entry & Landing group->node chaining with draft-scoped Test First Hop invalidation and autoCloseConnectionsOnSwitch', async () => {
+  it('ProxiesPage supports two-stage Entry & Landing group->node chaining with draft-scoped Test First Hop invalidation and autoCloseConnectionsOnSwitch', async () => {
     await useAppStore.getState().bootstrap()
     const curSettings = useAppStore.getState().settings!
     useAppStore.setState({
@@ -1569,7 +1570,7 @@ describe('SparkleX core UI & interactions', () => {
 
     // Quick URL import with proxy toggle & auto-extracted name (empty quickName)
     fireEvent.change(
-      screen.getByPlaceholderText('输入或粘贴 Clash / Mihomo 订阅链接（支持 clash:// 深链接）...'),
+      screen.getByPlaceholderText('输入或粘贴订阅链接（支持 prismline://、clash://、mihomo://、sparklex://）...'),
       {
         target: { value: 'https://auto.example.com/sub' }
       }
@@ -1619,7 +1620,7 @@ describe('SparkleX core UI & interactions', () => {
     expect(reorderSpy).toHaveBeenLastCalledWith(['p1', 'p2'])
   })
 
-  it('AppProxyPage renders >50 apps without truncation or banned copy, supports list/card view toggle, category pills, modes, and Antlane protection toggles', async () => {
+  it('AppProxyPage renders >50 apps without truncation or banned copy, supports list/card view toggle, category pills, modes, and protection toggles', async () => {
     await useAppStore.getState().bootstrap()
     const apps55 = Array.from({ length: 55 }, (_, i) => ({
       id: `app-${i + 1}`,
@@ -1784,7 +1785,7 @@ describe('SparkleX core UI & interactions', () => {
     expect(await screen.findByText('reject')).toBeInTheDocument()
   })
 
-  it('ConnectionsPage displays Antlane telemetry pills, customizes display fields/layout, and saves 1-click domain rule from detail modal', async () => {
+  it('ConnectionsPage displays telemetry pills, customizes display fields/layout, and saves 1-click domain rule from detail modal', async () => {
     const saveRuleSpy = vi.spyOn(api, 'saveUserRule')
     const saveSettingsSpy = vi.spyOn(api, 'saveSettings')
 
@@ -1856,7 +1857,7 @@ describe('SparkleX core UI & interactions', () => {
     fireEvent.click(screen.getByRole('button', { name: /导出诊断包/ }))
     await waitFor(() => expect(exportSpy).toHaveBeenCalledTimes(1))
     const exportedText = exportSpy.mock.calls[0][0]
-    expect(exportedText).toContain('=== SparkleX Diagnostic Bundle ===')
+    expect(exportedText).toContain('=== Prismline Diagnostic Bundle ===')
     expect(exportedText).not.toContain('abc123')
     expect(exportedText).not.toContain('my-pass-word')
     expect(exportedText).not.toContain('\\Users\\Alice\\')
@@ -1875,7 +1876,7 @@ describe('SparkleX core UI & interactions', () => {
 
     const { container } = render(<ToolboxPage />)
 
-    // All 6 symmetric Bento modules render simultaneously without tab switches, zero L6/campus copy
+    // All 6 symmetric Bento modules render simultaneously without tab switches, zero legacy copy
     expect(screen.getByTestId('toolbox-widget-env-audit')).toBeInTheDocument()
     expect(screen.getByTestId('toolbox-widget-exit-matrix')).toBeInTheDocument()
     expect(screen.getByTestId('toolbox-widget-dns-latency')).toBeInTheDocument()
@@ -1949,7 +1950,7 @@ describe('SparkleX core UI & interactions', () => {
 
     render(<ConnectionsPage />)
     await waitFor(() => expect(sysSpy).toHaveBeenCalled())
-    expect((await screen.findAllByText(/外部代理 \(:7890 · Sparkle\.exe\)/)).length).toBeGreaterThanOrEqual(1)
+    expect((await screen.findAllByText(/外部代理 \(:7890 · external-proxy\.exe\)/)).length).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByText(/网卡直连 \(WLAN\)/).length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText(/检测到外部代理 :7890/)).toBeInTheDocument()
     expect(screen.getByText('Proxied=1')).toBeInTheDocument()
@@ -2218,7 +2219,7 @@ describe('SparkleX core UI & interactions', () => {
     expect(await screen.findByTestId('settings-lifecycle-card')).toBeInTheDocument()
     expect(screen.getByTestId('settings-backup-webdav-card')).toBeInTheDocument()
     expect(screen.getByLabelText('WebDAV 服务器地址')).toHaveValue('https://dav.jianguoyun.com/dav/')
-    expect(screen.getByLabelText('WebDAV 备份目录')).toHaveValue('SparkleX')
+    expect(screen.getByLabelText('WebDAV 备份目录')).toHaveValue('Prismline')
     // focusedFieldRef guards active WebDAV input against background settings updates
     const wdDirInput = screen.getByLabelText('WebDAV 备份目录')
     fireEvent.focus(wdDirInput)
@@ -2615,13 +2616,13 @@ describe('SparkleX core UI & interactions', () => {
       expect(useAppStore.getState().toast?.text).not.toContain('ultra-secret-r22')
       expect(useAppStore.getState().toast?.text).not.toContain('https://secret.example.com')
 
-      // Success path for clash:// deep link
+      // Success path for prismline:// deep link
       writeTextMock.mockResolvedValueOnce(undefined)
       fireEvent.click(screen.getByRole('button', { name: '更多操作 R22机场' }))
-      fireEvent.click(await screen.findByText('复制 clash:// 深链接'))
+      fireEvent.click(await screen.findByText('复制 prismline:// 深链接'))
       await waitFor(() =>
         expect(writeTextMock).toHaveBeenCalledWith(
-          `clash://install-config?url=${encodeURIComponent(secretUrl)}&name=${encodeURIComponent('R22机场')}`
+          `prismline://install-config?url=${encodeURIComponent(secretUrl)}&name=${encodeURIComponent('R22机场')}`
         )
       )
 
@@ -3194,7 +3195,7 @@ describe('SparkleX core UI & interactions', () => {
     expect(normBad.cardOpacityPct).toBe(100)
 
     const prevSettings = useAppStore.getState().settings
-    const prevSkin = localStorage.getItem('sparklex-skin')
+    const prevSkin = localStorage.getItem('prismline-skin')
     const saveSpy = vi.spyOn(api, 'saveSettings').mockImplementation(async (s) => s)
     const minSpy = vi.spyOn(api, 'windowMinimize').mockResolvedValue()
     const maxSpy = vi.spyOn(api, 'windowToggleMaximize').mockResolvedValue(true)
@@ -3249,8 +3250,8 @@ describe('SparkleX core UI & interactions', () => {
       ]) {
         document.documentElement.style.removeProperty(prop)
       }
-      if (prevSkin === null) localStorage.removeItem('sparklex-skin')
-      else localStorage.setItem('sparklex-skin', prevSkin)
+      if (prevSkin === null) localStorage.removeItem('prismline-skin')
+      else localStorage.setItem('prismline-skin', prevSkin)
       useAppStore.setState({ settings: prevSettings })
     }
   })
@@ -3330,7 +3331,7 @@ describe('SparkleX core UI & interactions', () => {
     expect(resB?.ip).toBe('2.2.2.2')
     resetRuntimeWarmCacheForTests()
 
-    // CF Monitor-style floating translucent clone + underlying placeholder + FLIP animation
+    // Floating translucent clone + underlying placeholder + FLIP animation
     const onReorder = vi.fn()
     let currentOrder: string[] = ['x', 'y']
     function FlipHarness() {
@@ -4992,19 +4993,7 @@ describe('SparkleX core UI & interactions', () => {
     }
   })
 
-  it('Round 45: competitor benchmark doc marks R46-R50 planned accurately, dead routePreload removed, and studio dragLeave clears sticky highlight', () => {
-    const docPath = path.resolve(process.cwd(), 'docs/COMPETITOR_BENCHMARK_AND_WAVE4_AUDIT.md')
-    expect(fs.existsSync(docPath)).toBe(true)
-    const docText = fs.readFileSync(docPath, 'utf-8')
-    expect(docText).toContain('HypoMux')
-    expect(docText).toMatch(/R46[–-]R47/)
-    expect(docText).toContain('--socks5 <port>')
-    expect(docText).toContain('EasyTier')
-    expect(docText).toContain('Tailscale')
-    expect(docText).toContain('Sparkle')
-    expect(docText).toContain('FlClash')
-    expect(docText).toContain('Mihomo Party')
-
+  it('Round 45: dead routePreload removed, and studio dragLeave clears sticky highlight', () => {
     // Dead routePreload.ts retired
     expect(fs.existsSync(path.resolve(process.cwd(), 'src/utils/routePreload.ts'))).toBe(false)
 
@@ -6309,25 +6298,25 @@ describe('SparkleX core UI & interactions', () => {
           pipeReachable: false,
           protocolVersion: 1,
           servicePid: null,
-          message: '尚未安装 SparkleXService（可选）',
+          message: '尚未安装 PrismlineService（可选）',
           canManage: true
         })
-      const installSpy = vi.spyOn(api, 'installSparklexService').mockResolvedValue({
+      const installSpy = vi.spyOn(api, 'installPrismlineService').mockResolvedValue({
         installed: true,
         running: true,
         pipeReachable: true,
         protocolVersion: 1,
         servicePid: 99123,
-        message: 'SparkleXService 运行中且 Named Pipe 鉴权连通',
+        message: 'PrismlineService 运行中且 Named Pipe 鉴权连通',
         canManage: true
       })
-      const uninstallSpy = vi.spyOn(api, 'uninstallSparklexService').mockResolvedValue({
+      const uninstallSpy = vi.spyOn(api, 'uninstallPrismlineService').mockResolvedValue({
         installed: false,
         running: false,
         pipeReachable: false,
         protocolVersion: 1,
         servicePid: null,
-        message: '尚未安装 SparkleXService（可选）',
+        message: '尚未安装 PrismlineService（可选）',
         canManage: true
       })
       try {
@@ -6459,7 +6448,7 @@ describe('SparkleX core UI & interactions', () => {
           message: 'off',
           canManage: true
         })
-        const slowInstallSpy = vi.spyOn(api, 'installSparklexService').mockImplementationOnce(
+        const slowInstallSpy = vi.spyOn(api, 'installPrismlineService').mockImplementationOnce(
           () =>
             new Promise((res) => {
               resolveInstall = res
@@ -6726,13 +6715,25 @@ describe('SparkleX core UI & interactions', () => {
     expect(exported).not.toContain('customCss')
     expect(exported).not.toContain('secret.png')
     const parsed = parseWorkspacePresetJson(exported)
+    expect(parsed.schema).toBe('prismline-workspace-preset')
     expect(parsed.theme).toBe('dark')
     expect(parsed.preset.accentColor).toBe('#006FEE')
+
+    // Legacy SparkleX workspace preset schema remains readable for smooth migration
+    const legacyParsed = parseWorkspacePresetJson(
+      JSON.stringify({
+        schema: 'sparklex-workspace-preset',
+        version: 1,
+        theme: 'light',
+        preset: { sidebarStyle: 'soft' }
+      })
+    )
+    expect(legacyParsed.preset.sidebarStyle).toBe('soft')
 
     expect(() =>
       parseWorkspacePresetJson(
         JSON.stringify({
-          schema: 'sparklex-workspace-preset',
+          schema: 'prismline-workspace-preset',
           version: 1,
           preset: { customCss: 'evil' }
         })
@@ -6831,11 +6832,22 @@ describe('SparkleX core UI & interactions', () => {
     const {
       NODE_TAG_RULES_KEY,
       formatConnectionsCsv,
-      neutralizeCsvCell
+      neutralizeCsvCell,
+      safeCompileRegex
     } = await import('../utils/powerFeatures')
     const { ConnectionsPage } = await import('../pages/Connections')
     const { LogsPage } = await import('../pages/Logs')
     const { ProxiesPage } = await import('../pages/Proxies')
+
+    // ReDoS guards reject overlapping alternation, wrapped alternation, optional nested quantifiers & multi-digit backrefs
+    expect(safeCompileRegex('(a|aa)+').regex).toBeNull()
+    expect(safeCompileRegex('((a|aa))+').regex).toBeNull()
+    expect(safeCompileRegex('(?:(a|aa))+').regex).toBeNull()
+    expect(safeCompileRegex('(a?)+').regex).toBeNull()
+    expect(safeCompileRegex('(a)\\10+').regex).toBeNull()
+    expect(safeCompileRegex('(info|warn)?').regex).not.toBeNull()
+    expect(safeCompileRegex('香港|HK').regex).not.toBeNull()
+    expect(safeCompileRegex('info|warn', 128, 'ig').regex?.global).toBe(false)
 
     // 1. Strict CSV formula-injection neutralization (incl. leading whitespace)
     expect(neutralizeCsvCell('=CMD("calc")')).toBe('"\'=CMD(""calc"")"')
@@ -6918,7 +6930,7 @@ describe('SparkleX core UI & interactions', () => {
       fireEvent.click(await sv.findByRole('tab', { name: '代理与内核' }))
       expect(await sv.findByTestId('settings-portable-scheme-card')).toBeInTheDocument()
       expect(sv.getByTestId('settings-portable-badge')).toHaveTextContent('标准模式')
-      const sw = sv.getByRole('switch', { name: '注册 clash 与 mihomo 协议关联' })
+      const sw = sv.getByRole('switch', { name: '注册 prismline、clash 与 mihomo 协议关联' })
       await waitFor(() => expect(sw).not.toBeDisabled())
       expect(sw).toHaveAttribute('aria-checked', 'false')
       fireEvent.click(sw)

@@ -768,8 +768,8 @@ export function NodeMonitorPage() {
               取消
             </button>
             <button
-              type="button"
-              onClick={() => void handleAddVpsTarget()}
+              type="submit"
+              form="monitor-add-vps-form"
               data-testid="confirm-add-monitor-vps-btn"
               className="sx-btn sx-btn-primary px-3.5 py-1.5 text-xs"
             >
@@ -778,15 +778,23 @@ export function NodeMonitorPage() {
           </div>
         }
       >
-        <div className="space-y-3">
+        <form
+          id="monitor-add-vps-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void handleAddVpsTarget()
+          }}
+          className="space-y-3"
+        >
           {vpsError && (
             <div role="alert" className="rounded-lg border border-[var(--red)]/30 bg-[var(--red-bg)] text-[var(--red-ink)] px-3 py-2 text-xs">
               {vpsError}
             </div>
           )}
           <div className="space-y-1">
-            <div className="text-xs text-[var(--ink-2)]">VPS 名称</div>
+            <label htmlFor="monitor-vps-name-input" className="block text-xs text-[var(--ink-2)]">VPS 名称</label>
             <input
+              id="monitor-vps-name-input"
               type="text"
               value={vpsName}
               onChange={(e) => setVpsName(e.target.value)}
@@ -797,8 +805,9 @@ export function NodeMonitorPage() {
           </div>
           <div className="grid grid-cols-[1fr_110px] gap-2">
             <div className="space-y-1">
-              <div className="text-xs text-[var(--ink-2)]">公网主机 / IP</div>
+              <label htmlFor="monitor-vps-host-input" className="block text-xs text-[var(--ink-2)]">公网主机 / IP</label>
               <input
+                id="monitor-vps-host-input"
                 type="text"
                 value={vpsHost}
                 onChange={(e) => setVpsHost(e.target.value)}
@@ -808,8 +817,9 @@ export function NodeMonitorPage() {
               />
             </div>
             <div className="space-y-1">
-              <div className="text-xs text-[var(--ink-2)]">TCP 端口</div>
+              <label htmlFor="monitor-vps-port-input" className="block text-xs text-[var(--ink-2)]">TCP 端口</label>
               <input
+                id="monitor-vps-port-input"
                 type="number"
                 min={1}
                 max={65535}
@@ -820,7 +830,7 @@ export function NodeMonitorPage() {
               />
             </div>
           </div>
-        </div>
+        </form>
       </Modal>
 
       {/* Auto-Switch Policy Modal */}
@@ -836,8 +846,8 @@ export function NodeMonitorPage() {
               取消
             </button>
             <button
-              type="button"
-              onClick={() => void handleSavePolicy()}
+              type="submit"
+              form="monitor-policy-form"
               className="sx-btn sx-btn-primary px-3.5 py-1.5 text-xs"
             >
               保存策略
@@ -846,7 +856,14 @@ export function NodeMonitorPage() {
         }
       >
         {policyDraft && (
-          <div className="space-y-3">
+          <form
+            id="monitor-policy-form"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void handleSavePolicy()
+            }}
+            className="space-y-3"
+          >
             {policyError && (
               <div role="alert" className="rounded-lg border border-[var(--red)]/30 bg-[var(--red-bg)] text-[var(--red-ink)] px-3 py-2 text-xs">
                 {policyError}
@@ -872,8 +889,9 @@ export function NodeMonitorPage() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div className="space-y-1">
-                <div className="text-[11px] text-[var(--ink-2)]">离线阈值 (≥2)</div>
+                <label htmlFor="monitor-fail-streak-input" className="block text-[11px] text-[var(--ink-2)]">离线阈值 (≥2)</label>
                 <input
+                  id="monitor-fail-streak-input"
                   type="text"
                   inputMode="numeric"
                   value={failStreakDraft}
@@ -887,8 +905,9 @@ export function NodeMonitorPage() {
                 />
               </div>
               <div className="space-y-1">
-                <div className="text-[11px] text-[var(--ink-2)]">评分领先 (≥5)</div>
+                <label htmlFor="monitor-score-margin-input" className="block text-[11px] text-[var(--ink-2)]">评分领先 (≥5)</label>
                 <input
+                  id="monitor-score-margin-input"
                   type="text"
                   inputMode="numeric"
                   value={scoreMarginDraft}
@@ -902,8 +921,9 @@ export function NodeMonitorPage() {
                 />
               </div>
               <div className="space-y-1">
-                <div className="text-[11px] text-[var(--ink-2)]">冷却秒 (≥30)</div>
+                <label htmlFor="monitor-cooldown-input" className="block text-[11px] text-[var(--ink-2)]">冷却秒 (≥30)</label>
                 <input
+                  id="monitor-cooldown-input"
                   type="text"
                   inputMode="numeric"
                   value={cooldownDraft}
@@ -918,8 +938,9 @@ export function NodeMonitorPage() {
               </div>
             </div>
             <div className="space-y-1">
-              <div className="text-xs text-[var(--ink-2)]">隔离带宽测速 URL（≤ 8 MiB / 6s）</div>
+              <label htmlFor="monitor-bw-url-input" className="block text-xs text-[var(--ink-2)]">隔离带宽测速 URL（≤ 8 MiB / 6s）</label>
               <input
+                id="monitor-bw-url-input"
                 type="url"
                 value={policyDraft.bandwidthTestUrl}
                 onChange={(e) =>
@@ -928,7 +949,7 @@ export function NodeMonitorPage() {
                 className="sx-input text-xs font-mono"
               />
             </div>
-          </div>
+          </form>
         )}
       </Modal>
     </div>

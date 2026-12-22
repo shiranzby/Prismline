@@ -1152,7 +1152,7 @@ pub fn build_runtime_yaml_with_extensions(
     for chain in chains.iter().filter(|c| c.enabled) {
         let Some(planned_name) = planned_chain_names.get(&chain.id) else {
             eprintln!(
-                "[SparkleX] 跳过当前订阅缺失节点的链式代理: {} (landing={}, dialer={})",
+                "[Prismline] 跳过当前订阅缺失节点的链式代理: {} (landing={}, dialer={})",
                 chain.name, chain.landing_node, chain.dialer_proxy
             );
             continue;
@@ -1556,7 +1556,7 @@ pub fn build_runtime_yaml_with_extensions(
             tun_map.remove(&s("include-process"));
             tun_map.remove(&s("exclude-process"));
         }
-        // Prevent TUN self-capture of SparkleX direct probes & direct rate-limit relays.
+        // Prevent TUN self-capture of Prismline direct probes & direct rate-limit relays.
         if effective_tun && !tun_map.contains_key(&s("include-process")) {
             let mut excl = tun_map
                 .get(&s("exclude-process"))
@@ -1565,9 +1565,9 @@ pub fn build_runtime_yaml_with_extensions(
                 .unwrap_or_default();
             if !excl
                 .iter()
-                .any(|v| v.as_str().is_some_and(|x| x.eq_ignore_ascii_case("sparklex.exe")))
+                .any(|v| v.as_str().is_some_and(|x| x.eq_ignore_ascii_case("prismline.exe")))
             {
-                excl.push(s("sparklex.exe"));
+                excl.push(s("prismline.exe"));
             }
             if let Some(ov) = active_overlay {
                 let proc_list: &[&str] = if ov.mode == "external_coexist" {
@@ -1733,7 +1733,7 @@ pub fn build_runtime_yaml_with_extensions(
 
                 let is_proxied_rule = outbound != "DIRECT" && outbound != "REJECT";
                 if is_proxied_rule {
-                    // Antlane Tailscale direct bypass (hard redline: never bypass ports 53/853 DNS)
+                    // Tailscale direct bypass (hard redline: never bypass ports 53/853 DNS)
                     if rule.bypass_tailscale {
                         injected_rules.push(s(&format!(
                             "AND,(({},{}),(IP-CIDR,100.64.0.0/10,no-resolve),(NOT,((DST-PORT,53))),(NOT,((DST-PORT,853)))),DIRECT",
@@ -1745,7 +1745,7 @@ pub fn build_runtime_yaml_with_extensions(
                         )));
                     }
 
-                    // Antlane Custom LAN direct bypass (never bypass ports 53/853 DNS)
+                    // Custom LAN direct bypass (never bypass ports 53/853 DNS)
                     if rule.bypass_lan_direct {
                         for raw_lan in settings.direct_bypass_lan_targets.iter().take(32) {
                             if let Some(parsed) = parse_private_lan_target(raw_lan) {
@@ -1769,7 +1769,7 @@ pub fn build_runtime_yaml_with_extensions(
                         }
                     }
 
-                    // Antlane QUIC/HTTP3 block -> force TCP fallback when allow_quic == false
+                    // QUIC/HTTP3 block -> force TCP fallback when allow_quic == false
                     if !rule.allow_quic {
                         injected_rules.push(s(&format!(
                             "AND,(({},{}),(NETWORK,udp),(DST-PORT,443)),REJECT",
@@ -1907,15 +1907,25 @@ pub fn build_runtime_yaml_with_extensions(
         || !user_main_lines.is_empty()
         || user_match_line.is_some();
 
-    // 1. Loopback & self-process guard rules (prevents 127.0.0.1 / ::1 / sparklex.exe loops)
+    // 1. Loopback & TUN-scoped self-process guard rules.
+    // Never emit an unconditional `PROCESS-NAME,prismline.exe,DIRECT` rule, because
+    // Mihomo's `find-process-mode: always` would match explicit proxy requests sent by
+    // Prismline to `127.0.0.1:<mixed_port>` (such as egress/AI probes) and force them
+    // DIRECT in `rule` mode. Direct internal HTTP clients already opt out via `.no_proxy()`.
     if has_custom_top_rules || effective_tun {
         for guard_line in [
             "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
             "IP-CIDR6,::1/128,DIRECT,no-resolve",
             "DOMAIN,localhost,DIRECT",
-            "PROCESS-NAME,sparklex.exe,DIRECT",
         ] {
             push_unique_rule(&mut final_rules, &mut seen_rule_lines, guard_line.to_string());
+        }
+        if effective_tun {
+            push_unique_rule(
+                &mut final_rules,
+                &mut seen_rule_lines,
+                "AND,((IN-TYPE,TUN),(PROCESS-NAME,prismline.exe)),DIRECT".to_string(),
+            );
         }
     }
 
@@ -1960,6 +1970,21 @@ pub fn build_runtime_yaml_with_extensions(
 
     // 5. Terminal MATCH override (whitelist MATCH,DIRECT wins, otherwise user MATCH)
     if whitelist_mode {
+        if has_profile_topology
+            && default_group_name != "DIRECT"
+            && default_group_name != "REJECT"
+        {
+            if let Ok(safe_default) = validate_rule_token("默认代理组", &default_group_name) {
+                push_unique_rule(
+                    &mut final_rules,
+                    &mut seen_rule_lines,
+                    format!(
+                        "AND,((NOT,((IN-TYPE,TUN))),(PROCESS-NAME,prismline.exe)),{}",
+                        safe_default
+                    ),
+                );
+            }
+        }
         push_unique_rule(&mut final_rules, &mut seen_rule_lines, "MATCH,DIRECT".to_string());
     } else if let Some(match_line) = user_match_line {
         push_unique_rule(&mut final_rules, &mut seen_rule_lines, match_line);
@@ -2622,18 +2647,18 @@ pub struct RuleMatchResult {
     pub skipped_dynamic_rules: usize,
 }
 
-/// Iterative glob matcher supporting `*` and `?` (ASCII case-insensitive, zero ReDoS).
+/// Iterative glob matcher supporting `*` and `?` (Unicode-safe lowercase, zero ReDoS).
 fn wildcard_match_ci(pattern: &str, text: &str) -> bool {
-    let p: Vec<u8> = pattern.to_ascii_lowercase().into_bytes();
-    let t: Vec<u8> = text.to_ascii_lowercase().into_bytes();
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let t: Vec<char> = text.to_lowercase().chars().collect();
     let (mut pi, mut ti) = (0usize, 0usize);
     let mut star_idx: Option<usize> = None;
     let mut match_ti = 0usize;
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
             pi += 1;
             ti += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
+        } else if pi < p.len() && p[pi] == '*' {
             star_idx = Some(pi);
             match_ti = ti;
             pi += 1;
@@ -2645,7 +2670,7 @@ fn wildcard_match_ci(pattern: &str, text: &str) -> bool {
             return false;
         }
     }
-    while pi < p.len() && p[pi] == b'*' {
+    while pi < p.len() && p[pi] == '*' {
         pi += 1;
     }
     pi == p.len()
@@ -2749,9 +2774,12 @@ pub fn simulate_rule_match(raw_yaml: &str, query: &RuleMatchQuery) -> Result<Rul
                 .as_deref()
                 .filter(|h| !payload.is_empty() && wildcard_match_ci(payload, h))
                 .map(|h| format!("域名 {} 匹配通配符 {}", h, payload)),
-            "IP-CIDR" | "IP-CIDR6" => ip_addr
-                .filter(|addr| ip_matches_cidr(*addr, payload))
-                .map(|addr| format!("IP {} 落入网段 {}", addr, payload)),
+            "IP-CIDR" => ip_addr
+                .filter(|addr| addr.is_ipv4() && ip_matches_cidr(*addr, payload))
+                .map(|addr| format!("IPv4 {} 落入网段 {}", addr, payload)),
+            "IP-CIDR6" => ip_addr
+                .filter(|addr| addr.is_ipv6() && ip_matches_cidr(*addr, payload))
+                .map(|addr| format!("IPv6 {} 落入网段 {}", addr, payload)),
             "PROCESS-NAME" => proc_name
                 .as_deref()
                 .filter(|pn| pn.eq_ignore_ascii_case(payload))
@@ -2776,7 +2804,21 @@ pub fn simulate_rule_match(raw_yaml: &str, query: &RuleMatchQuery) -> Result<Rul
                 ok.then(|| format!("目标端口 {} 匹配 DST-PORT,{}", port, payload))
             }),
             "MATCH" => Some("命中兜底规则 MATCH".to_string()),
-            "RULE-SET" | "GEOIP" | "GEOSITE" | "DOMAIN-REGEX" | "PROCESS-PATH-REGEX" | "PROCESS-NAME-REGEX" => {
+            "RULE-SET"
+            | "GEOIP"
+            | "GEOSITE"
+            | "DOMAIN-REGEX"
+            | "PROCESS-PATH-REGEX"
+            | "PROCESS-NAME-REGEX"
+            | "AND"
+            | "OR"
+            | "NOT"
+            | "SUB-RULE"
+            | "IP-ASN"
+            | "SRC-IP-CIDR"
+            | "SRC-PORT"
+            | "NETWORK"
+            | "IP-SUFFIX" => {
                 skipped_dynamic += 1;
                 None
             }
@@ -2957,20 +2999,96 @@ rules:
         assert_eq!(rules[0].as_str(), Some("IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"));
         assert_eq!(rules[1].as_str(), Some("IP-CIDR6,::1/128,DIRECT,no-resolve"));
         assert_eq!(rules[2].as_str(), Some("DOMAIN,localhost,DIRECT"));
-        assert_eq!(rules[3].as_str(), Some("PROCESS-NAME,sparklex.exe,DIRECT"));
         assert_eq!(
-            rules[4].as_str(),
+            rules[3].as_str(),
             Some(r"PROCESS-PATH,C:\Riot Games\VALORANT\VALORANT-Win64-Shipping.exe,DIRECT")
         );
         assert_eq!(
-            rules[5].as_str(),
+            rules[4].as_str(),
             Some(r"PROCESS-PATH,C:\Apps\Antigravity.exe,SG-Landing")
         );
-        assert_eq!(rules[6].as_str(), Some("DOMAIN-SUFFIX,google.com,PROXY"));
+        assert_eq!(rules[5].as_str(), Some("DOMAIN-SUFFIX,google.com,PROXY"));
+        assert!(!rules
+            .iter()
+            .any(|r| r.as_str() == Some("PROCESS-NAME,prismline.exe,DIRECT")));
     }
 
     #[test]
-    fn on_demand_tun_completes_auto_route_and_excludes_lan_targets_without_hardcoded_campus_ip() {
+    fn self_process_guard_scopes_to_tun_and_never_forces_explicit_proxy_direct() {
+        let dummy_rule = [AppProxyRule {
+            id: "r-app".into(),
+            name: "DemoApp".into(),
+            enabled: true,
+            match_kind: MatchKind::ProcessName,
+            match_value: "demo.exe".into(),
+            target: RouteTarget::Direct,
+            ..Default::default()
+        }];
+
+        // Case 1: RuleInject + auto mode -> no unconditional PROCESS-NAME,prismline.exe,DIRECT and no IN-TYPE,TUN rule
+        let mut s_rule = AppSettings::default();
+        s_rule.engine_mode = EngineMode::RuleInject;
+        s_rule.app_split_enabled = true;
+        s_rule.app_split_mode = "auto".into();
+        let out_rule = build_runtime_yaml(Some(SAMPLE_YAML), &s_rule, &[], &dummy_rule).unwrap();
+        let parsed_rule: Value = serde_yaml::from_str(&out_rule.yaml_text).unwrap();
+        let rules_1: Vec<&str> = parsed_rule["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(!rules_1.contains(&"PROCESS-NAME,prismline.exe,DIRECT"));
+        assert!(!rules_1.iter().any(|r| r.contains("IN-TYPE,TUN")));
+
+        // Case 2: OnDemandTun + auto mode -> tun.exclude-process + TUN-scoped guard only
+        let mut s_tun = AppSettings::default();
+        s_tun.engine_mode = EngineMode::OnDemandTun;
+        s_tun.app_split_enabled = true;
+        s_tun.app_split_mode = "auto".into();
+        let out_tun = build_runtime_yaml(Some(SAMPLE_YAML), &s_tun, &[], &dummy_rule).unwrap();
+        let parsed_tun: Value = serde_yaml::from_str(&out_tun.yaml_text).unwrap();
+        let tun_excl: Vec<&str> = parsed_tun["tun"]["exclude-process"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(tun_excl.iter().any(|x| x.eq_ignore_ascii_case("prismline.exe")));
+        let rules_2: Vec<&str> = parsed_tun["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(rules_2.contains(&"AND,((IN-TYPE,TUN),(PROCESS-NAME,prismline.exe)),DIRECT"));
+        assert!(!rules_2.contains(&"PROCESS-NAME,prismline.exe,DIRECT"));
+
+        // Case 3: whitelist mode -> explicit non-TUN Prismline requests route to default group before MATCH,DIRECT
+        for mode in [EngineMode::RuleInject, EngineMode::OnDemandTun] {
+            let mut s_wl = AppSettings::default();
+            s_wl.engine_mode = mode;
+            s_wl.app_split_enabled = true;
+            s_wl.app_split_mode = "whitelist".into();
+            let out_wl = build_runtime_yaml(Some(SAMPLE_YAML), &s_wl, &[], &dummy_rule).unwrap();
+            let parsed_wl: Value = serde_yaml::from_str(&out_wl.yaml_text).unwrap();
+            let rules_3: Vec<&str> = parsed_wl["rules"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            assert!(!rules_3.contains(&"PROCESS-NAME,prismline.exe,DIRECT"));
+            assert_eq!(rules_3.last().copied(), Some("MATCH,DIRECT"));
+            assert_eq!(
+                rules_3[rules_3.len() - 2],
+                "AND,((NOT,((IN-TYPE,TUN))),(PROCESS-NAME,prismline.exe)),PROXY"
+            );
+        }
+    }
+
+    #[test]
+    fn on_demand_tun_completes_auto_route_and_excludes_lan_targets() {
         let mut settings = AppSettings::default();
         settings.engine_mode = EngineMode::OnDemandTun;
         settings.direct_bypass_lan_targets = vec!["192.168.50.0/24".to_string()];
@@ -3141,7 +3259,7 @@ rules:
     }
 
     #[test]
-    fn app_split_modes_whitelist_blacklist_antlane_options_and_user_overrides_work() {
+    fn app_split_modes_whitelist_blacklist_protection_options_and_user_overrides_work() {
         let mut settings = AppSettings::default();
         settings.app_split_enabled = true;
         settings.app_split_mode = "whitelist".into();
@@ -3337,7 +3455,7 @@ rules:
             .and_then(|v| v.as_sequence())
             .map(|seq| seq.iter().filter_map(|v| v.as_str()).collect())
             .unwrap_or_default();
-        assert_eq!(excludes, vec!["sparklex.exe"]);
+        assert_eq!(excludes, vec!["prismline.exe"]);
         let rule_strs: Vec<String> = map
             .get(&s("rules"))
             .unwrap()

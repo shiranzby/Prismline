@@ -158,7 +158,7 @@ function SparkleProfileMeter({
             title="点击切换 到期时间 / 更新时间"
             className={`shrink-0 px-2 py-0.5 rounded-md text-[13px] border-0 cursor-pointer transition-colors ${
               isCurrent
-                ? 'bg-white/15 hover:bg-white/25 text-white'
+                ? 'bg-[var(--brand-ink)]/15 hover:bg-[var(--brand-ink)]/25 text-[var(--brand-ink)]'
                 : expiry.expired && !showUpdated
                   ? 'bg-[var(--red-bg)] text-[var(--red-ink)] font-medium'
                   : 'bg-[var(--surface-2)] hover:bg-[var(--soft)] text-[var(--ink-2)]'
@@ -172,7 +172,7 @@ function SparkleProfileMeter({
             key="date"
             className={`shrink-0 px-2 py-0.5 rounded-md text-[13px] ${
               isCurrent
-                ? 'bg-white/15 text-white'
+                ? 'bg-[var(--brand-ink)]/15 text-[var(--brand-ink)]'
                 : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
             }`}
           >
@@ -186,7 +186,7 @@ function SparkleProfileMeter({
       {(showTrafficText || showUpdatedAt) && (
         <div
           className={`flex flex-wrap items-center justify-between gap-2 ${
-            isCurrent ? 'text-white/95' : 'text-[var(--ink-2)]'
+            isCurrent ? 'text-[var(--brand-ink)]' : 'text-[var(--ink-2)]'
           }`}
         >
           {reverseInline ? [dateNode, trafficNode] : [trafficNode, dateNode]}
@@ -255,10 +255,10 @@ export function ProfilesPage() {
     invalidateEgressCache()
     invalidateExitMatrixCache()
     invalidateAllNodeProbeEntries()
-    await Promise.all([refreshProfiles(), refreshProxies(), refreshCore()])
+    await Promise.all([refreshProfiles(), refreshCore()])
   }
 
-  // Shared pointer reorder hook (CF Monitor-style translucent floating clone + FLIP siblings)
+  // Shared pointer reorder hook (translucent floating clone + FLIP siblings)
   const profileIds = useMemo(() => profiles.profiles.map((p) => p.id), [profiles.profiles])
   const profileById = useMemo(
     () => new Map(profiles.profiles.map((p) => [p.id, p])),
@@ -330,8 +330,7 @@ export function ProfilesPage() {
           void api
             .importLocalProfileFile(yamlPath)
             .then(async () => {
-              await refreshProfiles()
-              await refreshProxies()
+              await syncAfterProfileMutation()
               if (!cancelled) notify('ok', '已通过拖拽导入本地 YAML 配置')
             })
             .catch((e) => {
@@ -390,7 +389,8 @@ export function ProfilesPage() {
 
   const handleQuickImportUrl = async () => {
     const trimmedUrl = normalizeImportUrlInput(quickUrl)
-    if (!trimmedUrl || busy) return
+    if (!trimmedUrl || busyRef.current) return
+    busyRef.current = true
     setImportingQuick(true)
     setBusy(true)
     try {
@@ -408,6 +408,7 @@ export function ProfilesPage() {
     } catch (e) {
       notify('err', String(e))
     } finally {
+      busyRef.current = false
       setImportingQuick(false)
       setBusy(false)
     }
@@ -430,6 +431,8 @@ export function ProfilesPage() {
       setImportOpen(true)
       return
     }
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     try {
       const { open } = await import('@tauri-apps/plugin-dialog')
@@ -445,6 +448,7 @@ export function ProfilesPage() {
     } catch (e) {
       notify('err', String(e))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -485,6 +489,8 @@ export function ProfilesPage() {
   }
 
   const handleImport = async () => {
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     try {
       if (importMode === 'url') {
@@ -507,13 +513,15 @@ export function ProfilesPage() {
     } catch (e) {
       notify('err', String(e))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
 
   const handleActivate = async (id: string) => {
     setOpenMenuId(null)
-    if (busy || profiles.activeId === id) return
+    if (busyRef.current || profiles.activeId === id) return
+    busyRef.current = true
     setBusy(true)
     try {
       await api.activateProfile(id)
@@ -522,6 +530,7 @@ export function ProfilesPage() {
     } catch (e) {
       notify('err', String(e))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -614,7 +623,8 @@ export function ProfilesPage() {
   }
 
   const saveEditInfo = async () => {
-    if (!editInfoTarget) return
+    if (!editInfoTarget || busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     try {
       const parsedInterval = Number(editInfoInterval.trim())
@@ -636,6 +646,7 @@ export function ProfilesPage() {
     } catch (e) {
       notify('err', String(e))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -654,10 +665,10 @@ export function ProfilesPage() {
   const handleCopyDeepLink = async (p: ProfileMeta) => {
     setOpenMenuId(null)
     if (!p.url) return
-    const deep = `clash://install-config?url=${encodeURIComponent(p.url)}&name=${encodeURIComponent(p.name)}`
+    const deep = `prismline://install-config?url=${encodeURIComponent(p.url)}&name=${encodeURIComponent(p.name)}`
     const ok = await copyTextWithFallback(deep)
     if (ok) {
-      notify('ok', '已复制 clash:// 深链接')
+      notify('ok', '已复制 prismline:// 深链接')
     } else {
       notify('err', '复制失败，请在「编辑订阅信息」中手动复制')
     }
@@ -769,7 +780,7 @@ export function ProfilesPage() {
 
   return (
     <div className="space-y-4">
-      {/* Sparkle Sticky Top Quick-Import Header */}
+      {/* Sticky Top Quick-Import Header */}
       <div className="sticky top-0 z-10 sx-card !bg-[var(--popover-surface)] p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -840,7 +851,7 @@ export function ProfilesPage() {
             <input
               type="text"
               className="sx-input pr-9"
-              placeholder="输入或粘贴 Clash / Mihomo 订阅链接（支持 clash:// 深链接）..."
+              placeholder="输入或粘贴订阅链接（支持 prismline://、clash://、mihomo://、sparklex://）..."
               value={quickUrl}
               onChange={(e) => setQuickUrl(e.target.value)}
               onKeyDown={(e) => {
@@ -917,7 +928,7 @@ export function ProfilesPage() {
         </div>
       </div>
 
-      {/* Sparkle ProfileItem Cards Grid */}
+      {/* ProfileItem Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
         {renderedProfiles.map((p, idx) => {
           const active = profiles.activeId === p.id
@@ -952,7 +963,7 @@ export function ProfilesPage() {
                     aria-label={`拖拽排序 ${p.name}`}
                     onClick={(e) => e.stopPropagation()}
                     className={`cursor-grab active:cursor-grabbing shrink-0 p-0.5 rounded border-0 bg-transparent touch-none ${
-                      active ? 'text-white/75 hover:text-white' : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                      active ? 'text-[var(--brand-ink)]/85 hover:text-[var(--brand-ink)]' : 'text-[var(--muted)] hover:text-[var(--ink)]'
                     }`}
                     title="按住拖拽调整排序"
                   >
@@ -975,7 +986,7 @@ export function ProfilesPage() {
                         }}
                         className={`w-8 h-8 inline-flex items-center justify-center rounded-lg border-0 cursor-pointer transition-colors ${
                           active
-                            ? 'bg-white/15 hover:bg-white/25 text-white'
+                            ? 'bg-[var(--brand-ink)]/15 hover:bg-[var(--brand-ink)]/25 text-[var(--brand-ink)]'
                             : 'bg-[var(--surface-2)] hover:bg-[var(--soft)] text-[var(--ink-2)]'
                         }`}
                         title="更新订阅"
@@ -999,7 +1010,7 @@ export function ProfilesPage() {
                         }}
                         className={`w-8 h-8 flex items-center justify-center rounded-lg border-0 cursor-pointer transition-colors ${
                           active
-                            ? 'bg-white/15 hover:bg-white/25 text-white'
+                            ? 'bg-[var(--brand-ink)]/15 hover:bg-[var(--brand-ink)]/25 text-[var(--brand-ink)]'
                             : 'bg-transparent hover:bg-[var(--red-bg)] text-[var(--red-ink)]'
                         }`}
                         title="删除订阅"
@@ -1132,7 +1143,7 @@ export function ProfilesPage() {
                                   onClick={() => void handleCopyDeepLink(p)}
                                 >
                                   <Link2 className="w-3.5 h-3.5 shrink-0" />
-                                  <span>复制 clash:// 深链接</span>
+                                  <span>复制 prismline:// 深链接</span>
                                 </button>
                               </>
                             )}
@@ -1212,7 +1223,7 @@ export function ProfilesPage() {
                                 }}
                                 className={`font-bold text-[16px] leading-snug truncate max-w-full text-left bg-transparent border-0 p-0 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 ${
                                   active
-                                    ? 'text-white focus-visible:ring-white/90'
+                                    ? 'text-[var(--brand-ink)] focus-visible:ring-[var(--brand-ink)]/90'
                                     : 'text-[var(--ink)] focus-visible:ring-[var(--brand)]'
                                 }`}
                               >
@@ -1220,7 +1231,7 @@ export function ProfilesPage() {
                               </button>
                             </h3>
                             {active && (
-                              <span className="inline-flex items-center leading-none text-[11px] px-2 py-0.5 rounded-full bg-white/20 text-white font-semibold shrink-0">
+                              <span className="inline-flex items-center leading-none text-[11px] px-2 py-0.5 rounded-full bg-[var(--brand-ink)]/20 text-[var(--brand-ink)] font-semibold shrink-0">
                                 当前使用
                               </span>
                             )}
@@ -1228,7 +1239,7 @@ export function ProfilesPage() {
                               <span
                                 className={`inline-flex items-center leading-none text-[10px] px-1.5 py-0.5 rounded-full shrink-0 ${
                                   active
-                                    ? 'bg-white/15 text-white'
+                                    ? 'bg-[var(--brand-ink)]/15 text-[var(--brand-ink)]'
                                     : 'bg-[var(--brand-soft)] text-[var(--brand-text)]'
                                 }`}
                                 title="此订阅更新时将通过本地代理拉取"
@@ -1275,7 +1286,7 @@ export function ProfilesPage() {
                       <div
                         key={fid}
                         className={`text-xs truncate ${
-                          active ? 'text-white/80' : 'text-[var(--muted)]'
+                          active ? 'text-[var(--brand-ink)]/90' : 'text-[var(--muted)]'
                         }`}
                       >
                         {p.url || '本地 YAML 导入'}
@@ -1287,7 +1298,7 @@ export function ProfilesPage() {
                         key={fid}
                         className={`rounded-lg px-2.5 py-1.5 flex flex-wrap gap-2.5 text-xs num ${
                           active
-                            ? 'bg-white/15 text-white'
+                            ? 'bg-[var(--brand-ink)]/15 text-[var(--brand-ink)]'
                             : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
                         }`}
                       >
@@ -1358,7 +1369,7 @@ export function ProfilesPage() {
                     <div key="grip-bar" className="flex items-center justify-between gap-2">
                       {dragGripBtn}
                       {active && (
-                        <span className="inline-flex items-center leading-none text-[11px] px-2 py-0.5 rounded-full bg-white/20 text-white font-semibold shrink-0">
+                        <span className="inline-flex items-center leading-none text-[11px] px-2 py-0.5 rounded-full bg-[var(--brand-ink)]/20 text-[var(--brand-ink)] font-semibold shrink-0">
                           当前使用
                         </span>
                       )}
@@ -1391,17 +1402,24 @@ export function ProfilesPage() {
               取消
             </button>
             <button
-              type="button"
+              type="submit"
+              form="profile-import-form"
               disabled={busy}
               className="sx-btn sx-btn-primary"
-              onClick={() => void handleImport()}
             >
               {busy ? '导入校验中...' : '确认导入'}
             </button>
           </>
         }
       >
-        <div className="space-y-3">
+        <form
+          id="profile-import-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void handleImport()
+          }}
+          className="space-y-3"
+        >
           <SegmentedTabs<'url' | 'yaml'>
             role="group"
             ariaLabel="订阅导入方式"
@@ -1414,8 +1432,9 @@ export function ProfilesPage() {
           />
 
           <div>
-            <label className="block text-xs text-[var(--muted)] mb-1">订阅名称（留空自动解析）</label>
+            <label htmlFor="profile-import-name" className="block text-xs text-[var(--muted)] mb-1">订阅名称（留空自动解析）</label>
             <input
+              id="profile-import-name"
               type="text"
               className="sx-input"
               placeholder="例如：主用新加坡订阅"
@@ -1427,8 +1446,9 @@ export function ProfilesPage() {
           {importMode === 'url' ? (
             <div className="space-y-3">
               <div>
-                <label className="block text-xs text-[var(--muted)] mb-1">订阅 URL</label>
+                <label htmlFor="profile-import-url" className="block text-xs text-[var(--muted)] mb-1">订阅 URL</label>
                 <input
+                  id="profile-import-url"
                   type="text"
                   className="sx-input"
                   placeholder="https://example.com/sub"
@@ -1447,8 +1467,9 @@ export function ProfilesPage() {
             </div>
           ) : (
             <div>
-              <label className="block text-xs text-[var(--muted)] mb-1">Clash YAML 内容</label>
+              <label htmlFor="profile-import-yaml" className="block text-xs text-[var(--muted)] mb-1">Clash YAML 内容</label>
               <textarea
+                id="profile-import-yaml"
                 rows={10}
                 className="sx-input font-mono text-xs"
                 placeholder={'proxies:\n  - name: "SG-VPS"\n    type: ss\n...'}
@@ -1457,7 +1478,7 @@ export function ProfilesPage() {
               />
             </div>
           )}
-        </div>
+        </form>
       </Modal>
 
       {/* Edit Profile Info Modal */}
@@ -1472,20 +1493,28 @@ export function ProfilesPage() {
               取消
             </button>
             <button
-              type="button"
+              type="submit"
+              form="profile-edit-info-form"
               disabled={busy || !editInfoName.trim()}
               className="sx-btn sx-btn-primary"
-              onClick={() => void saveEditInfo()}
             >
               保存信息
             </button>
           </>
         }
       >
-        <div className="space-y-3">
+        <form
+          id="profile-edit-info-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (editInfoName.trim()) void saveEditInfo()
+          }}
+          className="space-y-3"
+        >
           <div>
-            <label className="block text-xs text-[var(--muted)] mb-1">订阅名称</label>
+            <label htmlFor="profile-edit-name" className="block text-xs text-[var(--muted)] mb-1">订阅名称</label>
             <input
+              id="profile-edit-name"
               type="text"
               className="sx-input"
               value={editInfoName}
@@ -1493,8 +1522,9 @@ export function ProfilesPage() {
             />
           </div>
           <div>
-            <label className="block text-xs text-[var(--muted)] mb-1">订阅地址（可选）</label>
+            <label htmlFor="profile-edit-url" className="block text-xs text-[var(--muted)] mb-1">订阅地址（可选）</label>
             <input
+              id="profile-edit-url"
               type="text"
               className="sx-input font-mono text-xs"
               value={editInfoUrl}
@@ -1519,10 +1549,11 @@ export function ProfilesPage() {
             />
           </div>
           <div>
-            <label className="block text-xs text-[var(--muted)] mb-1">
+            <label htmlFor="profile-edit-interval" className="block text-xs text-[var(--muted)] mb-1">
               自动更新周期（小时，可选）
             </label>
             <input
+              id="profile-edit-interval"
               type="text"
               disabled={!editInfoAutoUpdate}
               className="sx-input font-mono text-xs disabled:opacity-50"
@@ -1531,7 +1562,7 @@ export function ProfilesPage() {
               onChange={(e) => setEditInfoInterval(e.target.value)}
             />
           </div>
-        </div>
+        </form>
       </Modal>
 
       {/* Offline SVG QR Code Modal */}

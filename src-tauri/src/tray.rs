@@ -37,7 +37,7 @@ pub struct TrayMenuState {
     action_targets: Mutex<HashMap<String, TrayActionTarget>>,
 }
 
-const MAIN_TRAY_ID: &str = "sparklex-main-tray";
+const MAIN_TRAY_ID: &str = "prismline-main-tray";
 const MAX_TRAY_PROFILES: usize = 12;
 const MAX_TRAY_NODES: usize = 16;
 
@@ -77,7 +77,7 @@ pub fn show_main_window(app: &AppHandle) {
 fn notify_tray_error(app: &AppHandle, action: &str, err: &str, focus_window: bool) {
     let base = app_data_dir();
     append_startup_log(&base, &format!("tray action '{}' failed: {}", action, err));
-    let _ = app.emit("sparklex://tray-error", err.to_string());
+    let _ = app.emit("prismline://tray-error", err.to_string());
     if focus_window {
         show_main_window(app);
     }
@@ -297,9 +297,9 @@ fn collect_tray_snapshot_sync(
             "启动 Mihomo 内核".to_string()
         },
         tooltip: if running {
-            format!("SparkleX · 运行中 (:{})", settings.mixed_port)
+            format!("Prismline · 运行中 (:{})", settings.mixed_port)
         } else {
-            "SparkleX · 已停止".to_string()
+            "Prismline · 已停止".to_string()
         },
         sysproxy_mode: settings.effective_system_proxy_mode().to_string(),
         tun_checked: settings.tun_enabled,
@@ -472,7 +472,7 @@ fn build_tray_menu<M: tauri::Manager<Wry>>(
         None::<&str>,
     )?;
     let show_item = MenuItem::with_id(manager, "show", "打开主面板", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(manager, "quit", "退出 SparkleX", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(manager, "quit", "退出 Prismline", true, None::<&str>)?;
 
     let sep1 = PredefinedMenuItem::separator(manager)?;
     let sep2 = PredefinedMenuItem::separator(manager)?;
@@ -541,11 +541,16 @@ pub fn refresh_tray(app: &AppHandle) {
                 let preferred_order = if !settings.advanced.proxy_group_order.is_empty() {
                     settings.advanced.proxy_group_order.clone()
                 } else {
-                    std::fs::read_to_string(crate::storage::runtime_config_path(&base_for_fetch))
-                        .ok()
-                        .as_deref()
-                        .map(extract_group_order_from_yaml)
-                        .unwrap_or_default()
+                    let rt_path = crate::storage::runtime_config_path(&base_for_fetch);
+                    tokio::task::spawn_blocking(move || {
+                        std::fs::read_to_string(rt_path)
+                            .ok()
+                            .as_deref()
+                            .map(extract_group_order_from_yaml)
+                            .unwrap_or_default()
+                    })
+                    .await
+                    .unwrap_or_default()
                 };
                 fetch_proxies(&http_client, &settings, &preferred_order)
                     .await
@@ -627,7 +632,7 @@ where
             notify_tray_error(&app, reason, &err, true);
         }
         refresh_tray(&app);
-        let _ = app.emit("sparklex://state-changed", reason);
+        let _ = app.emit("prismline://state-changed", reason);
     });
 }
 
@@ -685,7 +690,7 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     refresh_tray(&handle);
                     let _ = handle.emit(
-                        "sparklex://state-changed",
+                        "prismline://state-changed",
                         if is_profile { "tray-profile" } else { "tray-node" },
                     );
                 });
@@ -709,7 +714,7 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                             notify_tray_error(&handle, "toggle_core", &err, true);
                         }
                         refresh_tray(&handle);
-                        let _ = handle.emit("sparklex://state-changed", "tray-core");
+                        let _ = handle.emit("prismline://state-changed", "tray-core");
                     });
                 }
                 "toggle_sysproxy" => {
@@ -790,7 +795,7 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         refresh_tray(&handle);
-                        let _ = handle.emit("sparklex://state-changed", "tray-floating-widget");
+                        let _ = handle.emit("prismline://state-changed", "tray-floating-widget");
                     });
                 }
                 "quit" => {
