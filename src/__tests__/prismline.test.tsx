@@ -144,7 +144,7 @@ afterEach(() => {
 })
 
 describe('Prismline core UI & interactions', () => {
-  it('CascadeRoutePicker supports selecting a proxy group first and then locking a node inside it', () => {
+  it('CascadeRoutePicker supports selecting a proxy group first and then locking a node inside it', async () => {
     const onChange = vi.fn()
     const current: RouteTarget = { kind: 'direct' }
 
@@ -154,23 +154,38 @@ describe('Prismline core UI & interactions', () => {
 
     // Stage 1: open and pick proxy group SG-VPS
     const stage1Btn = screen.getByTestId('cascade-stage1').querySelector('button')!
-    fireEvent.click(stage1Btn)
-    fireEvent.click(screen.getByText('SG-VPS'))
+    await act(async () => {
+      fireEvent.click(stage1Btn)
+      await Promise.resolve()
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByText('SG-VPS'))
+      await Promise.resolve()
+    })
     expect(onChange).toHaveBeenCalledWith({ kind: 'proxyGroup', group: 'SG-VPS' })
 
     // Rerender with selected group to expose stage 2 node picker
-    rerender(
-      <CascadeRoutePicker
-        value={{ kind: 'proxyGroup', group: 'SG-VPS' }}
-        onChange={onChange}
-        proxies={sampleProxies}
-        chains={sampleChains}
-      />
-    )
+    await act(async () => {
+      rerender(
+        <CascadeRoutePicker
+          value={{ kind: 'proxyGroup', group: 'SG-VPS' }}
+          onChange={onChange}
+          proxies={sampleProxies}
+          chains={sampleChains}
+        />
+      )
+      await Promise.resolve()
+    })
 
     const stage2Btn = screen.getByTestId('cascade-stage2').querySelector('button')!
-    fireEvent.click(stage2Btn)
-    fireEvent.click(screen.getByText('⛓ SG|SG-HY2'))
+    await act(async () => {
+      fireEvent.click(stage2Btn)
+      await Promise.resolve()
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByText('⛓ SG|SG-HY2'))
+      await Promise.resolve()
+    })
     expect(onChange).toHaveBeenCalledWith({
       kind: 'proxyNode',
       group: 'SG-VPS',
@@ -1622,6 +1637,10 @@ describe('Prismline core UI & interactions', () => {
       ({ left: 220, top: 0, right: 420, bottom: 100, width: 200, height: 100, x: 220, y: 0, toJSON() {} }) as DOMRect
     const grip1 = screen.getByLabelText('拖拽排序 主力订阅')
     fireEvent(grip1, new MouseEvent('pointerdown', { button: 0, clientX: 20, clientY: 20, bubbles: true }))
+    // Wait past R118 240ms long-press guard before dragging
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 280))
+    })
     fireEvent(window, new MouseEvent('pointermove', { clientX: 340, clientY: 40, bubbles: true }))
     fireEvent(window, new MouseEvent('pointerup', { clientX: 340, clientY: 40, bubbles: true }))
     await waitFor(() => expect(reorderSpy).toHaveBeenCalledWith(['p2', 'p1']))
@@ -1713,7 +1732,9 @@ describe('Prismline core UI & interactions', () => {
     // Enable TUN strict route -> kill-switch toggle becomes active and honest
     const currentSettings = useAppStore.getState().settings
     if (currentSettings) {
-      useAppStore.setState({ settings: { ...currentSettings, tunEnabled: true } })
+      act(() => {
+        useAppStore.setState({ settings: { ...currentSettings, tunEnabled: true } })
+      })
     }
     const enabledKillSwitch = await screen.findByTestId('kill-switch-toggle')
     expect(enabledKillSwitch).not.toBeDisabled()
@@ -2904,7 +2925,12 @@ describe('Prismline core UI & interactions', () => {
     expect(useAppStore.getState().sidebarCollapsed).toBe(!prevCollapsed)
     fireEvent.keyDown(window, { key: ',', ctrlKey: true })
     expect(useAppStore.getState().page).toBe('settings')
-    useAppStore.setState({ sidebarCollapsed: prevCollapsed, page: 'dashboard' })
+    act(() => {
+      useAppStore.setState({ sidebarCollapsed: prevCollapsed, page: 'dashboard' })
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
     lView.unmount()
 
     // 3. ProxiesPage selectable ProxyNodeCard button activation (zero nested-interactive)
@@ -4130,7 +4156,10 @@ describe('Prismline core UI & interactions', () => {
             resolveLateProbe = resolve
           })
       )
-      const lateTask = probeSingleNodeIppure('US-Home', true)
+      let lateTask!: Promise<ExitIpInfo | null>
+      act(() => {
+        lateTask = probeSingleNodeIppure('US-Home', true)
+      })
       let resolveLateHydrate!: (m: Record<string, ExitIpInfo>) => void
       const hydrateSpy = vi.spyOn(api, 'getCachedNodeIppure').mockImplementationOnce(
         () =>
@@ -4139,8 +4168,11 @@ describe('Prismline core UI & interactions', () => {
           })
       )
       try {
-        const lateHydrate = hydrateCachedNodeIppure(true)
-        invalidateNodeProbeEntries(['US-Home'])
+        let lateHydrate!: Promise<void>
+        act(() => {
+          lateHydrate = hydrateCachedNodeIppure(true)
+          invalidateNodeProbeEntries(['US-Home'])
+        })
         await act(async () => {
           resolveLateProbe({
             ip: '99.99.99.99',
@@ -4917,23 +4949,29 @@ describe('Prismline core UI & interactions', () => {
       })
 
       // Unplugged NIC falls back automatically to all_physical (since core is stopped)
-      telemSpy.mockResolvedValueOnce(makeTelemetry(false, false))
+      telemSpy.mockResolvedValue(makeTelemetry(false, false))
       await act(async () => {
         await new Promise((r) => setTimeout(r, 1150))
       })
-      await waitFor(() => {
-        expect(view.getByTestId('live-status-source-select').textContent).toContain('全部物理网卡')
-      })
+      await waitFor(
+        () => {
+          expect(view.getByTestId('live-status-source-select').textContent).toContain('全部物理网卡')
+        },
+        { timeout: 3000 }
+      )
 
       // Core transitioning stopped -> running auto-switches source back to proxy
       telemSpy.mockResolvedValue(makeTelemetry(true))
       await act(async () => {
         await new Promise((r) => setTimeout(r, 1150))
       })
-      await waitFor(() => {
-        expect(view.getByTestId('live-status-source-select').textContent).toContain('代理内核流量')
-        expect(view.getByTestId('live-status-conn-count').textContent).toBe('4')
-      })
+      await waitFor(
+        () => {
+          expect(view.getByTestId('live-status-source-select').textContent).toContain('代理内核流量')
+          expect(view.getByTestId('live-status-conn-count').textContent).toBe('4')
+        },
+        { timeout: 3000 }
+      )
     } finally {
       view.unmount()
       telemSpy.mockRestore()
@@ -6047,10 +6085,10 @@ describe('Prismline core UI & interactions', () => {
       })
       const dash = render(<DashboardPage />)
       expect(await dash.findByTestId('onboarding-banner')).toBeInTheDocument()
-      // 3a. Clicking "前往配置内核" navigates to Settings with proxy_core tab intent
+      // 3a. Clicking "前往配置内核" navigates to Settings with core_update tab intent
       fireEvent.click(dash.getByTestId('onboarding-go-core-btn'))
       expect(useAppStore.getState().page).toBe('settings')
-      expect(useAppStore.getState().settingsTabIntent).toBe('proxy_core')
+      expect(useAppStore.getState().settingsTabIntent).toBe('core_update')
       const { SettingsPage } = await import('../pages/Settings')
       const settingsView = render(<SettingsPage />)
       fireEvent.click(await settingsView.findByRole('tab', { name: '内核与更新' }))

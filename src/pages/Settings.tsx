@@ -500,6 +500,8 @@ export function SettingsPage() {
     pacPortDraft,
     controllerSecretDraft,
     nameserversDraft,
+    delayTestUrlDraft,
+    tunMtuDraft,
     fontSizeDraft,
     fontWeightDraft,
     uiScaleDraft,
@@ -519,6 +521,8 @@ export function SettingsPage() {
     pacPortDraft,
     controllerSecretDraft,
     nameserversDraft,
+    delayTestUrlDraft,
+    tunMtuDraft,
     fontSizeDraft,
     fontWeightDraft,
     uiScaleDraft,
@@ -637,6 +641,20 @@ export function SettingsPage() {
         const dv = parseCustomNameservers(d.nameserversDraft)
         if (latest && dv.list) {
           settingsPatch.customNameservers = dv.list
+        }
+      }
+      if (latest) {
+        const cleanDelayUrl = d.delayTestUrlDraft.trim()
+        if (!validateDelayUrl(cleanDelayUrl) && cleanDelayUrl !== latest.delayTestUrl) {
+          settingsPatch.delayTestUrl = cleanDelayUrl
+        }
+        const trimmedMtu = d.tunMtuDraft.trim()
+        if (/^\d+$/.test(trimmedMtu)) {
+          const mtuNum = Number(trimmedMtu)
+          const prevMtu = normalizeAdvancedCustomization(latest.advanced).tunMtu
+          if (mtuNum >= 576 && mtuNum <= 65535 && mtuNum !== prevMtu) {
+            advPatch.tunMtu = mtuNum
+          }
         }
       }
       if (fontSizeTimerRef.current) {
@@ -1564,7 +1582,10 @@ export function SettingsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <SegmentedTabs<SettingsTab>
           value={tab}
-          onChange={setTab}
+          onChange={(next) => {
+            setTab(next)
+            useAppStore.getState().setTopbarSearchQuery('')
+          }}
           wrap
           ariaLabel="设置分组"
           testId="settings-tabs"

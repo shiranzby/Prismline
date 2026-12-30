@@ -1565,7 +1565,10 @@ fn stage_easytier_for_service(
     reject_hardlinks(core_bin)?;
     fn copy_if_changed_or_reuse(src: &Path, dst: &Path, label: &str) -> Result<(), String> {
         if let (Ok(sm), Ok(dm)) = (fs::metadata(src), fs::metadata(dst)) {
-            if dm.is_file() && sm.len() == dm.len() {
+            if dm.is_file()
+                && sm.len() == dm.len()
+                && matches!((sm.modified(), dm.modified()), (Ok(a), Ok(b)) if a == b)
+            {
                 return Ok(());
             }
         }
@@ -1734,6 +1737,7 @@ impl InstanceTrafficHistory {
 
 #[derive(Default)]
 pub struct EasyTierRuntimeManager {
+    lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
     slots: Mutex<HashMap<String, InstanceSlot>>,
     external_rate: Mutex<(u64, u64, i64, u64, u64)>,
     histories: Mutex<HashMap<String, InstanceTrafficHistory>>,
@@ -1776,6 +1780,7 @@ impl EasyTierRuntimeManager {
         run_mode: &str,
         log_level: &str,
     ) -> Result<u16, String> {
+        let _lifecycle = self.lifecycle_lock.lock().await;
         let inst_id = sanitize_instance_id(&profile.id)?;
         if has_reparse_point_in_ancestry(core_bin) || !core_bin.is_file() {
             return Err(format!("无效的 easytier-core.exe 路径: {}", core_bin.display()));
@@ -1790,7 +1795,7 @@ impl EasyTierRuntimeManager {
         };
 
         // Ensure existing slot for same id is stopped first.
-        let _ = self.stop_instance(&inst_id).await;
+        let _ = self.stop_instance_inner(&inst_id).await;
 
         let can_use_service_fallback = !effective_profile.flags.no_tun
             && !crate::startup::is_process_elevated()
@@ -1969,8 +1974,9 @@ impl EasyTierRuntimeManager {
         config_dir_opt: Option<&Path>,
         log_dir_opt: Option<&Path>,
     ) -> Result<u16, String> {
+        let _lifecycle = self.lifecycle_lock.lock().await;
         let Some(norm_url) = normalize_config_server_url(raw_server)? else {
-            self.stop_config_server().await?;
+            self.stop_instance_inner(EASYTIER_CONFIG_SERVER_ID).await?;
             return Ok(0);
         };
         if has_reparse_point_in_ancestry(core_bin) || !core_bin.is_file() {
@@ -1984,7 +1990,7 @@ impl EasyTierRuntimeManager {
             "off" | "error" | "warn" | "debug" | "trace" => log_level.trim().to_ascii_lowercase(),
             _ => "info".to_string(),
         };
-        let _ = self.stop_config_server().await;
+        let _ = self.stop_instance_inner(EASYTIER_CONFIG_SERVER_ID).await;
         let requested_port = rpc_portal_opt
             .and_then(|s| s.rsplit(':').next())
             .and_then(|p| p.parse::<u16>().ok())
@@ -2150,7 +2156,7 @@ impl EasyTierRuntimeManager {
         Ok(rpc_port)
     }
 
-    pub async fn stop_instance(&self, instance_id: &str) -> Result<(), String> {
+    async fn stop_instance_inner(&self, instance_id: &str) -> Result<(), String> {
         let taken = self
             .slots
             .lock()
@@ -2176,9 +2182,17 @@ impl EasyTierRuntimeManager {
                 }
             }
         } else if let Some(ch) = slot.child.take() {
-            kill_child_bounded(ch, Duration::from_secs(4));
+            let _ = tokio::task::spawn_blocking(move || {
+                kill_child_bounded(ch, Duration::from_secs(4));
+            })
+            .await;
         }
         Ok(())
+    }
+
+    pub async fn stop_instance(&self, instance_id: &str) -> Result<(), String> {
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        self.stop_instance_inner(instance_id).await
     }
 
     pub async fn stop_config_server(&self) -> Result<(), String> {
@@ -2186,15 +2200,52 @@ impl EasyTierRuntimeManager {
     }
 
     pub fn stop_all(&self) {
-        let items: Vec<InstanceSlot> = self
+        let items: Vec<(String, InstanceSlot)> = self
             .slots
             .lock()
             .ok()
-            .map(|mut m| m.drain().map(|(_, v)| v).collect())
+            .map(|mut m| m.drain().collect())
             .unwrap_or_default();
-        for mut slot in items {
-            if let Some(ch) = slot.child.take() {
+        let mut service_ids: Vec<String> = Vec::new();
+        for (inst_id, mut slot) in items {
+            if slot.via_service {
+                service_ids.push(inst_id);
+            } else if let Some(ch) = slot.child.take() {
                 kill_child_bounded(ch, Duration::from_secs(4));
+            }
+        }
+        if !service_ids.is_empty() {
+            let (_, running, scm_pid) = query_scm_service_status();
+            if let Some(expected_pid) = scm_pid.filter(|_| running) {
+                let token_path = service_program_data_dir().join(SERVICE_TOKEN_FILE);
+                if let Ok(token) = load_token_file(&token_path) {
+                    // Use an isolated helper thread + current_thread runtime so Drop/sync callers
+                    // never panic inside or outside a Tokio runtime.
+                    let _ = std::thread::spawn(move || {
+                        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                        {
+                            rt.block_on(async move {
+                                for inst_id in service_ids {
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_secs(2),
+                                        send_pipe_request_with_expected_pid(
+                                            DEFAULT_PIPE_NAME,
+                                            &token,
+                                            ServiceRequest::StopEasytier {
+                                                instance_id: inst_id,
+                                            },
+                                            Some(expected_pid),
+                                        ),
+                                    )
+                                    .await;
+                                }
+                            });
+                        }
+                    })
+                    .join();
+                }
             }
         }
     }

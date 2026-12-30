@@ -42,6 +42,7 @@ function clearCssHighlights(): void {
 }
 
 function clearSearchDomMarkers(root: HTMLElement): void {
+  root.removeAttribute('data-search-active')
   root
     .querySelectorAll('[data-search-match], [data-search-field-hit], [data-search-focus-pulse]')
     .forEach((el) => {
@@ -51,18 +52,27 @@ function clearSearchDomMarkers(root: HTMLElement): void {
     })
 }
 
+function isPreservedSearchUnit(el: HTMLElement): boolean {
+  const secId = (el.getAttribute('data-section-id') ?? '').toLowerCase()
+  if (el.getAttribute('data-search-preserve') === 'true') return true
+  if (secId === 'header' || secId.includes('toolbar')) return true
+  if (el.querySelector('[data-page-search="true"], [data-virtuoso-scroller]')) return true
+  return false
+}
+
 function collectFilterUnits(root: HTMLElement): HTMLElement[] {
   const excluded = (el: HTMLElement) =>
     Boolean(
       el.closest('[data-testid="topbar-search-empty-banner"]') ||
         el.closest('[role="dialog"]') ||
         el.closest('[data-testid="topbar-search-popover"]') ||
-        el.closest('[data-testid^="page-layout-bar-"]')
+        el.closest('[data-testid^="page-layout-bar-"]') ||
+        el.closest('[data-search-preserve="true"]')
     )
 
   const sectionUnits = Array.from(
     root.querySelectorAll<HTMLElement>('[data-section-id], [data-testid^="widget-"]')
-  ).filter((el) => !excluded(el))
+  ).filter((el) => !excluded(el) && !isPreservedSearchUnit(el))
 
   if (sectionUnits.length > 0) {
     // Keep only outermost units to avoid hiding/marking nested children twice
@@ -78,7 +88,7 @@ function collectFilterUnits(root: HTMLElement): HTMLElement[] {
   }
 
   const cards = Array.from(root.querySelectorAll<HTMLElement>('.sx-card')).filter(
-    (el) => !excluded(el) && !el.parentElement?.closest('.sx-card')
+    (el) => !excluded(el) && !isPreservedSearchUnit(el) && !el.parentElement?.closest('.sx-card')
   )
   return cards
 }
@@ -106,23 +116,23 @@ function elementMatchesTokens(textLower: string, tokens: string[]): boolean {
 }
 
 function markFieldHits(hitUnit: HTMLElement, tokens: string[]): number {
+  const MAX_CANDIDATES = 200
   const candidates = Array.from(
     hitUnit.querySelectorAll<HTMLElement>(
       '.sx-card-subtle, tr, li, [data-node-field], .flex.items-center.justify-between, .grid.items-center, .grid.items-start'
     )
-  ).filter((el) => el !== hitUnit && !el.closest('[role="dialog"]'))
+  )
+    .filter((el) => el !== hitUnit && !el.closest('[role="dialog"]'))
+    .slice(0, MAX_CANDIDATES)
 
   const matched = candidates.filter((el) => {
     const txt = buildSearchableUnitText(el)
     return txt.length > 0 && elementMatchesTokens(txt, tokens)
   })
-  // Prefer innermost matching rows so parent wrappers do not swallow visual highlight
-  const matchedSet = new Set(matched)
+  // Prefer innermost matching rows without O(N*D) querySelectorAll('*') scans
   let count = 0
   for (const el of matched) {
-    const hasInnerMatch = Array.from(el.querySelectorAll<HTMLElement>('*')).some((c) =>
-      matchedSet.has(c)
-    )
+    const hasInnerMatch = matched.some((other) => other !== el && el.contains(other))
     if (!hasInnerMatch) {
       el.setAttribute('data-search-field-hit', 'true')
       count += 1
@@ -220,6 +230,7 @@ export function useTopbarPageSearch(
       return
     }
 
+    container.setAttribute('data-search-active', 'true')
     const units = collectFilterUnits(container)
     const hitUnits: HTMLElement[] = []
     let fields = 0
@@ -250,18 +261,18 @@ export function useTopbarPageSearch(
     if (!query.trim()) return
     let timer: number | null = null
     const mo = new MutationObserver((records) => {
-      const onlyOwnAttrs = records.every(
-        (r) =>
-          r.type === 'attributes' &&
-          (r.attributeName === 'data-search-match' ||
-            r.attributeName === 'data-search-field-hit' ||
-            r.attributeName === 'data-search-focus-pulse')
-      )
-      if (onlyOwnAttrs) return
+      const relevant = records.some((r) => {
+        const node = r.target
+        if (!(node instanceof Element)) return true
+        return !node.closest(
+          '.leaflet-container, svg, [role="dialog"], [data-testid="topbar-search-popover"]'
+        )
+      })
+      if (!relevant) return
       if (timer !== null) window.clearTimeout(timer)
       timer = window.setTimeout(() => {
         applyFilter()
-      }, 90)
+      }, 160)
     })
     mo.observe(container, { childList: true, subtree: true })
     return () => {
@@ -273,23 +284,35 @@ export function useTopbarPageSearch(
   useEffect(() => {
     if (!container || !focusTarget || focusTarget.page !== page) return
     if (lastFocusNonceRef.current === focusTarget.nonce) return
-    lastFocusNonceRef.current = focusTarget.nonce
-    const timer = window.setTimeout(() => {
-      let targetEl: HTMLElement | null = null
+    let rafId = 0
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const findTarget = (): HTMLElement | null => {
       if (focusTarget.sectionId) {
-        targetEl =
+        const sec =
           container.querySelector<HTMLElement>(`[data-section-id="${focusTarget.sectionId}"]`) ??
           container.querySelector<HTMLElement>(`[data-testid="widget-${focusTarget.sectionId}"]`)
+        if (sec) return sec
       }
-      if (!targetEl && hitElementsRef.current.length > 0) {
-        targetEl = hitElementsRef.current[0]
-      }
+      return hitElementsRef.current[0] ?? null
+    }
+    const tick = () => {
+      const targetEl = findTarget()
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
       if (targetEl) {
+        lastFocusNonceRef.current = focusTarget.nonce
         pulseElement(targetEl)
+        onConsumeFocus?.()
+        return
       }
-      onConsumeFocus?.()
-    }, 120)
-    return () => window.clearTimeout(timer)
+      if (now - startedAt < 600) {
+        rafId = window.requestAnimationFrame(tick)
+      } else {
+        lastFocusNonceRef.current = focusTarget.nonce
+        onConsumeFocus?.()
+      }
+    }
+    rafId = window.requestAnimationFrame(tick)
+    return () => window.cancelAnimationFrame(rafId)
   }, [container, focusTarget, onConsumeFocus, page, pulseElement])
 
   useEffect(() => {

@@ -129,7 +129,25 @@ fn query_port_7890_owners() -> Vec<String> {
     owners
 }
 
-fn snapshot_dir_recursive(root: &Path, dir: &Path, map: &mut BTreeMap<String, (u64, u64)>) {
+fn is_volatile_live_rel_path(rel: &str) -> bool {
+    let norm = rel.replace('\\', "/").to_ascii_lowercase();
+    let top = norm.split('/').next().unwrap_or("");
+    matches!(
+        top,
+        "logs"
+            | "webview2"
+            | "probe-work"
+            | "traffic-stats.json"
+            | "easytier-traffic-history.json"
+    )
+}
+
+fn snapshot_dir_recursive_filtered(
+    root: &Path,
+    dir: &Path,
+    skip_volatile: bool,
+    map: &mut BTreeMap<String, (u64, u64)>,
+) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
@@ -140,6 +158,9 @@ fn snapshot_dir_recursive(root: &Path, dir: &Path, map: &mut BTreeMap<String, (u
             .unwrap_or(&path)
             .to_string_lossy()
             .to_string();
+        if skip_volatile && is_volatile_live_rel_path(&rel) {
+            continue;
+        }
         if let Ok(meta) = entry.metadata() {
             let secs = meta
                 .modified()
@@ -149,12 +170,16 @@ fn snapshot_dir_recursive(root: &Path, dir: &Path, map: &mut BTreeMap<String, (u
                 .unwrap_or(0);
             if meta.is_dir() {
                 map.insert(format!("{}/", rel), (0, secs));
-                snapshot_dir_recursive(root, &path, map);
+                snapshot_dir_recursive_filtered(root, &path, skip_volatile, map);
             } else {
                 map.insert(rel, (meta.len(), secs));
             }
         }
     }
+}
+
+fn snapshot_dir_recursive(root: &Path, dir: &Path, map: &mut BTreeMap<String, (u64, u64)>) {
+    snapshot_dir_recursive_filtered(root, dir, false, map);
 }
 
 fn snapshot_live_dir() -> BTreeMap<String, (u64, u64)> {
@@ -173,7 +198,7 @@ fn snapshot_live_prismline_dir() -> BTreeMap<String, (u64, u64)> {
         return map;
     };
     let live = PathBuf::from(local).join("Prismline");
-    snapshot_dir_recursive(&live, &live, &mut map);
+    snapshot_dir_recursive_filtered(&live, &live, true, &mut map);
     map
 }
 

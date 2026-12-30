@@ -25,8 +25,10 @@
   --ctrl-h: calc(34px * var(--ui-scale, 1));
   --z-topbar: 25;
   --z-sidebar: 40;
-  --z-select-menu: 120;
+  --z-topbar-popover: 85;
   --z-modal: 100;
+  --z-select-menu: 120;
+  --z-context-menu: 130;
   --z-toast: 140;
 
   --ease-spring: cubic-bezier(.34, 1.38, .64, 1);

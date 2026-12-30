@@ -299,7 +299,7 @@ pub fn run() {
     let raw_args: Vec<String> = std::env::args().collect();
     let startup_args = startup::parse_startup_args(&raw_args);
     if let Some(wait_pid) = startup_args.relaunch_wait_pid {
-        startup::wait_for_pid_exit(wait_pid, std::time::Duration::from_secs(6));
+        startup::wait_for_pid_exit(wait_pid, std::time::Duration::from_secs(15));
     }
 
     if !is_isolated_data_dir && storage::is_live_app_dir(&base_dir) {
@@ -348,10 +348,25 @@ pub fn run() {
                 &base_dir,
                 "reconcile-startup succeeded after elevated relaunch",
             ),
-            Err(err) => startup::append_startup_log(
-                &base_dir,
-                &format!("reconcile-startup failed after elevated relaunch: {}", err),
-            ),
+            Err(err) => {
+                startup::append_startup_log(
+                    &base_dir,
+                    &format!("reconcile-startup failed after elevated relaunch: {}", err),
+                );
+                let mut rollback = init_s.clone();
+                rollback.launch_at_login_elevated = false;
+                let has_any_reg = startup::query_hkcu_run_entry().0
+                    || startup::query_scheduled_task_autorun().0;
+                if !has_any_reg {
+                    rollback.launch_at_login = false;
+                }
+                if let Err(save_err) = storage::save_settings(&base_dir, &rollback) {
+                    startup::append_startup_log(
+                        &base_dir,
+                        &format!("failed to roll back startup settings: {}", save_err),
+                    );
+                }
+            }
         }
     }
 

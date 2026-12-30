@@ -279,7 +279,8 @@ export function ProfilesPage() {
     groupId: 'profile-cards',
     items: profileIds,
     disabled: busy || profileIds.length < 2,
-    slopPx: 4,
+    holdMs: 240,
+    slopPx: 6,
     onReorder: (next) => {
       void commitReorderRef.current(next)
     }
@@ -1092,7 +1093,7 @@ export function ProfilesPage() {
                     className={`cursor-grab active:cursor-grabbing shrink-0 p-0.5 rounded border-0 bg-transparent touch-none ${
                       active ? 'text-[var(--brand-ink)]/85 hover:text-[var(--brand-ink)]' : 'text-[var(--muted)] hover:text-[var(--ink)]'
                     }`}
-                    title="按住拖拽调整排序"
+                    title="长按拖拽调整排序"
                   >
                     <GripVertical className="w-3.5 h-3.5" />
                   </button>

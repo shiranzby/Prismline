@@ -99,6 +99,16 @@ export function ChainsPage() {
     }
   }, [chains, editingId])
 
+  const consumePageFilterIntent = useAppStore((s) => s.consumePageFilterIntent)
+  const pageFilterIntent = useAppStore((s) => s.pageFilterIntent)
+  useEffect(() => {
+    const intent = consumePageFilterIntent('chains')
+    if (intent !== null) {
+      setTab('custom')
+      setQuery(intent)
+    }
+  }, [consumePageFilterIntent, pageFilterIntent])
+
   useEffect(() => {
     savedChainFormDraft = {
       editingId,

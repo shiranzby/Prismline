@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { ContextMenuProvider } from './components/ContextMenu'
 import {
   FirstLaunchPrivilegeModal,
@@ -67,7 +68,22 @@ export function App() {
     bootstrap,
     syncFromBackendEvent,
     setPage
-  } = useAppStore()
+  } = useAppStore(
+    useShallow((s) => ({
+      page: s.page,
+      loading: s.loading,
+      settings: s.settings,
+      settingsSaving: s.settingsSaving,
+      coreStatus: s.coreStatus,
+      profiles: s.profiles,
+      proxies: s.proxies,
+      chains: s.chains,
+      userRules: s.userRules,
+      bootstrap: s.bootstrap,
+      syncFromBackendEvent: s.syncFromBackendEvent,
+      setPage: s.setPage
+    }))
+  )
 
   useEffect(() => {
     void bootstrap()
@@ -113,6 +129,10 @@ export function App() {
           const latestSettings = useAppStore.getState().settings
           if (!latestSettings) return
           if (shouldShowFirstLaunchPrivilegePrompt(latestSettings, snap)) {
+            if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
+              privilegeCheckedRef.current = false
+              return
+            }
             setPrivilegeSnap(snap)
             setPrivilegeModalOpen(true)
           } else if (

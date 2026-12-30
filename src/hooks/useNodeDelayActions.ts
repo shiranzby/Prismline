@@ -53,12 +53,16 @@ export interface TestGroupOptions {
 }
 
 export function useNodeDelayActions() {
+  const activeProfileId = useAppStore((s) => s.profiles.activeId)
   const refreshProxies = useAppStore((s) => s.refreshProxies)
+  const patchNodeDelays = useAppStore((s) => s.patchNodeDelays)
   const notify = useAppStore((s) => s.notify)
   const [testingNodes, setTestingNodes] = useState<Record<string, boolean>>({})
   const [testingGroups, setTestingGroups] = useState<Record<string, boolean>>({})
   const [delayOverrides, setDelayOverrides] = useState<Record<string, number>>({})
   const mountedRef = useRef(true)
+  const profileEpochRef = useRef(0)
+  const prevProfileIdRef = useRef<string | null | undefined>(activeProfileId)
   const inFlightNodesRef = useRef<Set<string>>(new Set())
   const testingGroupsRef = useRef<Set<string>>(new Set())
   const lastAutoTestedAtRef = useRef<Map<string, number>>(new Map())
@@ -70,36 +74,52 @@ export function useNodeDelayActions() {
     }
   }, [])
 
+  useEffect(() => {
+    if (prevProfileIdRef.current === activeProfileId) return
+    prevProfileIdRef.current = activeProfileId
+    profileEpochRef.current += 1
+    inFlightNodesRef.current.clear()
+    testingGroupsRef.current.clear()
+    lastAutoTestedAtRef.current.clear()
+    setDelayOverrides({})
+    setTestingNodes({})
+    setTestingGroups({})
+  }, [activeProfileId])
+
   const testNode = useCallback(
     async (nodeName: string) => {
       if (!isNodeDelayTestable(nodeName) || inFlightNodesRef.current.has(nodeName)) return
+      const startEpoch = profileEpochRef.current
       inFlightNodesRef.current.add(nodeName)
       setTestingNodes((prev) => ({ ...prev, [nodeName]: true }))
       try {
         const ms = await api.testProxyDelay(nodeName)
-        if (mountedRef.current) {
+        if (mountedRef.current && profileEpochRef.current === startEpoch) {
           setDelayOverrides((prev) => ({ ...prev, [nodeName]: ms }))
+          patchNodeDelays({ [nodeName]: ms })
         }
         await refreshProxies().catch(() => undefined)
-        if (mountedRef.current) {
+        if (mountedRef.current && profileEpochRef.current === startEpoch) {
           notify(ms > 0 ? 'ok' : 'info', ms > 0 ? `${nodeName} 延迟 ${ms} ms` : `${nodeName} 测速超时`)
         }
       } catch (e) {
-        if (mountedRef.current) {
+        if (mountedRef.current && profileEpochRef.current === startEpoch) {
           notify('err', `${nodeName} 测速失败：${String(e)}`)
         }
       } finally {
-        inFlightNodesRef.current.delete(nodeName)
-        if (mountedRef.current) {
-          setTestingNodes((prev) => {
-            const next = { ...prev }
-            delete next[nodeName]
-            return next
-          })
+        if (profileEpochRef.current === startEpoch) {
+          inFlightNodesRef.current.delete(nodeName)
+          if (mountedRef.current) {
+            setTestingNodes((prev) => {
+              const next = { ...prev }
+              delete next[nodeName]
+              return next
+            })
+          }
         }
       }
     },
-    [notify, refreshProxies]
+    [notify, patchNodeDelays, refreshProxies]
   )
 
   const testGroup = useCallback(
@@ -113,11 +133,13 @@ export function useNodeDelayActions() {
       ) {
         return
       }
+      const startEpoch = profileEpochRef.current
       const pool = Array.from(new Set((targets ?? []).filter(isNodeDelayTestable)))
       testingGroupsRef.current.add(key)
       setTestingGroups((prev) => ({ ...prev, [key]: true }))
       try {
         const settled: Record<string, number> = {}
+        let firstHardErr: string | null = null
         if (pool.length > 0) {
           const configured = Number(
             useAppStore.getState().settings?.advanced?.delayTestConcurrency ?? 8
@@ -127,34 +149,44 @@ export function useNodeDelayActions() {
             : 8
           let cursor = 0
           const worker = async () => {
-            while (cursor < pool.length && mountedRef.current) {
+            while (cursor < pool.length && mountedRef.current && profileEpochRef.current === startEpoch) {
               const idx = cursor
               cursor += 1
               const name = pool[idx]
               if (inFlightNodesRef.current.has(name)) continue
               inFlightNodesRef.current.add(name)
-              if (mountedRef.current) {
+              if (mountedRef.current && profileEpochRef.current === startEpoch) {
                 setTestingNodes((prev) => (prev[name] ? prev : { ...prev, [name]: true }))
               }
-              let ms = 0
+              let ms: number | null = null
               try {
                 ms = await api.testProxyDelay(name)
-              } catch {
-                ms = 0
+              } catch (err) {
+                const msg = String(err)
+                if (/503|504|timeout|超时/i.test(msg)) {
+                  ms = 0
+                } else if (!firstHardErr) {
+                  firstHardErr = msg
+                }
               } finally {
-                inFlightNodesRef.current.delete(name)
-                if (mountedRef.current) {
-                  setTestingNodes((prev) => {
-                    if (!prev[name]) return prev
-                    const next = { ...prev }
-                    delete next[name]
-                    return next
-                  })
+                if (profileEpochRef.current === startEpoch) {
+                  inFlightNodesRef.current.delete(name)
+                  if (mountedRef.current) {
+                    setTestingNodes((prev) => {
+                      if (!prev[name]) return prev
+                      const next = { ...prev }
+                      delete next[name]
+                      return next
+                    })
+                  }
                 }
               }
-              settled[name] = ms
-              if (mountedRef.current) {
-                setDelayOverrides((prev) => ({ ...prev, [name]: ms }))
+              if (ms !== null && profileEpochRef.current === startEpoch) {
+                settled[name] = ms
+                if (mountedRef.current) {
+                  setDelayOverrides((prev) => ({ ...prev, [name]: ms }))
+                  patchNodeDelays({ [name]: ms })
+                }
               }
             }
           }
@@ -163,16 +195,27 @@ export function useNodeDelayActions() {
           )
         } else if (groupKey && groupKey !== '__all__') {
           const fallbackRes = await api.testGroupDelay(groupKey)
+          if (profileEpochRef.current !== startEpoch) return
           Object.assign(settled, fallbackRes)
           if (mountedRef.current && Object.keys(fallbackRes).length > 0) {
             setDelayOverrides((prev) => ({ ...prev, ...fallbackRes }))
+            patchNodeDelays(fallbackRes)
           }
         }
-        lastAutoTestedAtRef.current.set(key, Date.now())
+        if (profileEpochRef.current !== startEpoch) return
+        const allFailedHard =
+          pool.length > 0 && Object.keys(settled).length === 0 && firstHardErr !== null
+        if (!allFailedHard) {
+          lastAutoTestedAtRef.current.set(key, Date.now())
+        }
         if (!mountedRef.current) return
         if (!opts?.silent) {
+          if (allFailedHard) {
+            notify('err', `批量测速失败：${firstHardErr}`)
+            return
+          }
           await refreshProxies().catch(() => undefined)
-          if (!mountedRef.current) return
+          if (!mountedRef.current || profileEpochRef.current !== startEpoch) return
           const values = Object.values(settled)
           const okCount = values.filter((v) => v > 0).length
           notify(
@@ -181,21 +224,23 @@ export function useNodeDelayActions() {
           )
         }
       } catch (e) {
-        if (mountedRef.current && !opts?.silent) {
+        if (mountedRef.current && profileEpochRef.current === startEpoch && !opts?.silent) {
           notify('err', `批量测速失败：${String(e)}`)
         }
       } finally {
-        testingGroupsRef.current.delete(key)
-        if (mountedRef.current) {
-          setTestingGroups((prev) => {
-            const next = { ...prev }
-            delete next[key]
-            return next
-          })
+        if (profileEpochRef.current === startEpoch) {
+          testingGroupsRef.current.delete(key)
+          if (mountedRef.current) {
+            setTestingGroups((prev) => {
+              const next = { ...prev }
+              delete next[key]
+              return next
+            })
+          }
         }
       }
     },
-    [notify, refreshProxies]
+    [notify, patchNodeDelays, refreshProxies]
   )
 
   return {

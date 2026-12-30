@@ -373,8 +373,7 @@ export function ContextMenuProvider({ children }: { children: ReactNode }) {
         onSelect: () => {
           void store
             .patchSettings({
-              systemProxyEnabled: !sysProxyOn,
-              systemProxyMode: !sysProxyOn ? 'manual' : 'off'
+              systemProxyEnabled: !sysProxyOn
             })
             .catch(() => undefined)
         }
@@ -523,9 +522,9 @@ export function ContextMenuProvider({ children }: { children: ReactNode }) {
         position: 'fixed',
         left: `${coords.left}px`,
         top: `${coords.top}px`,
-        zIndex: 9999
+        zIndex: 'var(--z-context-menu)' as unknown as number
       }}
-      className="min-w-[208px] max-w-[288px] rounded-xl border border-[var(--line-strong)] bg-[var(--surface-solid)]/95 backdrop-blur-xl shadow-2xl py-1.5 text-xs select-none"
+      className="min-w-[208px] max-w-[288px] max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl border border-[var(--line-strong)] bg-[var(--surface-solid)]/95 backdrop-blur-xl shadow-2xl py-1.5 text-xs select-none"
     >
       {state.entries.map((entry) => {
         if (entry.kind === 'separator') {

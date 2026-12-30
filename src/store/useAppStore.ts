@@ -234,6 +234,8 @@ interface AppStoreState {
   updateSettings: (next: AppSettings) => Promise<void>
   patchSettings: (patch: Partial<AppSettings>) => Promise<void>
   patchAdvanced: (patch: Partial<AdvancedCustomization>) => Promise<void>
+  adoptSavedSettings: (savedRaw: AppSettings) => Promise<void>
+  patchNodeDelays: (updates: Record<string, number>) => void
   refreshFontInventory: () => Promise<void>
   refreshProfiles: () => Promise<void>
   refreshProxies: () => Promise<void>
@@ -477,7 +479,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         pageFilterIntent: target.filterQuery
           ? { page: target.page, query: target.filterQuery.trim(), nonce: nextNonce }
           : null,
-        topbarSearchQuery: q,
+        topbarSearchQuery: '',
         searchFocusTarget: {
           page: target.page,
           sectionId: target.sectionId,
@@ -487,6 +489,54 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       })
     },
     clearSearchFocusTarget: () => set({ searchFocusTarget: null }),
+    patchNodeDelays: (updates) => {
+      const entries = Object.entries(updates).filter(
+        ([name, ms]) => Boolean(name) && typeof ms === 'number' && Number.isFinite(ms)
+      )
+      if (entries.length === 0) return
+      set((s) => {
+        let changed = false
+        let nextNodes = s.proxies.nodes
+        for (const [name, ms] of entries) {
+          const existing = nextNodes[name]
+          if (!existing || existing.delay === ms) continue
+          if (!changed) {
+            nextNodes = { ...nextNodes }
+            changed = true
+          }
+          nextNodes[name] = { ...existing, delay: ms }
+        }
+        return changed ? { proxies: { ...s.proxies, nodes: nextNodes } } : s
+      })
+    },
+    adoptSavedSettings: (savedRaw) => {
+      inFlightSettingsWrites += 1
+      settingsWriteSeq += 1
+      const mySeq = settingsWriteSeq
+      const task = settingsWriteQueue
+        .catch(() => undefined)
+        .then(async () => {
+          const saved: AppSettings = {
+            ...savedRaw,
+            skin: 'sparkle',
+            advanced: normalizeAdvancedCustomization(savedRaw.advanced)
+          }
+          lastConfirmedSettings = saved
+          if (mySeq === settingsWriteSeq) {
+            lastOptimisticSettings = null
+            applyVisualCustomizationToDocument(saved)
+            set({ settings: saved, settingsSaving: inFlightSettingsWrites > 1 })
+          }
+        })
+        .finally(() => {
+          inFlightSettingsWrites = Math.max(0, inFlightSettingsWrites - 1)
+          if (inFlightSettingsWrites === 0 && get().settingsSaving) {
+            set({ settingsSaving: false })
+          }
+        })
+      settingsWriteQueue = task.catch(() => undefined)
+      return task
+    },
     setCoreStatus: (coreStatus) =>
       set(() => (coreStatus.running ? { coreStatus } : { coreStatus, connections: [] })),
     applyOptimisticProxySelection: (group, node) =>

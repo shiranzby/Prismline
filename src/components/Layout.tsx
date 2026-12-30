@@ -36,6 +36,8 @@ import {
   useState,
   type ReactNode
 } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import { useDocumentVisible } from '../hooks/useDocumentVisible'
 import { usePointerReorder } from '../hooks/usePointerReorder'
 import { useTopbarPageSearch } from '../hooks/useTopbarPageSearch'
 import { api, isTauriEnv } from '../services/api'
@@ -127,8 +129,36 @@ export function Layout({ children }: { children: ReactNode }) {
     toast,
     clearToast,
     notify
-  } = useAppStore()
+  } = useAppStore(
+    useShallow((s) => ({
+      page: s.page,
+      setPage: s.setPage,
+      sidebarCollapsed: s.sidebarCollapsed,
+      toggleSidebar: s.toggleSidebar,
+      layoutEditMode: s.layoutEditMode,
+      toggleLayoutEditMode: s.toggleLayoutEditMode,
+      setLayoutEditMode: s.setLayoutEditMode,
+      customAppIconUrl: s.customAppIconUrl,
+      settings: s.settings,
+      profiles: s.profiles,
+      proxies: s.proxies,
+      chains: s.chains,
+      appRules: s.appRules,
+      userRules: s.userRules,
+      topbarSearchQuery: s.topbarSearchQuery,
+      setTopbarSearchQuery: s.setTopbarSearchQuery,
+      searchFocusTarget: s.searchFocusTarget,
+      jumpToSearchTarget: s.jumpToSearchTarget,
+      clearSearchFocusTarget: s.clearSearchFocusTarget,
+      patchAdvanced: s.patchAdvanced,
+      coreStatus: s.coreStatus,
+      toast: s.toast,
+      clearToast: s.clearToast,
+      notify: s.notify
+    }))
+  )
 
+  const docVisible = useDocumentVisible()
   const { openContextMenu } = useContextMenu()
   const [sidebarEditOpen, setSidebarEditOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -137,6 +167,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const navEditActive = sidebarEditOpen || layoutEditMode
 
   useEffect(() => {
+    if (!docVisible) return
     let active = true
     const pull = () => {
       void api
@@ -152,7 +183,7 @@ export function Layout({ children }: { children: ReactNode }) {
       active = false
       window.clearInterval(timer)
     }
-  }, [coreStatus?.running, settings?.proxyMode])
+  }, [coreStatus?.running, settings?.proxyMode, docVisible])
 
   const exitNavEdit = useCallback(() => {
     setSidebarEditOpen(false)
@@ -472,10 +503,10 @@ export function Layout({ children }: { children: ReactNode }) {
         settingsTab: entry.settingsTab,
         sectionId: entry.sectionId,
         filterQuery: entry.filterQuery,
-        highlightQuery: entry.highlightQuery ?? topbarSearchQuery.trim()
+        highlightQuery: entry.highlightQuery
       })
     },
-    [jumpToSearchTarget, topbarSearchQuery]
+    [jumpToSearchTarget]
   )
 
   const emptyBannerSuggestions = useMemo(() => {
@@ -782,7 +813,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 active_delay: '当前延迟',
                 mesh_status: '异地组网在线',
                 live_speed: '实时速率',
-                session_traffic: '累计流量',
+                session_traffic: '合计速率',
                 connections: '活跃连接'
               }
               const visibleFieldIds = fields.filter((f) => f.visible).map((f) => f.id)
@@ -910,7 +941,7 @@ export function Layout({ children }: { children: ReactNode }) {
                     if (fid === 'session_traffic') {
                       return (
                         <div key={fid} className="flex items-center justify-between gap-2">
-                          <span>速率均值</span>
+                          <span>合计速率</span>
                           <span className="font-mono text-[var(--ink-2)] num">
                             {formatBytes((trayMetrics?.upBps ?? 0) + (trayMetrics?.downBps ?? 0))}/s
                           </span>
@@ -985,6 +1016,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
           <TopbarSearchBox
             query={topbarSearchQuery}
+            page={page}
             onQueryChange={setTopbarSearchQuery}
             globalEntries={globalSearchEntries}
             matchCount={pageSearchStats.matchCount}

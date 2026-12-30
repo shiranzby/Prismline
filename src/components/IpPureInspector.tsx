@@ -655,8 +655,9 @@ export function IpPureInspector({
                   </span>
                   <span
                     className={`font-mono text-[var(--ink-2)] break-words leading-snug ${
-                      compact ? 'text-[11px]' : 'text-[13px]'
+                      compact ? 'text-[11px]' : 'text-[13px] line-clamp-2'
                     }`}
+                    title={asnText}
                   >
                     {asnText}
                   </span>
@@ -679,7 +680,7 @@ export function IpPureInspector({
                       <span
                         data-testid="ippure-risk-badge"
                         className={`inline-flex items-center leading-none px-2 rounded-md border font-medium num ${
-                          compact ? 'py-0.5 text-[11px]' : 'py-1 text-xs'
+                          compact ? 'py-0.5 text-[11px]' : 'py-1 text-[12px]'
                         } ${riskMeta.badgeCls}`}
                       >
                         {riskMeta.risk}% {riskMeta.label}
@@ -705,7 +706,7 @@ export function IpPureInspector({
                           <span
                             key={tag}
                             className={`inline-flex items-center leading-none px-2 rounded-md border font-medium ${
-                              compact ? 'py-0.5 text-[11px]' : 'py-1 text-xs'
+                              compact ? 'py-0.5 text-[11px]' : 'py-1 text-[12px]'
                             } ${
                               isPositive
                                 ? 'bg-[var(--green-bg)] text-[var(--green-ink)] border-[var(--green)]/30'
@@ -721,7 +722,7 @@ export function IpPureInspector({
                     ) : (
                       <span
                         className={`inline-flex items-center leading-none px-2 rounded-md border bg-[var(--surface)] text-[var(--muted)] border-[var(--line)] ${
-                          compact ? 'py-0.5 text-[11px]' : 'py-1 text-xs'
+                          compact ? 'py-0.5 text-[11px]' : 'py-1 text-[12px]'
                         }`}
                       >
                         待识别类型

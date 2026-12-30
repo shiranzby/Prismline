@@ -1,5 +1,5 @@
 import { LayoutPanelLeft, MonitorUp, RotateCcw, Sliders } from 'lucide-react'
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../services/api'
 import { useAppStore } from '../store/useAppStore'
 import {
@@ -214,10 +214,55 @@ export function FloatingHudSettingsCard() {
     [settings?.floatingWidgetConfig]
   )
 
+  const [hudDraft, setHudDraft] = useState<Partial<FloatingWidgetConfig>>({})
+  const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingHudPatchRef = useRef<Partial<FloatingWidgetConfig>>({})
+  const latestHudRef = useRef<FloatingWidgetConfig>(hud)
+  latestHudRef.current = hud
+
+  useEffect(() => {
+    return () => {
+      if (hudTimerRef.current) {
+        clearTimeout(hudTimerRef.current)
+        hudTimerRef.current = null
+        if (Object.keys(pendingHudPatchRef.current).length > 0) {
+          const merged = { ...latestHudRef.current, ...pendingHudPatchRef.current }
+          pendingHudPatchRef.current = {}
+          void useAppStore
+            .getState()
+            .patchSettings({ floatingWidgetConfig: merged })
+            .catch(() => undefined)
+        }
+      }
+    }
+  }, [])
+
   if (!settings) return null
 
+  const effectiveHud: FloatingWidgetConfig = { ...hud, ...hudDraft }
+
   const updateHud = (patch: Partial<FloatingWidgetConfig>) => {
-    void patchSettings({ floatingWidgetConfig: { ...hud, ...patch } }).catch(() => undefined)
+    if (hudTimerRef.current) {
+      clearTimeout(hudTimerRef.current)
+      hudTimerRef.current = null
+    }
+    const merged = { ...hud, ...pendingHudPatchRef.current, ...patch }
+    pendingHudPatchRef.current = {}
+    setHudDraft({})
+    void patchSettings({ floatingWidgetConfig: merged }).catch(() => undefined)
+  }
+
+  const updateHudDebounced = (patch: Partial<FloatingWidgetConfig>) => {
+    pendingHudPatchRef.current = { ...pendingHudPatchRef.current, ...patch }
+    setHudDraft((prev) => ({ ...prev, ...patch }))
+    if (hudTimerRef.current) clearTimeout(hudTimerRef.current)
+    hudTimerRef.current = setTimeout(() => {
+      hudTimerRef.current = null
+      const merged = { ...latestHudRef.current, ...pendingHudPatchRef.current }
+      pendingHudPatchRef.current = {}
+      setHudDraft({})
+      void patchSettings({ floatingWidgetConfig: merged }).catch(() => undefined)
+    }, 120)
   }
 
   return (
@@ -322,57 +367,57 @@ export function FloatingHudSettingsCard() {
         <div className="space-y-1">
           <div className="flex justify-between text-[11px] text-[var(--muted)]">
             <span>背景不透明度</span>
-            <span className="font-mono">{hud.bgOpacity}%</span>
+            <span className="font-mono">{effectiveHud.bgOpacity}%</span>
           </div>
           <RangeSlider
-            value={hud.bgOpacity}
+            value={effectiveHud.bgOpacity}
             min={25}
             max={100}
             step={1}
             ariaLabel="悬浮窗背景不透明度"
-            onChange={(v) => updateHud({ bgOpacity: v })}
+            onChange={(v) => updateHudDebounced({ bgOpacity: v })}
           />
         </div>
         <div className="space-y-1">
           <div className="flex justify-between text-[11px] text-[var(--muted)]">
             <span>模糊度</span>
-            <span className="font-mono">{hud.blurPx}px</span>
+            <span className="font-mono">{effectiveHud.blurPx}px</span>
           </div>
           <RangeSlider
-            value={hud.blurPx}
+            value={effectiveHud.blurPx}
             min={0}
             max={32}
             step={1}
             ariaLabel="悬浮窗模糊度"
-            onChange={(v) => updateHud({ blurPx: v })}
+            onChange={(v) => updateHudDebounced({ blurPx: v })}
           />
         </div>
         <div className="space-y-1">
           <div className="flex justify-between text-[11px] text-[var(--muted)]">
             <span>圆角半径</span>
-            <span className="font-mono">{hud.borderRadius}px</span>
+            <span className="font-mono">{effectiveHud.borderRadius}px</span>
           </div>
           <RangeSlider
-            value={hud.borderRadius}
+            value={effectiveHud.borderRadius}
             min={4}
             max={24}
             step={1}
             ariaLabel="悬浮窗圆角半径"
-            onChange={(v) => updateHud({ borderRadius: v })}
+            onChange={(v) => updateHudDebounced({ borderRadius: v })}
           />
         </div>
         <div className="space-y-1">
           <div className="flex justify-between text-[11px] text-[var(--muted)]">
             <span>整体缩放</span>
-            <span className="font-mono">{Math.round(hud.scale * 100)}%</span>
+            <span className="font-mono">{Math.round(effectiveHud.scale * 100)}%</span>
           </div>
           <RangeSlider
-            value={Math.round(hud.scale * 100)}
+            value={Math.round(effectiveHud.scale * 100)}
             min={80}
             max={140}
             step={5}
             ariaLabel="悬浮窗缩放"
-            onChange={(v) => updateHud({ scale: v / 100 })}
+            onChange={(v) => updateHudDebounced({ scale: v / 100 })}
           />
         </div>
       </div>

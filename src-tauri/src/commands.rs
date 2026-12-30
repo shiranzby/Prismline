@@ -830,6 +830,35 @@ fn sync_launch_at_login(base: &Path, settings: &AppSettings) -> Result<(), Strin
     )
 }
 
+async fn sync_launch_at_login_or_rollback(
+    base: &Path,
+    old_settings: &AppSettings,
+    settings: &mut AppSettings,
+    state: &AppState,
+) -> Result<(), String> {
+    if !crate::storage::is_live_app_dir(base) || !startup_registration_changed(old_settings, settings) {
+        return Ok(());
+    }
+    let b_reg = base.to_path_buf();
+    let s_reg = settings.clone();
+    let reg_res = tokio::task::spawn_blocking(move || sync_launch_at_login(&b_reg, &s_reg))
+        .await
+        .map_err(|e| format!("同步开机自启任务异常: {}", e))
+        .and_then(|r| r);
+    if let Err(e) = reg_res {
+        settings.launch_at_login = old_settings.launch_at_login;
+        settings.launch_at_login_elevated = old_settings.launch_at_login_elevated;
+        settings.silent_autostart = old_settings.silent_autostart;
+        settings.start_minimized = old_settings.start_minimized;
+        let _ = save_settings(base, settings);
+        state
+            .mihomo
+            .push_log(format!("[Prismline] 更新开机自启失败，已回滚自启选项: {}", e));
+        return Err(format!("更新开机自启失败: {}", e));
+    }
+    Ok(())
+}
+
 async fn reconcile_mux_for_apply(
     base: &Path,
     settings: &AppSettings,
@@ -1621,25 +1650,13 @@ async fn save_settings_unlocked(
                 let _ = reconcile_pac_server_in_dir(base, &old_settings, was_running, state).await;
                 return Err(save_err);
             }
-            if crate::storage::is_live_app_dir(base) && startup_registration_changed(&old_settings, &settings) {
-                let b_reg = base.to_path_buf();
-                let s_reg = settings.clone();
-                if let Ok(Err(e)) = tokio::task::spawn_blocking(move || sync_launch_at_login(&b_reg, &s_reg)).await {
-                    state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
-                }
-            }
+            sync_launch_at_login_or_rollback(base, &old_settings, &mut settings, state).await?;
             if let Err(e) = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, true) {
                 state.mihomo.push_log(format!("[Prismline] 同步系统代理失败: {}", e));
             }
         } else {
             save_settings(base, &settings)?;
-            if crate::storage::is_live_app_dir(base) && startup_registration_changed(&old_settings, &settings) {
-                let b_reg = base.to_path_buf();
-                let s_reg = settings.clone();
-                if let Ok(Err(e)) = tokio::task::spawn_blocking(move || sync_launch_at_login(&b_reg, &s_reg)).await {
-                    state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
-                }
-            }
+            sync_launch_at_login_or_rollback(base, &old_settings, &mut settings, state).await?;
             reconcile_pac_and_sysproxy_in_dir(base, &settings, was_running, state).await;
         }
         return Ok(settings);
@@ -1754,13 +1771,7 @@ async fn save_settings_unlocked(
                 }
             }
         }
-        if crate::storage::is_live_app_dir(base) && startup_registration_changed(&old_settings, &settings) {
-            let b_reg = base.to_path_buf();
-            let s_reg = settings.clone();
-            if let Ok(Err(e)) = tokio::task::spawn_blocking(move || sync_launch_at_login(&b_reg, &s_reg)).await {
-                state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
-            }
-        }
+        sync_launch_at_login_or_rollback(base, &old_settings, &mut settings, state).await?;
         if want_pac {
             if let Err(e) = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, true) {
                 state.mihomo.push_log(format!("[Prismline] 同步系统代理失败: {}", e));
@@ -1976,13 +1987,7 @@ async fn save_settings_unlocked(
                     }
                 }
             }
-            if crate::storage::is_live_app_dir(base) && startup_registration_changed(&old_settings, &settings) {
-                let b_reg = base.to_path_buf();
-                let s_reg = settings.clone();
-                if let Ok(Err(e)) = tokio::task::spawn_blocking(move || sync_launch_at_login(&b_reg, &s_reg)).await {
-                    state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
-                }
-            }
+            sync_launch_at_login_or_rollback(base, &old_settings, &mut settings, state).await?;
             reconcile_pac_and_sysproxy_in_dir(base, &settings, true, state).await;
             replay_saved_group_selections(base, &settings, state).await;
             state.probe_worker.clear_ippure_cache();
@@ -4109,7 +4114,7 @@ async fn warm_primary_upstream_auto_groups(
     roots: &[String],
     group_selections: &HashMap<String, String>,
 ) {
-    let Ok((_, raw_yaml)) = load_active_yaml_for_probe(base) else {
+    let Ok((_, raw_yaml)) = load_effective_yaml_for_probe(base) else {
         return;
     };
     let chains = load_chains(base);
@@ -4178,6 +4183,18 @@ fn load_active_yaml_for_probe(base: &Path) -> Result<(String, String), String> {
     Err("尚未导入或激活订阅配置，无法执行节点测速或探测".to_string())
 }
 
+fn load_effective_yaml_for_probe(base: &Path) -> Result<(String, String), String> {
+    let store = load_profile_store(base);
+    let (pid, raw) = load_active_yaml_for_probe(base)?;
+    let (after_ovr, _, _) = crate::overrides::apply_active_overrides_to_yaml(
+        base,
+        store.active_id.as_deref(),
+        &raw,
+    )?;
+    let with_custom = apply_custom_nodes_in_dir(base, Some(&after_ovr))?.unwrap_or(after_ovr);
+    Ok((pid, with_custom))
+}
+
 pub async fn test_proxy_delay_in_dir(
     base: &Path,
     proxy_name: &str,
@@ -4201,7 +4218,7 @@ pub async fn test_proxy_delay_in_dir(
         .await;
         test_proxy_delay(&state.mihomo.http_client, &settings, proxy_name).await
     } else {
-        let (_, raw_yaml) = load_active_yaml_for_probe(base)?;
+        let (_, raw_yaml) = load_effective_yaml_for_probe(base)?;
         let chains = load_chains(base);
         state
             .probe_worker
@@ -4284,8 +4301,7 @@ pub async fn test_group_delay_in_dir(
         );
         return Ok(res);
     }
-    let (_, raw_yaml_base) = load_active_yaml_for_probe(base)?;
-    let raw_yaml = apply_custom_nodes_in_dir(base, Some(&raw_yaml_base))?.unwrap_or(raw_yaml_base);
+    let (_, raw_yaml) = load_effective_yaml_for_probe(base)?;
     let chains = load_chains(base);
     let rules = load_app_rules(base);
     let offline_members = build_offline_proxies_snapshot(&raw_yaml, &settings, &chains, &rules)
@@ -4351,7 +4367,7 @@ pub async fn probe_proxy_node_ippure_cmd(
 ) -> Result<ExitIpInfo, String> {
     let base = app_data_dir();
     let settings = load_settings(&base);
-    let (profile_id, raw_yaml) = load_active_yaml_for_probe(&base)?;
+    let (profile_id, raw_yaml) = load_effective_yaml_for_probe(&base)?;
     let chains = load_chains(&base);
     let selections = collect_effective_group_selections(&base, &settings, &state).await;
     state
@@ -4666,6 +4682,7 @@ pub async fn apply_first_launch_privilege_setup_cmd(
     relaunch_as_admin: bool,
     state: State<'_, AppState>,
 ) -> Result<AppSettings, String> {
+    let _tx = state.tx_lock.lock().await;
     let base = app_data_dir();
     let old_settings = load_settings(&base);
     let mut next_settings = old_settings.clone();
@@ -4711,7 +4728,8 @@ pub async fn apply_first_launch_privilege_setup_cmd(
             .map_err(|e| format!("同步开机自启任务异常: {}", e))
             .and_then(|r| r);
         if let Err(err) = reg_res {
-            state.mihomo.push_log(format!("[Prismline] 首次引导同步开机自启失败: {}", err));
+            let _ = save_settings(&base, &old_settings);
+            state.mihomo.push_log(format!("[Prismline] 首次引导同步开机自启失败，已回滚设置: {}", err));
             return Err(err);
         }
     }
@@ -5976,7 +5994,7 @@ pub async fn probe_proxy_pool_in_dir(
     let protocol = cfg.protocol.clone();
     let auth_user = cfg.auth_user.clone();
     let auth_pass = cfg.auth_pass.clone();
-    let (profile_id, raw_yaml) = load_active_yaml_for_probe(base).unwrap_or_else(|_| (String::new(), String::new()));
+    let (profile_id, raw_yaml) = load_effective_yaml_for_probe(base).unwrap_or_else(|_| (String::new(), String::new()));
     let chains = load_chains(base);
     let effective_selections = collect_effective_group_selections(base, &settings, state).await;
 
@@ -6217,6 +6235,8 @@ pub fn save_node_monitor_config_in_dir(
     mut config: NodeMonitorConfig,
     state: &AppState,
 ) -> Result<NodeMonitorSnapshot, String> {
+    static NODE_MONITOR_CFG_LOCK: Mutex<()> = Mutex::new(());
+    let _cfg_guard = NODE_MONITOR_CFG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // Restore stored raw URIs when the UI submits the redacted "***" sentinel.
     let prev_cfg = load_node_monitor_config(base);
     for t in &mut config.targets {
@@ -6530,6 +6550,20 @@ pub async fn save_overlay_mesh_config_in_dir(
 ) -> Result<OverlayMeshSnapshot, String> {
     let _tx = state.tx_lock.lock().await;
     save_overlay_mesh_config_unlocked(base, config, state).await
+}
+
+pub async fn mutate_overlay_mesh_config_in_dir<F>(
+    base: &Path,
+    state: &AppState,
+    mutator: F,
+) -> Result<OverlayMeshSnapshot, String>
+where
+    F: FnOnce(&mut OverlayMeshConfig),
+{
+    let _tx = state.tx_lock.lock().await;
+    let mut cfg = load_overlay_mesh_config(base);
+    mutator(&mut cfg);
+    save_overlay_mesh_config_unlocked(base, cfg, state).await
 }
 
 #[tauri::command]
@@ -7037,7 +7071,7 @@ pub async fn probe_node_monitor_target_in_dir(
         .unwrap_or_else(|| "runtime".to_string());
     let cached_ippure = state.probe_worker.cached_ippure_for_profile(&profile_id);
     let selections = collect_effective_group_selections(base, &settings, state).await;
-    let raw_yaml_opt = load_active_yaml_for_probe(base).ok().map(|(_, y)| y);
+    let raw_yaml_opt = load_effective_yaml_for_probe(base).ok().map(|(_, y)| y);
     let want_bw = include_bandwidth.unwrap_or(false);
 
     let targets: Vec<_> = cfg
@@ -7264,8 +7298,11 @@ pub async fn run_node_monitor_bandwidth_cmd(
         return Err("自有 VPS 仅支持 TCP RTT/抖动/丢包探测；带宽测速仅针对代理节点或代理 URI（经隔离内核精确测速）".to_string());
     }
     let settings = load_settings(&base);
-    let raw_yaml_opt = load_active_yaml_for_probe(&base).ok().map(|(_, y)| y);
-    let base_with_custom = apply_custom_nodes_in_dir(&base, raw_yaml_opt.as_deref())?;
+    let raw_yaml_opt = load_effective_yaml_for_probe(&base).ok().map(|(_, y)| y);
+    let base_with_custom = match raw_yaml_opt {
+        Some(y) => Some(y),
+        None => apply_custom_nodes_in_dir(&base, None)?,
+    };
     let mut effective_chains = load_chains(&base);
     let (raw_yaml, test_name) = if target.kind == "proxy_uri" || target.first_hop_uri.is_some() {
         crate::node_monitor::inject_monitor_ephemeral_proxies(base_with_custom.as_deref(), &target)?
@@ -9090,5 +9127,77 @@ rules:
             .unwrap();
         assert!(after.traffic_hit);
         assert_eq!(after.verified_hits, 1);
+    }
+
+    #[test]
+    fn load_effective_yaml_for_probe_applies_overrides_and_custom_nodes() {
+        let dir = std::env::temp_dir().join(format!("prismline-eff-probe-{}", Uuid::new_v4()));
+        fs::create_dir_all(dir.join("profiles")).unwrap();
+        let base_yaml = "proxies:\n  - name: base-node\n    type: ss\n    server: 198.51.100.10\n    port: 443\n    cipher: aes-128-gcm\n    password: pass\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [base-node]\n";
+        let yaml_path = dir.join("profiles").join("p1.yaml");
+        atomic_write_str(&yaml_path, base_yaml).unwrap();
+        let store = ProfileStore {
+            active_id: Some("p1".to_string()),
+            profiles: vec![ProfileMeta {
+                id: "p1".to_string(),
+                name: "Test".to_string(),
+                url: None,
+                updated_at: "2026-01-01T00:00:00Z".to_string(),
+                proxy_count: 1,
+                group_count: 1,
+                chained_count: 0,
+                rule_count: 0,
+                provider_count: 0,
+                upload_bytes: Some(0),
+                download_bytes: Some(0),
+                total_bytes: Some(0),
+                expire_ts: None,
+                update_interval_hours: Some(0),
+                auto_update: false,
+                use_proxy: false,
+                web_page_url: None,
+            }],
+        };
+        save_profile_store(&dir, &store).unwrap();
+
+        crate::overrides::save_override(
+            &dir,
+            crate::overrides::OverrideItem {
+                id: "ov-probe".to_string(),
+                name: "probe-ovr".to_string(),
+                kind: crate::overrides::OverrideKind::Yaml,
+                scope: crate::overrides::OverrideScope::Global,
+                profile_id: None,
+                enabled: true,
+                order: 1,
+                updated_at: String::new(),
+                last_error: None,
+            },
+            "+proxies:\n  - name: ovr-node\n    type: ss\n    server: 198.51.100.20\n    port: 443\n    cipher: aes-128-gcm\n    password: pass\n",
+        )
+        .unwrap();
+
+        let raw_uri = "ss://YWVzLTEyOC1nY206cGFzcw==@198.51.100.30:8388#custom-probe-node";
+        let custom_node = crate::models::CustomProxyNode {
+            id: "cn-1".to_string(),
+            name: "custom-probe-node".to_string(),
+            protocol: "ss".to_string(),
+            server: "198.51.100.30".to_string(),
+            port: 8388,
+            raw_uri: raw_uri.to_string(),
+            redacted_uri: "ss://***@198.51.100.30:8388#custom-probe-node".to_string(),
+            enabled: true,
+            remark: String::new(),
+            created_at_ms: 0,
+        };
+        save_custom_nodes(&dir, &[custom_node]).unwrap();
+
+        let (pid, eff) = load_effective_yaml_for_probe(&dir).unwrap();
+        assert_eq!(pid, "p1");
+        assert!(eff.contains("base-node"));
+        assert!(eff.contains("ovr-node"), "expected override node in effective YAML: {}", eff);
+        assert!(eff.contains("custom-probe-node"), "expected custom node in effective YAML: {}", eff);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

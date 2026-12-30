@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use tauri::{
@@ -10,7 +10,7 @@ use tauri::{
 };
 
 use crate::commands::{
-    activate_profile_in_dir, mutate_settings_in_dir, save_overlay_mesh_config_in_dir,
+    activate_profile_in_dir, mutate_overlay_mesh_config_in_dir, mutate_settings_in_dir,
     select_proxy_in_dir, start_core_in_dir, stop_core_in_dir, AppState,
 };
 use crate::easytier::EASYTIER_CONFIG_SERVER_ID;
@@ -28,6 +28,7 @@ use crate::yaml_engine::{
 
 static TRAY_REFRESH_SEQ: AtomicU64 = AtomicU64::new(0);
 static TRAY_SNAP_LOCK: Mutex<()> = Mutex::new(());
+static QUIT_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 enum TrayActionTarget {
     Profile(String),
@@ -1055,21 +1056,23 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     tauri::async_runtime::spawn(async move {
                         let base = app_data_dir();
                         let state = handle.state::<AppState>();
-                        let mut cfg = load_overlay_mesh_config(&base);
-                        if cfg.easytier_config_server_enabled
-                            && !cfg.easytier_config_server.trim().is_empty()
+                        if let Err(err) = mutate_overlay_mesh_config_in_dir(&base, &state, |cfg| {
+                            if cfg.easytier_config_server_enabled
+                                && !cfg.easytier_config_server.trim().is_empty()
+                            {
+                                cfg.easytier_config_server_enabled = false;
+                            } else if !cfg.easytier_networks.is_empty() {
+                                let idx = cfg
+                                    .easytier_networks
+                                    .iter()
+                                    .position(|n| n.id == cfg.easytier_active_network_id)
+                                    .unwrap_or(0);
+                                cfg.easytier_networks[idx].auto_start =
+                                    !cfg.easytier_networks[idx].auto_start;
+                            }
+                        })
+                        .await
                         {
-                            cfg.easytier_config_server_enabled = false;
-                        } else if !cfg.easytier_networks.is_empty() {
-                            let idx = cfg
-                                .easytier_networks
-                                .iter()
-                                .position(|n| n.id == cfg.easytier_active_network_id)
-                                .unwrap_or(0);
-                            cfg.easytier_networks[idx].auto_start =
-                                !cfg.easytier_networks[idx].auto_start;
-                        }
-                        if let Err(err) = save_overlay_mesh_config_in_dir(&base, cfg, &state).await {
                             notify_tray_error(&handle, "tray_et_autostart", &err, true);
                         }
                         refresh_tray(&handle);
@@ -1081,13 +1084,15 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     tauri::async_runtime::spawn(async move {
                         let base = app_data_dir();
                         let state = handle.state::<AppState>();
-                        let mut cfg = load_overlay_mesh_config(&base);
-                        let next_on = !cfg.effective_easytier_coexist_enabled();
-                        cfg.easytier_coexist_enabled = Some(next_on);
-                        if next_on {
-                            cfg.enabled = true;
-                        }
-                        if let Err(err) = save_overlay_mesh_config_in_dir(&base, cfg, &state).await {
+                        if let Err(err) = mutate_overlay_mesh_config_in_dir(&base, &state, |cfg| {
+                            let next_on = !cfg.effective_easytier_coexist_enabled();
+                            cfg.easytier_coexist_enabled = Some(next_on);
+                            if next_on {
+                                cfg.enabled = true;
+                            }
+                        })
+                        .await
+                        {
                             notify_tray_error(&handle, "tray_et_coexist", &err, true);
                         }
                         refresh_tray(&handle);
@@ -1156,17 +1161,22 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                         let base = app_data_dir();
                         let state = handle.state::<AppState>();
                         let mode_cl = target_mode.clone();
-                        if let Ok(saved) = mutate_settings_in_dir(&base, &state, move |s| {
+                        match mutate_settings_in_dir(&base, &state, move |s| {
                             s.floating_widget_config.mode = mode_cl;
                             s.floating_widget_enabled = true;
                         })
                         .await
                         {
-                            let h2 = handle.clone();
-                            let base_cl = base.clone();
-                            let _ = handle.run_on_main_thread(move || {
-                                crate::reconcile_floating_widget_window(&h2, &saved, &base_cl);
-                            });
+                            Ok(saved) => {
+                                let h2 = handle.clone();
+                                let base_cl = base.clone();
+                                let _ = handle.run_on_main_thread(move || {
+                                    crate::reconcile_floating_widget_window(&h2, &saved, &base_cl);
+                                });
+                            }
+                            Err(err) => {
+                                notify_tray_error(&handle, "tray-floating-mode", &err, false);
+                            }
                         }
                         refresh_tray(&handle);
                         let _ = handle.emit("prismline://state-changed", "tray-floating-mode");
@@ -1177,40 +1187,52 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     tauri::async_runtime::spawn(async move {
                         let base = app_data_dir();
                         let state = handle.state::<AppState>();
-                        if let Ok(saved) = mutate_settings_in_dir(&base, &state, |s| {
+                        match mutate_settings_in_dir(&base, &state, |s| {
                             s.floating_widget_x = None;
                             s.floating_widget_y = None;
                         })
                         .await
                         {
-                            let h2 = handle.clone();
-                            let base_cl = base.clone();
-                            let _ = handle.run_on_main_thread(move || {
-                                if let Some(fw) = h2.get_webview_window(crate::FLOATING_WIDGET_LABEL) {
-                                    let _ = fw.destroy();
-                                }
-                                crate::reconcile_floating_widget_window(&h2, &saved, &base_cl);
-                            });
+                            Ok(saved) => {
+                                let h2 = handle.clone();
+                                let base_cl = base.clone();
+                                let _ = handle.run_on_main_thread(move || {
+                                    if let Some(fw) = h2.get_webview_window(crate::FLOATING_WIDGET_LABEL) {
+                                        let _ = fw.destroy();
+                                    }
+                                    crate::reconcile_floating_widget_window(&h2, &saved, &base_cl);
+                                });
+                            }
+                            Err(err) => {
+                                notify_tray_error(&handle, "tray-floating-reset", &err, false);
+                            }
                         }
                         let _ = handle.emit("prismline://state-changed", "tray-floating-reset");
                     });
                 }
                 "quit" => {
-                    let base = app_data_dir();
-                    let s = load_settings(&base);
+                    if QUIT_IN_PROGRESS.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
                     app.state::<AppState>().hotkeys.stop();
-                    let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base, &s, false);
                     if let Some(fw) = app.get_webview_window(crate::FLOATING_WIDGET_LABEL) {
                         let _ = fw.destroy();
                     }
-                    app.state::<AppState>().pac_server.stop();
-                    let _ = app.state::<AppState>().traffic_stats.flush_if_dirty();
-                    app.state::<AppState>().overlay_mesh.stop();
-                    app.state::<AppState>().multipath_mux.stop();
-                    app.state::<AppState>().rate_limiter.stop_all();
-                    app.state::<AppState>().probe_worker.stop();
-                    let _ = app.state::<AppState>().mihomo.stop();
-                    app.exit(0);
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let base = app_data_dir();
+                        let s = load_settings(&base);
+                        let state = handle.state::<AppState>();
+                        let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base, &s, false);
+                        state.pac_server.stop();
+                        let _ = state.traffic_stats.flush_if_dirty();
+                        state.overlay_mesh.stop();
+                        state.multipath_mux.stop();
+                        state.rate_limiter.stop_all();
+                        state.probe_worker.stop();
+                        let _ = state.mihomo.stop();
+                        handle.exit(0);
+                    });
                 }
                 _ => {}
             }
@@ -1230,16 +1252,21 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                         tauri::async_runtime::spawn(async move {
                             let base = app_data_dir();
                             let state = handle.state::<AppState>();
-                            if let Ok(saved) = mutate_settings_in_dir(&base, &state, |st| {
+                            match mutate_settings_in_dir(&base, &state, |st| {
                                 st.floating_widget_enabled = !st.floating_widget_enabled;
                             })
                             .await
                             {
-                                let h2 = handle.clone();
-                                let base_cl = base.clone();
-                                let _ = handle.run_on_main_thread(move || {
-                                    crate::reconcile_floating_widget_window(&h2, &saved, &base_cl);
-                                });
+                                Ok(saved) => {
+                                    let h2 = handle.clone();
+                                    let base_cl = base.clone();
+                                    let _ = handle.run_on_main_thread(move || {
+                                        crate::reconcile_floating_widget_window(&h2, &saved, &base_cl);
+                                    });
+                                }
+                                Err(err) => {
+                                    notify_tray_error(&handle, "tray-floating-widget", &err, false);
+                                }
                             }
                             refresh_tray(&handle);
                             let _ = handle.emit("prismline://state-changed", "tray-floating-widget");

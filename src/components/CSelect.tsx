@@ -238,11 +238,16 @@ export function CSelect({
         closeMenu(true)
       }
     }
+    let rafId = 0
     const handleReposition = (e: Event) => {
       if (e.type === 'scroll' && e.target instanceof Node && menuRef.current?.contains(e.target)) {
         return
       }
-      updateCoords()
+      if (rafId) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0
+        updateCoords()
+      })
     }
 
     const handleFocusOut = (e: FocusEvent) => {
@@ -261,6 +266,7 @@ export function CSelect({
     window.addEventListener('resize', handleReposition)
     window.addEventListener('scroll', handleReposition, true)
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId)
       document.removeEventListener('mousedown', handleOutside)
       document.removeEventListener('keydown', handleEsc, true)
       document.removeEventListener('focusout', handleFocusOut, true)
@@ -270,6 +276,7 @@ export function CSelect({
   }, [open, closeMenu, updateCoords])
 
   useEffect(() => {
+    optionRefs.current.length = filtered.length
     if (filtered.length === 0) {
       setHighlightedIndex(-1)
     } else if (highlightedIndex < 0 || highlightedIndex >= filtered.length) {
@@ -360,6 +367,7 @@ export function CSelect({
         closeMenu(true)
         break
       case 'Tab':
+        closeMenu(false)
         break
     }
   }
@@ -424,6 +432,7 @@ export function CSelect({
               id={`${listId}-opt-${idx}`}
               type="button"
               role="option"
+              tabIndex={-1}
               aria-selected={active}
               data-highlighted={highlighted ? 'true' : 'false'}
               className={`cselect-opt flex-1 min-w-0 ${active ? 'active' : ''}`}
@@ -467,6 +476,7 @@ export function CSelect({
                 {optionBtn}
                 <button
                   type="button"
+                  tabIndex={-1}
                   data-badge-tone={opt.badge ? opt.badgeTone ?? 'neutral' : 'neutral'}
                   className={`cselect-opt-action !px-1.5 !py-0.5 !min-w-[44px] justify-center rounded font-medium num ${
                     opt.badge ? resolveBadgeToneClass(opt.badgeTone, false) : ''
@@ -499,6 +509,7 @@ export function CSelect({
               {optionBtn}
               <button
                 type="button"
+                tabIndex={-1}
                 className="cselect-opt-action"
                 disabled={opt.actionBusy}
                 title={opt.actionTitle ?? opt.actionLabel ?? '测速'}

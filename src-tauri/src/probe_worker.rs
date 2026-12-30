@@ -874,12 +874,27 @@ fn worker_settings(base_settings: &AppSettings, ctrl_port: u16, secret: &str) ->
 
 impl ProbeMihomoWorker {
     pub fn stop(&self) {
-        if let Ok(mut slot) = self.child_slot.lock() {
-            if let Some(mut ch) = slot.child.take() {
+        let child = self.child_slot.lock().ok().and_then(|mut slot| {
+            slot.generation = slot.generation.wrapping_add(1);
+            slot.child.take()
+        });
+        if let Some(mut ch) = child {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        }
+    }
+
+    pub async fn stop_async(&self) {
+        let child = self.child_slot.lock().ok().and_then(|mut slot| {
+            slot.generation = slot.generation.wrapping_add(1);
+            slot.child.take()
+        });
+        if let Some(mut ch) = child {
+            let _ = tokio::task::spawn_blocking(move || {
                 let _ = ch.kill();
                 let _ = ch.wait();
-            }
-            slot.generation = slot.generation.wrapping_add(1);
+            })
+            .await;
         }
     }
 
@@ -1110,7 +1125,7 @@ impl ProbeMihomoWorker {
         }
 
         // Stop any stale worker before spawning a refreshed one.
-        self.stop();
+        self.stop_async().await;
 
         let ctrl_port = pick_free_loopback_port(None)?;
         let probe_port = pick_free_loopback_port(Some(ctrl_port))?;
@@ -1207,7 +1222,7 @@ impl ProbeMihomoWorker {
                     })
                     .map(|l| sanitize_probe_diag(&l))
                     .unwrap_or_default();
-                self.stop();
+                self.stop_async().await;
                 return Err(if tail.is_empty() {
                     "离线测速探针启动后提前退出，请检查订阅配置格式".to_string()
                 } else {
@@ -1229,7 +1244,7 @@ impl ProbeMihomoWorker {
             }
 
             if Instant::now() >= deadline {
-                self.stop();
+                self.stop_async().await;
                 return Err("离线测速探针就绪超时".to_string());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1261,17 +1276,22 @@ impl ProbeMihomoWorker {
                     break;
                 };
                 let mut should_break = false;
+                let mut child_to_kill: Option<Child> = None;
                 if let Ok(mut slot) = slot_arc.lock() {
                     if slot.generation != generation || slot.child.is_none() {
                         should_break = true;
                     } else if slot.last_used.elapsed() >= IDLE_TIMEOUT {
-                        if let Some(mut ch) = slot.child.take() {
-                            let _ = ch.kill();
-                            let _ = ch.wait();
-                        }
+                        child_to_kill = slot.child.take();
                         slot.generation = slot.generation.wrapping_add(1);
                         should_break = true;
                     }
+                }
+                if let Some(mut ch) = child_to_kill {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = ch.kill();
+                        let _ = ch.wait();
+                    })
+                    .await;
                 }
                 if should_break {
                     break;

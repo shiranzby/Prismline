@@ -316,11 +316,10 @@ pub fn format_low_integrity_message(exe_path: Option<&Path>, log_path: Option<&P
         "Prismline 当前在「低完整性 (Low Integrity)」受限权限下启动，无法读写 %LOCALAPPDATA%\\Prismline 或启动 WebView2 界面。\n\n\
         常见原因：程序所在目录继承了 Windows `Low Mandatory Level` 标记，导致双击时被系统自动降权。\n\n\
         修复方式（任选其一）：\n\
-        1. 若由源码构建，请改用 `pnpm build:desktop` 重新打包。\n\
-        2. 在终端执行以下指令恢复程序完整性级别后重新双击：\n\
-        icacls \"{}\" /setintegritylevel medium\n\
+        1. 若由源码构建，请改用 `pnpm build:desktop` 重新打包安装。\n\
+        2. 请勿添加显式 `/setintegritylevel medium` 标签（会限制管理员提权完整性）；可清除程序目录与 \"{}\" 上残留的显式 Mandatory Label（通过 `icacls \"{}\" /inheritance:e` 或使用新版安装器修复）。\n\
         3. 或将程序复制到普通本地目录（如桌面或 D:\\Apps\\Prismline）后运行。",
-        exe_str
+        exe_str, exe_str
     );
     if let Some(lp) = log_path {
         msg.push_str(&format!("\n\n诊断日志已写入：\n{}", lp.display()));
@@ -1182,10 +1181,12 @@ pub fn apply_startup_registration(
     {
         let (task_exists, _) = query_scheduled_task_autorun();
         if !launch_at_login {
-            delete_hkcu_run_entry()?;
+            // Delete the elevated scheduled task before removing HKCU Run so a cancelled
+            // UAC prompt does not leave the startup registration half-removed.
             if task_exists {
                 run_schtasks_args(&["/Delete", "/TN", AUTORUN_TASK_NAME, "/F"], true)?;
             }
+            delete_hkcu_run_entry()?;
             return Ok(());
         }
 
@@ -1232,6 +1233,9 @@ pub fn apply_startup_registration(
             return Ok(());
         }
 
+        if task_exists {
+            run_schtasks_args(&["/Delete", "/TN", AUTORUN_TASK_NAME, "/F"], true)?;
+        }
         use winreg::enums::HKEY_CURRENT_USER;
         use winreg::RegKey;
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
@@ -1242,9 +1246,6 @@ pub fn apply_startup_registration(
         run_key
             .set_value(AUTORUN_RUN_VALUE_NAME, &val)
             .map_err(|e| format!("写入开机自启项失败: {}", e))?;
-        if task_exists {
-            run_schtasks_args(&["/Delete", "/TN", AUTORUN_TASK_NAME, "/F"], true)?;
-        }
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
@@ -1498,13 +1499,14 @@ mod tests {
     }
 
     #[test]
-    fn format_low_integrity_message_includes_icacls_command() {
-        let exe = PathBuf::from(r"F:\Test\sparklex.exe");
-        let log = PathBuf::from(r"C:\Users\Test\AppData\LocalLow\SparkleX\logs\startup.log");
+    fn format_low_integrity_message_avoids_medium_label_cap() {
+        let exe = PathBuf::from(r"F:\Test\prismline.exe");
+        let log = PathBuf::from(r"C:\Users\Test\AppData\LocalLow\Prismline\logs\startup.log");
         let msg = format_low_integrity_message(Some(&exe), Some(&log));
-        assert!(msg.contains(r#"icacls "F:\Test\sparklex.exe" /setintegritylevel medium"#));
         assert!(msg.contains("Low Integrity"));
-        assert!(msg.contains(r"C:\Users\Test\AppData\LocalLow\SparkleX\logs\startup.log"));
+        assert!(msg.contains("Mandatory Label"));
+        assert!(msg.contains(r"F:\Test\prismline.exe"));
+        assert!(msg.contains(r"C:\Users\Test\AppData\LocalLow\Prismline\logs\startup.log"));
     }
 
     #[test]

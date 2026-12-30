@@ -114,6 +114,12 @@ export function PageSectionHost({
         let next = prev
         for (const entry of entries) {
           const el = entry.target as HTMLElement
+          if (
+            el.getAttribute('data-search-match') === 'miss' ||
+            el.closest('[data-search-active="true"]')
+          ) {
+            continue
+          }
           const id = el.dataset.sectionId
           if (!id) continue
           const h = Math.round(entry.contentRect.height)
@@ -351,6 +357,7 @@ export function PageSectionHost({
             return (
               <div
                 key={`run-${run.key}`}
+                data-masonry-run="true"
                 className="lg:col-span-2 grid grid-cols-1 lg:grid-cols-2 gap-4 items-start min-w-0"
               >
                 <div className="flex flex-col gap-4 min-w-0" data-masonry-col="left">

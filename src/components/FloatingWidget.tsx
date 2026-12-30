@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, Lock, Maximize2, Minimize2, RotateCcw, Unlock, Waypoints, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useDocumentVisible } from '../hooks/useDocumentVisible'
+import { getNodeDelayTextClass } from '../hooks/useNodeDelayActions'
 import { api, isTauriEnv } from '../services/api'
 import { applyBrandAccentTokens } from '../store/useAppStore'
 import {
@@ -404,8 +405,12 @@ export function FloatingWidget() {
             <FlagText text={metrics.activeNode} inferMissingFlag size="xs" className="truncate" />
           </span>
           {activeFields.has('delay') && (
-            <span className="font-mono shrink-0 text-[var(--green-ink)]">
-              {metrics.activeDelayMs != null ? `${metrics.activeDelayMs}ms` : '--'}
+            <span className={`font-mono shrink-0 ${getNodeDelayTextClass(metrics.activeDelayMs)}`}>
+              {metrics.activeDelayMs != null
+                ? metrics.activeDelayMs > 0
+                  ? `${metrics.activeDelayMs}ms`
+                  : '超时'
+                : '--'}
             </span>
           )}
         </div>

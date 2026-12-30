@@ -237,7 +237,8 @@ export function StartupPrivilegeCard() {
             </div>
           </div>
           <ToggleSwitch
-            checked={Boolean(settings.launchAtLoginElevated)}
+            checked={Boolean(settings.launchAtLogin) && Boolean(settings.launchAtLoginElevated)}
+            disabled={!settings.launchAtLogin}
             ariaLabel="管理员权限免 UAC 自启动"
             testId="settings-launch-elevated-toggle"
             onChange={(v) => void handlePatch({ launchAtLoginElevated: v })}
@@ -252,7 +253,8 @@ export function StartupPrivilegeCard() {
             </div>
           </div>
           <ToggleSwitch
-            checked={settings.silentAutostart !== false}
+            checked={Boolean(settings.launchAtLogin) && settings.silentAutostart !== false}
+            disabled={!settings.launchAtLogin}
             ariaLabel="开机自启时静默隐藏到托盘"
             testId="settings-silent-autostart-toggle"
             onChange={(v) => void handlePatch({ silentAutostart: v })}

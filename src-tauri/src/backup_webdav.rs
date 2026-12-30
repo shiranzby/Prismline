@@ -714,19 +714,24 @@ pub fn normalize_webdav_dir_url(
     Ok(base_url)
 }
 
+fn is_same_webdav_origin(origin: &Url, next: &Url) -> bool {
+    let origin_host = origin.host_str().unwrap_or("");
+    let next_host = next.host_str().unwrap_or("");
+    next.scheme().eq_ignore_ascii_case(origin.scheme())
+        && next_host.eq_ignore_ascii_case(origin_host)
+        && next.port_or_known_default() == origin.port_or_known_default()
+}
+
 fn webdav_client_for(origin: &Url, proxy_port: Option<u16>) -> Result<Client, String> {
-    let origin_host = origin.host_str().unwrap_or("").to_ascii_lowercase();
-    let origin_scheme = origin.scheme().to_ascii_lowercase();
+    let origin_owned = origin.clone();
     let policy = reqwest::redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() >= 3 {
             return attempt.error("WebDAV 重定向次数过多");
         }
-        let next = attempt.url();
-        let next_host = next.host_str().unwrap_or("").to_ascii_lowercase();
-        if next.scheme().eq_ignore_ascii_case(&origin_scheme) && next_host == origin_host {
+        if is_same_webdav_origin(&origin_owned, attempt.url()) {
             attempt.follow()
         } else {
-            attempt.error("已阻止跨源或降级 WebDAV 重定向")
+            attempt.error("已阻止跨源、跨端口或降级 WebDAV 重定向")
         }
     });
     let mut b = Client::builder()
@@ -1219,8 +1224,17 @@ pub fn save_local_backup_to_dir(
         return Err("拒绝写入包含符号链接的备份目录".to_string());
     }
     let body = build_backup_bundle(base, include_webdav_password)?;
-    let filename = format!("prismline-backup-{}.json", Utc::now().format("%Y%m%d-%H%M%S"));
-    let target = dir.join(&filename);
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut filename = format!("prismline-backup-{}.json", stamp);
+    let mut target = dir.join(&filename);
+    let mut seq = 1u32;
+    while target.exists() {
+        filename = format!("prismline-backup-{}-{}.json", stamp, seq);
+        target = dir.join(&filename);
+        seq = seq
+            .checked_add(1)
+            .ok_or_else(|| "本地备份文件名序号溢出".to_string())?;
+    }
     atomic_write_str(&target, &body)?;
     let meta = fs::symlink_metadata(&target).map_err(|e| format!("读取备份文件信息失败: {}", e))?;
     Ok(crate::models::LocalBackupEntry {
@@ -1654,6 +1668,36 @@ mod tests {
         restore_backup_bundle_with_policy(&dir, &exported, false).unwrap();
         let rolled = load_overrides_store(&dir);
         assert!(rolled.items.iter().find(|i| i.id == "ov-js").unwrap().enabled);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webdav_origin_check_blocks_cross_port_redirects() {
+        let origin = Url::parse("https://dav.example.com/root/").unwrap();
+        let same_default = Url::parse("https://dav.example.com:443/next/").unwrap();
+        let diff_port = Url::parse("https://dav.example.com:8443/next/").unwrap();
+        let diff_scheme = Url::parse("http://dav.example.com/next/").unwrap();
+        let diff_host = Url::parse("https://other.example.com/next/").unwrap();
+        assert!(is_same_webdav_origin(&origin, &same_default));
+        assert!(!is_same_webdav_origin(&origin, &diff_port));
+        assert!(!is_same_webdav_origin(&origin, &diff_scheme));
+        assert!(!is_same_webdav_origin(&origin, &diff_host));
+    }
+
+    #[test]
+    fn save_local_backup_avoids_same_second_overwrite() {
+        let dir = std::env::temp_dir().join(format!("prismline-local-bak-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        save_settings(&dir, &AppSettings::default()).unwrap();
+        let out_dir = dir.join("out");
+        let out_str = out_dir.to_string_lossy().to_string();
+
+        let first = save_local_backup_to_dir(&dir, Some(&out_str), false).unwrap();
+        let second = save_local_backup_to_dir(&dir, Some(&out_str), false).unwrap();
+        assert_ne!(first.file_name, second.file_name);
+        assert!(PathBuf::from(&first.path).is_file());
+        assert!(PathBuf::from(&second.path).is_file());
 
         let _ = fs::remove_dir_all(&dir);
     }

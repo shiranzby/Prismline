@@ -7,7 +7,6 @@ import { syncDesktopReleaseAndShortcut } from './sync-desktop-shortcut.mjs'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '..')
 const releaseDir = path.join(rootDir, 'src-tauri', 'target', 'release')
-const depsDir = path.join(releaseDir, 'deps')
 const exePath = path.join(releaseDir, 'prismline.exe')
 
 function runCommand(cmd, args, opts = {}) {
@@ -35,18 +34,12 @@ if (process.platform === 'win32') {
 }
 
 if (process.platform === 'win32') {
-  if (existsSync(releaseDir)) {
-    runCommand('icacls', [releaseDir, '/setintegritylevel', '(OI)(CI)medium'])
-  }
-  if (existsSync(depsDir)) {
-    runCommand('icacls', [depsDir, '/setintegritylevel', '(OI)(CI)medium'])
-  }
   if (!existsSync(exePath)) {
     console.error(`[build:desktop] expected binary not found: ${exePath}`)
     process.exit(1)
   }
-  runCommand('icacls', [exePath, '/setintegritylevel', 'medium'])
-  console.log(`[build:desktop] Verified Medium Mandatory Level on ${exePath}:`)
-  runCommand('icacls', [exePath])
+  // Do NOT apply `icacls /setintegritylevel medium`: an explicit Medium Mandatory Label
+  // caps elevated launches back to 0x2000 and breaks Wintun/EasyTier creation.
+  // `syncDesktopReleaseAndShortcut()` clears any accidental explicit label on the installed copy.
   syncDesktopReleaseAndShortcut()
 }

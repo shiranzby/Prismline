@@ -307,16 +307,18 @@ describe('Prismline R117 features', () => {
       expect(view.container.querySelector('[data-search-field-hit="true"]')).not.toBeNull()
     })
 
-    // Global jump from popover to Settings -> 开机自启
+    // Global jump from popover to Settings -> 开机自启 clears topbarSearchQuery to avoid hiding target card
     fireEvent.change(input, { target: { value: '开机自启' } })
     const item = await screen.findByTestId('topbar-search-item-sec-settings-lifecycle')
     fireEvent.click(item)
     await waitFor(() => {
       expect(useAppStore.getState().page).toBe('settings')
       expect(useAppStore.getState().settingsTabIntent).toBe('tray_hud')
+      expect(useAppStore.getState().topbarSearchQuery).toBe('')
     })
 
-    // Open global CommandPalette with prefilled query
+    // Re-enter query and open global CommandPalette with prefilled query
+    fireEvent.change(input, { target: { value: '开机自启' } })
     fireEvent.focus(input)
     fireEvent.click(await screen.findByTestId('topbar-open-global-search-btn'))
     const pInput = await screen.findByTestId('command-palette-input')

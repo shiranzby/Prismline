@@ -38,6 +38,7 @@ export function HighlightedText({ text, query }: { text: string; query: string }
 
 interface TopbarSearchBoxProps {
   query: string
+  page: string
   onQueryChange: (q: string) => void
   globalEntries: GlobalSearchEntry[]
   matchCount: number
@@ -51,6 +52,7 @@ interface TopbarSearchBoxProps {
 
 export function TopbarSearchBox({
   query,
+  page,
   onQueryChange,
   globalEntries,
   matchCount,
@@ -66,6 +68,7 @@ export function TopbarSearchBox({
   const popoverRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const [activeIdx, setActiveIdx] = useState(0)
+  const [userNavigatedPopover, setUserNavigatedPopover] = useState(false)
   const [coords, setCoords] = useState<{ top: number; left: number; width: number }>({
     top: 48,
     left: 16,
@@ -97,17 +100,40 @@ export function TopbarSearchBox({
   }, [open, query, results.length, updateCoords])
 
   useEffect(() => {
+    setOpen(false)
+    setUserNavigatedPopover(false)
+  }, [page])
+
+  useEffect(() => {
+    const close = () => setOpen(false)
+    window.addEventListener('prismline:open-privilege-prompt', close)
+    window.addEventListener('prismline:open-palette', close)
+    return () => {
+      window.removeEventListener('prismline:open-privilege-prompt', close)
+      window.removeEventListener('prismline:open-palette', close)
+    }
+  }, [])
+
+  useEffect(() => {
     if (!open) return
     const onOutside = (e: MouseEvent) => {
       const target = e.target as Node
       if (rootRef.current?.contains(target) || popoverRef.current?.contains(target)) return
       setOpen(false)
     }
+    const onFocusOut = (e: FocusEvent) => {
+      const next = e.relatedTarget as Node | null
+      if (!next) return
+      if (rootRef.current?.contains(next) || popoverRef.current?.contains(next)) return
+      setOpen(false)
+    }
     const onResize = () => updateCoords()
     document.addEventListener('mousedown', onOutside)
+    document.addEventListener('focusout', onFocusOut, true)
     window.addEventListener('resize', onResize)
     return () => {
       document.removeEventListener('mousedown', onOutside)
+      document.removeEventListener('focusout', onFocusOut, true)
       window.removeEventListener('resize', onResize)
     }
   }, [open, updateCoords])
@@ -141,19 +167,21 @@ export function TopbarSearchBox({
     }
     if (e.key === 'ArrowDown' && open && results.length > 0) {
       e.preventDefault()
+      setUserNavigatedPopover(true)
       setActiveIdx((cur) => (cur + 1) % results.length)
       return
     }
     if (e.key === 'ArrowUp' && open && results.length > 0) {
       e.preventDefault()
+      setUserNavigatedPopover(true)
       setActiveIdx((cur) => (cur - 1 + results.length) % results.length)
       return
     }
     if (e.key === 'Enter') {
-      if (open && matchCount === 0 && results[activeIdx]) {
+      if (open && results[activeIdx] && (matchCount === 0 || userNavigatedPopover)) {
         e.preventDefault()
         handleSelectEntry(results[activeIdx])
-      } else if (open && hasQuery && matchCount > 0) {
+      } else if (hasQuery && matchCount > 0) {
         e.preventDefault()
         if (e.shiftKey) onJumpPrev()
         else onJumpNext()
@@ -171,7 +199,7 @@ export function TopbarSearchBox({
       data-no-drag="true"
       style={{
         position: 'fixed',
-        zIndex: 'var(--z-select-menu)' as unknown as number,
+        zIndex: 'var(--z-topbar-popover)' as unknown as number,
         top: `${coords.top}px`,
         left: `${coords.left}px`,
         width: `${coords.width}px`,
@@ -216,7 +244,10 @@ export function TopbarSearchBox({
                 key={entry.id}
                 type="button"
                 data-testid={`topbar-search-item-${entry.id}`}
-                onMouseEnter={() => setActiveIdx(idx)}
+                onMouseEnter={() => {
+                  setUserNavigatedPopover(true)
+                  setActiveIdx(idx)
+                }}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => handleSelectEntry(entry)}
                 className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs border-0 cursor-pointer transition-colors ${
@@ -280,6 +311,7 @@ export function TopbarSearchBox({
             onQueryChange(e.target.value)
             setOpen(true)
             setActiveIdx(0)
+            setUserNavigatedPopover(false)
           }}
           onKeyDown={handleKeyDown}
           className="flex-1 min-w-0 bg-transparent border-0 p-0 text-xs text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none"

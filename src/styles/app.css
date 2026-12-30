@@ -453,6 +453,11 @@
     transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
   }
 
+  .cselect-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
   .cselect.open .cselect-btn {
     border-color: var(--brand);
     background: var(--popover-surface);
@@ -764,26 +769,19 @@
 }
 
 [data-search-match="miss"] {
-  opacity: 0 !important;
-  max-height: 0 !important;
-  min-height: 0 !important;
-  margin-top: 0 !important;
-  margin-bottom: 0 !important;
-  padding-top: 0 !important;
-  padding-bottom: 0 !important;
-  border-top-width: 0 !important;
-  border-bottom-width: 0 !important;
-  overflow: hidden !important;
-  pointer-events: none !important;
-  transform: translateY(-4px) scale(0.985);
-  transition: opacity 180ms ease, transform 180ms ease, max-height 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  display: none !important;
+}
+
+[data-search-active="true"] [data-masonry-col]:not(:has([data-search-match="hit"])),
+[data-search-active="true"] [data-masonry-run]:not(:has([data-search-match="hit"])) {
+  display: none !important;
 }
 
 [data-search-field-hit="true"] {
   background-color: color-mix(in srgb, var(--brand-soft) 72%, transparent);
-  box-shadow: inset 3px 0 0 var(--brand);
+  border: 1px solid color-mix(in srgb, var(--brand) 38%, transparent);
   border-radius: var(--radius-sm);
-  transition: background-color 180ms ease, box-shadow 180ms ease;
+  transition: background-color 180ms ease, border-color 180ms ease;
 }
 
 [data-search-focus-pulse="true"] {
@@ -793,8 +791,9 @@
 }
 
 .sx-search-mark {
-  background: color-mix(in srgb, #f5a524 36%, transparent);
-  color: inherit;
+  background: color-mix(in srgb, #f5a524 38%, transparent);
+  color: #78350f;
+  font-weight: 600;
   border-radius: 3px;
   padding: 0 1px;
 }
@@ -802,7 +801,8 @@
 [data-theme="dark"] .sx-search-mark,
 [data-mode="dark"] .sx-search-mark {
   background: color-mix(in srgb, #f5a524 46%, transparent);
-  color: #ffffff;
+  color: #fef3c7;
+  font-weight: 600;
 }
 
 @media (prefers-reduced-motion: reduce) {

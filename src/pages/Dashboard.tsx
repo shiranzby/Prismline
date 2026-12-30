@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   Activity,
   Check,
@@ -591,7 +592,28 @@ export function DashboardPage() {
     refreshCore,
     refreshProxies,
     notify
-  } = useAppStore()
+  } = useAppStore(
+    useShallow((s) => ({
+      settings: s.settings,
+      settingsSaving: s.settingsSaving,
+      profiles: s.profiles,
+      proxies: s.proxies,
+      chains: s.chains,
+      appRules: s.appRules,
+      userRules: s.userRules,
+      coreStatus: s.coreStatus,
+      layoutEditMode: s.layoutEditMode,
+      setPage: s.setPage,
+      navigateToSettingsTab: s.navigateToSettingsTab,
+      setCoreStatus: s.setCoreStatus,
+      selectProxyNode: s.selectProxyNode,
+      patchSettings: s.patchSettings,
+      patchAdvanced: s.patchAdvanced,
+      refreshCore: s.refreshCore,
+      refreshProxies: s.refreshProxies,
+      notify: s.notify
+    }))
+  )
 
   const adv = useMemo(
     () => normalizeAdvancedCustomization(settings?.advanced),
@@ -1157,7 +1179,7 @@ export function DashboardPage() {
         if (mountedRef.current) setCopiedIp(false)
       }, 1600)
     } else {
-      notify('info', `出口 IP：${ip}`)
+      notify('info', `出口 IP：${maskIp ? maskIpAddress(ip) : ip}`)
     }
   }
 
@@ -1172,7 +1194,7 @@ export function DashboardPage() {
       <div className="sx-card p-8 text-center space-y-3">
         <p className="text-sm font-medium text-[var(--ink)]">当前概览组件已全部隐藏</p>
         <p className="text-xs text-[var(--muted)]">
-          可在「设置 → 界面与模块定制 → 页面模块显示开关」中随时开启需要的卡片。
+          可在「设置 → 常规与外观 → 页面模块显示开关」中随时开启需要的卡片。
         </p>
         <button
           type="button"
@@ -1200,7 +1222,7 @@ export function DashboardPage() {
         cls: 'bg-[var(--surface-2)] text-[var(--muted)] border-[var(--line)]'
       }
     }
-    if (score <= 25) {
+    if (score <= 35) {
       return {
         label: `低风险 · ${score}`,
         cls: 'bg-[var(--green-bg)] text-[var(--green-ink)] border-[var(--green)]/30'
@@ -2124,7 +2146,7 @@ export function DashboardPage() {
 
           {(showIpGeo || showRiskTags || showPurityMap) && (
             <div className="flex-1 flex flex-col min-h-0">
-              {showPurityMap && (activeEgressReport?.ip || (probingEgress && !showIpGeo && !showRiskTags)) ? (
+              {activeEgressReport?.ip || (probingEgress && !showIpGeo && !showRiskTags) ? (
                 <IpPureInspector
                   data={activeEgressReport}
                   loading={probingEgress}
@@ -2488,7 +2510,7 @@ export function DashboardPage() {
               className="sx-btn text-xs"
               data-testid="onboarding-go-core-btn"
               onClick={() =>
-                !coreStatus?.mihomoPath ? navigateToSettingsTab('proxy_core') : setPage('profiles')
+                !coreStatus?.mihomoPath ? navigateToSettingsTab('core_update') : setPage('profiles')
               }
             >
               {!coreStatus?.mihomoPath ? '前往配置内核' : '前往导入订阅'}
@@ -2575,7 +2597,7 @@ export function DashboardPage() {
         profileCount={profiles.profiles.length}
         mixedPort={settings.mixedPort}
         controllerPort={settings.controllerPort}
-        onGoSettingsCore={() => navigateToSettingsTab('proxy_core')}
+        onGoSettingsCore={() => navigateToSettingsTab('core_update')}
         onGoProfiles={() => setPage('profiles')}
         onOpenMihomoReleases={openMihomoReleases}
       />

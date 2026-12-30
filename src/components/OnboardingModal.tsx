@@ -80,7 +80,7 @@ export function OnboardingModal({
           </div>
           <p className="text-xs text-[var(--ink-2)] leading-relaxed">
             {hasCoreBinary
-              ? '已检测到可用的 mihomo.exe 内核可执行文件，可在「设置 → 代理与内核」中查看路径或检查版本更新。'
+              ? '已检测到可用的 mihomo.exe 内核可执行文件，可在「设置 → 内核与更新」中查看路径或检查版本更新。'
               : '尚未检测到 mihomo.exe。请从 MetaCubeX 官方 Releases 下载 Windows amd64 版本，或前往设置页手动导入内核文件。'}
           </p>
           <div className="flex flex-wrap items-center gap-2">

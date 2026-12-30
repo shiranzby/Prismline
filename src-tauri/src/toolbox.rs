@@ -1287,45 +1287,49 @@ pub fn rollback_repair_snapshot(base: &Path, snapshot_id: &str) -> Result<(), St
     {
         use winreg::enums::HKEY_CURRENT_USER;
         use winreg::RegKey;
-        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let (key, _) = hkcu
-            .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
-            .map_err(|e| format!("打开注册表失败: {}", e))?;
-        apply_internet_settings_snapshot_to_key(&key, &snap)?;
-        if snap.action == "disable_wpad" {
-            match snap.auto_detect_backup {
-                Some(v) => {
-                    if let Err(e) = key.set_value("AutoDetect", &v) {
-                        failures.push(format!("恢复 AutoDetect 失败: {}", e));
-                    }
-                }
-                None => {
-                    if let Err(e) = delete_reg_value_if_exists(&key, "AutoDetect", "Internet Settings") {
-                        failures.push(e);
-                    }
-                }
-            }
-            if let Some(ref bytes) = snap.wpad_blob_backup {
-                use winreg::enums::RegType;
-                use winreg::RegValue;
-                match hkcu.create_subkey(
-                    r"Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections",
-                ) {
-                    Ok((conn, _)) => {
-                        let val = RegValue {
-                            bytes: bytes.clone(),
-                            vtype: RegType::REG_BINARY,
-                        };
-                        if let Err(e) = conn.set_raw_value("DefaultConnectionSettings", &val) {
-                            failures.push(format!("恢复 DefaultConnectionSettings 失败: {}", e));
+        crate::sysproxy::with_sysproxy_lock(|| -> Result<(), String> {
+            let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+            let (key, _) = hkcu
+                .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+                .map_err(|e| format!("打开注册表失败: {}", e))?;
+            apply_internet_settings_snapshot_to_key(&key, &snap)?;
+            if snap.action == "disable_wpad" {
+                match snap.auto_detect_backup {
+                    Some(v) => {
+                        if let Err(e) = key.set_value("AutoDetect", &v) {
+                            failures.push(format!("恢复 AutoDetect 失败: {}", e));
                         }
                     }
-                    Err(e) => failures.push(format!("打开 Connections 注册表失败: {}", e)),
+                    None => {
+                        if let Err(e) = delete_reg_value_if_exists(&key, "AutoDetect", "Internet Settings") {
+                            failures.push(e);
+                        }
+                    }
+                }
+                if let Some(ref bytes) = snap.wpad_blob_backup {
+                    use winreg::enums::RegType;
+                    use winreg::RegValue;
+                    match hkcu.create_subkey(
+                        r"Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections",
+                    ) {
+                        Ok((conn, _)) => {
+                            let val = RegValue {
+                                bytes: bytes.clone(),
+                                vtype: RegType::REG_BINARY,
+                            };
+                            if let Err(e) = conn.set_raw_value("DefaultConnectionSettings", &val) {
+                                failures.push(format!("恢复 DefaultConnectionSettings 失败: {}", e));
+                            }
+                        }
+                        Err(e) => failures.push(format!("打开 Connections 注册表失败: {}", e)),
+                    }
                 }
             }
-        }
-        notify_wininet_settings_changed();
+            notify_wininet_settings_changed();
+            Ok(())
+        })??;
 
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         if !snap.env_backups.is_empty() {
             match hkcu.create_subkey("Environment") {
                 Ok((env_key, _)) => {
