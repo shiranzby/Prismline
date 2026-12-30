@@ -70,7 +70,10 @@ const requiredPaths = [
   path.join(distPages, 'prismline-logo.png'),
   path.join(distPages, 'favicon.png'),
   path.join(distPages, '.nojekyll'),
-  path.join(demoOutDir, 'index.html')
+  path.join(demoOutDir, 'index.html'),
+  ...Array.from({ length: 10 }, (_, idx) =>
+    path.join(distPages, 'assets', 'icons', `cap-${String(idx + 1).padStart(2, '0')}.png`)
+  )
 ]
 for (const p of requiredPaths) {
   if (!existsSync(p)) {

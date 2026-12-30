@@ -17,9 +17,9 @@
 </p>
 
 <p align="center">
-  <a href="https://shiranzby.github.io/Prismline/"><strong>🌐 官方网站</strong></a>
+  <a href="https://shiranzby.github.io/Prismline/"><strong>官方网站</strong></a>
   ·
-  <a href="https://shiranzby.github.io/Prismline/demo/"><strong>▶ 在线交互演示（免下载）</strong></a>
+  <a href="https://shiranzby.github.io/Prismline/demo/"><strong>在线交互演示（免下载）</strong></a>
   ·
   <a href="https://github.com/shiranzby/Prismline/releases"><strong>下载发行版</strong></a>
 </p>
