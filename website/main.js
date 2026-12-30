@@ -1,20 +1,11 @@
-import { initThemeToggle } from './vendor/shiran-theme-v5.js'
-
 const THEME_STORAGE_KEY = 'prismline-theme'
+const LEGACY_THEME_KEY = 'sparklex-theme'
 const REDUCED_MOTION = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
-function setupTheme() {
-  try {
-    initThemeToggle({
-      storageKey: THEME_STORAGE_KEY,
-      attribute: 'data-theme',
-      extraAttributes: ['data-mode'],
-      darkClassTarget: 'html',
-      pageSize: 'long'
-    })
-  } catch {
-    // Graceful fallback if custom element fails in restricted contexts
-  }
+const sliderUpdaters = []
+
+function recalcAllSliders() {
+  sliderUpdaters.forEach((fn) => fn())
 }
 
 function syncSegSlider(container, slider, activeEl) {
@@ -29,9 +20,122 @@ function syncSegSlider(container, slider, activeEl) {
   slider.style.transform = `translateX(${activeEl.offsetLeft}px)`
 }
 
+function bindTabKeyboard(container, tabs, onActivate, vertical = false) {
+  if (!container || !tabs.length) return
+  container.addEventListener('keydown', (e) => {
+    const idx = tabs.indexOf(document.activeElement)
+    if (idx < 0) return
+    let nextIdx = -1
+    if ((!vertical && e.key === 'ArrowRight') || (vertical && e.key === 'ArrowDown')) {
+      nextIdx = (idx + 1) % tabs.length
+    } else if ((!vertical && e.key === 'ArrowLeft') || (vertical && e.key === 'ArrowUp')) {
+      nextIdx = (idx - 1 + tabs.length) % tabs.length
+    } else if (e.key === 'Home') {
+      nextIdx = 0
+    } else if (e.key === 'End') {
+      nextIdx = tabs.length - 1
+    }
+    if (nextIdx >= 0) {
+      e.preventDefault()
+      const target = tabs[nextIdx]
+      target.focus()
+      onActivate(target, nextIdx)
+    }
+  })
+}
+
+function setupThemeToggle() {
+  const btn = document.getElementById('theme-toggle-btn')
+  const root = document.documentElement
+
+  const applyTheme = (mode, persist = false) => {
+    const next = mode === 'light' ? 'light' : 'dark'
+    root.dataset.skin = 'sparkle'
+    root.dataset.mode = next
+    root.dataset.theme = next
+    root.style.colorScheme = next
+    root.classList.toggle('dark', next === 'dark')
+    if (persist) {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, next)
+        localStorage.setItem(LEGACY_THEME_KEY, next)
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+    if (btn) {
+      btn.setAttribute('aria-pressed', next === 'light' ? 'true' : 'false')
+      btn.setAttribute('aria-label', next === 'dark' ? '切换至浅色主题' : '切换至深色主题')
+    }
+  }
+
+  let initial = root.dataset.theme === 'light' ? 'light' : 'dark'
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY) || localStorage.getItem(LEGACY_THEME_KEY)
+    if (saved === 'light' || saved === 'dark') initial = saved
+  } catch {
+    // keep inline head default
+  }
+  applyTheme(initial, false)
+
+  if (btn) {
+    btn.addEventListener('click', () => {
+      const current = root.dataset.theme === 'light' ? 'light' : 'dark'
+      applyTheme(current === 'dark' ? 'light' : 'dark', true)
+    })
+  }
+
+  if (typeof MutationObserver !== 'undefined') {
+    const mo = new MutationObserver(() => {
+      const current = root.dataset.theme === 'light' ? 'light' : 'dark'
+      if (btn) {
+        btn.setAttribute('aria-pressed', current === 'light' ? 'true' : 'false')
+        btn.setAttribute('aria-label', current === 'dark' ? '切换至浅色主题' : '切换至深色主题')
+      }
+    })
+    mo.observe(root, { attributes: true, attributeFilter: ['data-theme'] })
+  }
+}
+
+function setupMobileDrawer() {
+  const btn = document.getElementById('mobile-menu-btn')
+  const drawer = document.getElementById('mobile-drawer')
+  const backdrop = document.getElementById('mobile-backdrop')
+  if (!btn || !drawer || !backdrop) return
+
+  const setOpen = (open, restoreFocus = false) => {
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false')
+    btn.setAttribute('aria-label', open ? '关闭导航菜单' : '打开导航菜单')
+    drawer.hidden = !open
+    backdrop.hidden = !open
+    document.body.style.overflow = open ? 'hidden' : ''
+    if (!open && restoreFocus) btn.focus()
+  }
+
+  btn.addEventListener('click', () => {
+    const isOpen = btn.getAttribute('aria-expanded') === 'true'
+    setOpen(!isOpen, false)
+  })
+  backdrop.addEventListener('click', () => setOpen(false, true))
+  drawer.querySelectorAll('a').forEach((link) => {
+    link.addEventListener('click', () => setOpen(false, false))
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && btn.getAttribute('aria-expanded') === 'true') {
+      setOpen(false, true)
+    }
+  })
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 960 && btn.getAttribute('aria-expanded') === 'true') {
+      setOpen(false, false)
+    }
+  }, { passive: true })
+}
+
 function setupPreviewTabs() {
   const container = document.getElementById('preview-tabs')
   const slider = document.getElementById('preview-tab-slider')
+  const jumpLink = document.getElementById('hero-preview-jump')
   const tabs = Array.from(document.querySelectorAll('.preview-tab'))
   const panels = Array.from(document.querySelectorAll('.preview-panel'))
   if (!container || !tabs.length || !panels.length) return
@@ -42,96 +146,138 @@ function setupPreviewTabs() {
       const on = btn.dataset.preview === id
       btn.classList.toggle('is-active', on)
       btn.setAttribute('aria-selected', on ? 'true' : 'false')
+      btn.tabIndex = on ? 0 : -1
       if (on) activeBtn = btn
     })
     panels.forEach((panel) => {
-      panel.classList.toggle('is-active', panel.dataset.panel === id)
+      const on = panel.dataset.panel === id
+      panel.classList.toggle('is-active', on)
+      panel.hidden = !on
     })
+    if (jumpLink && activeBtn.dataset.demoPage) {
+      jumpLink.href = `./demo/?page=${activeBtn.dataset.demoPage}`
+    }
     syncSegSlider(container, slider, activeBtn)
   }
 
   tabs.forEach((btn) => {
     btn.addEventListener('click', () => {
-      const id = btn.dataset.preview
-      if (id) activate(id)
+      if (btn.dataset.preview) activate(btn.dataset.preview)
     })
   })
+  bindTabKeyboard(container, tabs, (btn) => {
+    if (btn.dataset.preview) activate(btn.dataset.preview)
+  }, false)
 
-  requestAnimationFrame(() => activate(tabs[0].dataset.preview || 'overview'))
-  window.addEventListener('resize', () => {
+  sliderUpdaters.push(() => {
     const current = tabs.find((b) => b.classList.contains('is-active')) || tabs[0]
     syncSegSlider(container, slider, current)
-  }, { passive: true })
+  })
+  requestAnimationFrame(() => activate(tabs[0].dataset.preview || 'overview'))
 }
 
 function setupCustomLab() {
   const lab = document.getElementById('custom-lab')
   if (!lab) return
 
-  lab.querySelectorAll('[data-lab-accent]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const accent = btn.dataset.labAccent
-      if (!accent) return
-      lab.dataset.accent = accent
-      lab.querySelectorAll('[data-lab-accent]').forEach((el) => {
-        el.classList.toggle('is-active', el === btn)
+  const bindGroup = (attr, selector, apply) => {
+    const buttons = Array.from(lab.querySelectorAll(selector))
+    buttons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset[attr]
+        if (!val) return
+        apply(val)
+        buttons.forEach((el) => {
+          const on = el === btn
+          el.classList.toggle('is-active', on)
+          if (el.hasAttribute('aria-pressed')) {
+            el.setAttribute('aria-pressed', on ? 'true' : 'false')
+          }
+        })
       })
     })
-  })
+  }
 
-  lab.querySelectorAll('[data-lab-density]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const density = btn.dataset.labDensity
-      if (!density) return
-      lab.dataset.density = density
-      lab.querySelectorAll('[data-lab-density]').forEach((el) => {
-        el.classList.toggle('is-active', el === btn)
-      })
-    })
-  })
+  bindGroup('labAccent', '[data-lab-accent]', (val) => { lab.dataset.accent = val })
+  bindGroup('labDensity', '[data-lab-density]', (val) => { lab.dataset.density = val })
+  bindGroup('labGlass', '[data-lab-glass]', (val) => { lab.dataset.glass = val })
 
-  lab.querySelectorAll('[data-lab-glass]').forEach((btn) => {
+  const navBtns = Array.from(lab.querySelectorAll('.lab-nav-item[data-lab-view]'))
+  const panes = Array.from(lab.querySelectorAll('[data-lab-pane]'))
+  navBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
-      const glass = btn.dataset.labGlass
-      if (!glass) return
-      lab.dataset.glass = glass
-      lab.querySelectorAll('[data-lab-glass]').forEach((el) => {
-        el.classList.toggle('is-active', el === btn)
+      const view = btn.dataset.labView
+      if (!view) return
+      lab.dataset.labView = view
+      navBtns.forEach((el) => el.classList.toggle('is-active', el === btn))
+      panes.forEach((pane) => {
+        const on = pane.dataset.labPane === view
+        pane.classList.toggle('is-active', on)
+        pane.hidden = !on
       })
     })
   })
 }
 
 const STAGE_CAPTIONS = [
-  'RuleInject · 按需 TUN · WinDivert',
+  'RuleInject 规则注入 · 按需 TUN',
   '双跳 dialer-proxy · 自建节点池 · 20101+',
-  '品牌图标 · 强调色 · 毛玻璃 · CSS 注入',
+  '品牌图标 · 强调色 · 壁纸毛玻璃 · CSS 注入',
   'EasyTier 多实例 · Tailscale 共存 · ICMP',
-  '六层基线自愈 · 路由追踪 · ~15 MB 常驻'
+  '六层基线自愈 · 路由追踪 · ~15 MB 壳体'
 ]
 
 function setupStoryTheater() {
   const track = document.getElementById('story-track')
+  const stickyEl = document.getElementById('story-sticky')
+  const stepsBox = document.getElementById('story-steps')
+  const viewport = document.getElementById('stage-viewport')
   const stepBtns = Array.from(document.querySelectorAll('.story-step'))
   const stagePanels = Array.from(document.querySelectorAll('.stage-panel'))
   const indicator = document.getElementById('stage-indicator')
   const caption = document.getElementById('stage-caption')
-  if (!track || !stepBtns.length || !stagePanels.length) return
+  if (!track || !stickyEl || !stepBtns.length || !stagePanels.length) return null
 
   let activeIdx = 0
+  let cachedStickyTop = 74
+  let programmaticLockUntil = 0
+  let scrollTargetY = null
   const total = stepBtns.length
+
+  const refreshMetrics = () => {
+    if (window.innerWidth >= 1120 && !REDUCED_MOTION()) {
+      cachedStickyTop = parseFloat(getComputedStyle(stickyEl).top) || 74
+    } else {
+      cachedStickyTop = 0
+    }
+  }
+  refreshMetrics()
+  window.addEventListener('resize', refreshMetrics, { passive: true })
+
+  if ('onscrollend' in window) {
+    window.addEventListener('scrollend', () => {
+      programmaticLockUntil = 0
+      scrollTargetY = null
+    }, { passive: true })
+  }
 
   const setActiveStep = (idx, fillRatio = 1) => {
     const clamped = Math.max(0, Math.min(total - 1, idx))
     if (clamped !== activeIdx) {
+      if (viewport) {
+        viewport.dataset.dir = clamped > activeIdx ? 'down' : 'up'
+      }
       activeIdx = clamped
       stepBtns.forEach((btn, i) => {
         const on = i === clamped
         btn.classList.toggle('is-active', on)
         btn.setAttribute('aria-selected', on ? 'true' : 'false')
+        btn.tabIndex = on ? 0 : -1
       })
       stagePanels.forEach((panel, i) => {
-        panel.classList.toggle('is-active', i === clamped)
+        const on = i === clamped
+        panel.classList.toggle('is-active', on)
+        panel.setAttribute('aria-hidden', on ? 'false' : 'true')
       })
       if (indicator) indicator.textContent = `场景 0${clamped + 1} / 0${total}`
       if (caption) caption.textContent = STAGE_CAPTIONS[clamped] || ''
@@ -142,30 +288,42 @@ function setupStoryTheater() {
     }
   }
 
+  const activateByUser = (i) => {
+    const stickyMode = window.innerWidth >= 1120 && !REDUCED_MOTION()
+    setActiveStep(i, 1)
+    if (stickyMode) {
+      const rect = track.getBoundingClientRect()
+      const trackTopDoc = rect.top + window.scrollY
+      const scrollable = Math.max(1, track.offsetHeight - stickyEl.offsetHeight)
+      const targetProgress = (i + 0.45) / total
+      const destY = trackTopDoc - cachedStickyTop + scrollable * targetProgress
+      scrollTargetY = destY
+      programmaticLockUntil = performance.now() + 720
+      window.scrollTo({ top: destY, behavior: 'smooth' })
+    }
+  }
+
   stepBtns.forEach((btn, i) => {
-    btn.addEventListener('click', () => {
-      const stickyMode = window.innerWidth >= 1024 && !REDUCED_MOTION()
-      if (stickyMode) {
-        const rect = track.getBoundingClientRect()
-        const trackTop = rect.top + window.scrollY
-        const scrollable = Math.max(1, track.offsetHeight - window.innerHeight)
-        const targetProgress = (i + 0.35) / total
-        window.scrollTo({
-          top: trackTop + scrollable * targetProgress,
-          behavior: 'smooth'
-        })
-      }
-      setActiveStep(i, 1)
-    })
+    btn.addEventListener('click', () => activateByUser(i))
   })
+  bindTabKeyboard(stepsBox, stepBtns, (_btn, i) => activateByUser(i), true)
 
   return {
     updateFromScroll() {
-      const stickyMode = window.innerWidth >= 1024 && !REDUCED_MOTION()
+      const stickyMode = window.innerWidth >= 1120 && !REDUCED_MOTION()
       if (!stickyMode) return
+      if (performance.now() < programmaticLockUntil) {
+        if (scrollTargetY !== null && Math.abs(window.scrollY - scrollTargetY) < 4) {
+          programmaticLockUntil = 0
+          scrollTargetY = null
+        } else {
+          return
+        }
+      }
       const rect = track.getBoundingClientRect()
-      const scrollable = Math.max(1, track.offsetHeight - window.innerHeight)
-      const progress = Math.max(0, Math.min(0.9999, -rect.top / scrollable))
+      const elapsed = cachedStickyTop - rect.top
+      const scrollable = Math.max(1, track.offsetHeight - stickyEl.offsetHeight)
+      const progress = Math.max(0, Math.min(0.9999, elapsed / scrollable))
       const raw = progress * total
       const idx = Math.floor(raw)
       const subFill = raw - idx
@@ -177,78 +335,122 @@ function setupStoryTheater() {
 function setupCapabilityFilter() {
   const bar = document.getElementById('cap-filter-bar')
   const slider = document.getElementById('cap-filter-slider')
-  const grid = document.getElementById('cap-grid')
   const btns = Array.from(document.querySelectorAll('.cap-filter-btn'))
   const cards = Array.from(document.querySelectorAll('.cap-card'))
   if (!bar || !btns.length || !cards.length) return
 
-  const applyFilter = (cat) => {
+  // Note: markVisible=false on initial boot so scroll Reveal still animates cleanly!
+  const applyFilter = (cat, markVisible = true) => {
     let activeBtn = btns[0]
     btns.forEach((btn) => {
       const on = btn.dataset.filter === cat
       btn.classList.toggle('is-active', on)
       btn.setAttribute('aria-selected', on ? 'true' : 'false')
+      btn.tabIndex = on ? 0 : -1
       if (on) activeBtn = btn
     })
-    if (grid) grid.classList.toggle('is-filtered', cat !== 'all')
     cards.forEach((card) => {
       const match = cat === 'all' || card.dataset.category === cat
       card.classList.toggle('is-filtered-out', !match)
-      if (match) card.classList.add('is-visible')
+      if (match && markVisible) card.classList.add('is-visible')
     })
     syncSegSlider(bar, slider, activeBtn)
   }
 
   btns.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      applyFilter(btn.dataset.filter || 'all')
-    })
+    btn.addEventListener('click', () => applyFilter(btn.dataset.filter || 'all', true))
   })
+  bindTabKeyboard(bar, btns, (btn) => applyFilter(btn.dataset.filter || 'all', true), false)
 
-  // Pointer spotlight tracking on capability cards
-  if (!REDUCED_MOTION()) {
-    cards.forEach((card) => {
-      card.addEventListener('pointermove', (e) => {
-        const rect = card.getBoundingClientRect()
-        if (rect.width <= 0 || rect.height <= 0) return
-        card.style.setProperty('--mx', `${e.clientX - rect.left}px`)
-        card.style.setProperty('--my', `${e.clientY - rect.top}px`)
-      }, { passive: true })
-    })
-  }
-
-  requestAnimationFrame(() => applyFilter('all'))
-  window.addEventListener('resize', () => {
+  sliderUpdaters.push(() => {
     const current = btns.find((b) => b.classList.contains('is-active')) || btns[0]
     syncSegSlider(bar, slider, current)
-  }, { passive: true })
+  })
+  requestAnimationFrame(() => applyFilter('all', false))
+}
+
+const GALLERY_META = {
+  dashboard: { title: 'Prismline — 概览仪表盘', page: 'dashboard' },
+  apps: { title: 'Prismline — 应用分流', page: 'apps' },
+  chains: { title: 'Prismline — 链式代理', page: 'chains' },
+  mesh: { title: 'Prismline — 异地组网', page: 'overlay_mesh' }
+}
+
+function setupGallery() {
+  const bar = document.getElementById('gallery-tabs')
+  const slider = document.getElementById('gallery-slider')
+  const titleEl = document.getElementById('gallery-title-text')
+  const demoLink = document.getElementById('gallery-demo-link')
+  const tabs = Array.from(document.querySelectorAll('.gallery-tab'))
+  const panels = Array.from(document.querySelectorAll('.gallery-panel'))
+  if (!bar || !tabs.length || !panels.length) return
+
+  const activate = (key) => {
+    let activeBtn = tabs[0]
+    tabs.forEach((btn) => {
+      const on = btn.dataset.gallery === key
+      btn.classList.toggle('is-active', on)
+      btn.setAttribute('aria-selected', on ? 'true' : 'false')
+      btn.tabIndex = on ? 0 : -1
+      if (on) activeBtn = btn
+    })
+    panels.forEach((panel) => {
+      const on = panel.dataset.galleryPanel === key
+      panel.classList.toggle('is-active', on)
+      panel.setAttribute('aria-hidden', on ? 'false' : 'true')
+    })
+    const meta = GALLERY_META[key]
+    if (meta) {
+      if (titleEl) titleEl.textContent = meta.title
+      if (demoLink) demoLink.href = `./demo/?page=${meta.page}`
+    }
+    syncSegSlider(bar, slider, activeBtn)
+  }
+
+  tabs.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.gallery) activate(btn.dataset.gallery)
+    })
+  })
+  bindTabKeyboard(bar, tabs, (btn) => {
+    if (btn.dataset.gallery) activate(btn.dataset.gallery)
+  }, false)
+
+  sliderUpdaters.push(() => {
+    const current = tabs.find((b) => b.classList.contains('is-active')) || tabs[0]
+    syncSegSlider(bar, slider, current)
+  })
+  requestAnimationFrame(() => activate(tabs[0].dataset.gallery || 'dashboard'))
 }
 
 function setupScrollSpy() {
   const nav = document.getElementById('header-nav')
   const navIndicator = document.getElementById('nav-indicator')
   const navLinks = Array.from(document.querySelectorAll('[data-nav]'))
-  const railDots = Array.from(document.querySelectorAll('[data-rail]'))
   const sections = Array.from(document.querySelectorAll('[data-section]'))
   if (!sections.length) return
 
-  const setActive = (id) => {
+  const SECTION_TO_NAV = {
+    story: 'story',
+    capabilities: 'capabilities',
+    gallery: 'gallery',
+    security: 'security',
+    compare: 'security',
+    download: 'download'
+  }
+
+  const setActive = (sectionId) => {
+    const navKey = SECTION_TO_NAV[sectionId] || ''
     let activeNav = null
     navLinks.forEach((link) => {
-      const on = link.dataset.nav === id
+      const on = link.dataset.nav === navKey
       link.classList.toggle('is-active', on)
       if (on) activeNav = link
     })
     if (nav && navIndicator) {
-      if (activeNav) {
-        syncSegSlider(nav, navIndicator, activeNav)
-      } else {
-        navIndicator.style.opacity = '0'
-      }
+      if (activeNav) syncSegSlider(nav, navIndicator, activeNav)
+      else navIndicator.style.opacity = '0'
     }
-    railDots.forEach((dot) => {
-      dot.classList.toggle('is-active', dot.dataset.rail === id)
-    })
   }
 
   if (typeof IntersectionObserver !== 'undefined') {
@@ -257,20 +459,19 @@ function setupScrollSpy() {
         const visible = entries
           .filter((en) => en.isIntersecting)
           .sort((a, b) => b.intersectionRatio - a.intersectionRatio)
-        if (visible[0]) {
-          const id = visible[0].target.dataset.section
-          if (id) setActive(id)
+        if (visible[0]?.target?.dataset?.section) {
+          setActive(visible[0].target.dataset.section)
         }
       },
-      { rootMargin: '-28% 0px -45% 0px', threshold: [0.05, 0.25, 0.5] }
+      { rootMargin: '-28% 0px -46% 0px', threshold: [0.05, 0.25, 0.5] }
     )
     sections.forEach((sec) => io.observe(sec))
   }
 
-  window.addEventListener('resize', () => {
+  sliderUpdaters.push(() => {
     const active = navLinks.find((l) => l.classList.contains('is-active'))
     if (nav && navIndicator && active) syncSegSlider(nav, navIndicator, active)
-  }, { passive: true })
+  })
 }
 
 function setupRevealObserver() {
@@ -289,41 +490,40 @@ function setupRevealObserver() {
         }
       })
     },
-    { threshold: 0.1 }
+    { threshold: 0.08 }
   )
   els.forEach((el) => io.observe(el))
 }
 
 function setupScrollDriver(storyCtrl) {
-  const root = document.documentElement
+  const progressBar = document.getElementById('scroll-progress')
   const hero = document.getElementById('hero')
-  const archFlow = document.getElementById('arch-flow')
+  const heroCopy = document.getElementById('hero-copy')
+  const previewShell = document.getElementById('hero-preview-shell')
   let ticking = false
 
+  // Direct transform writes only — zero :root CSS variable churn
   const update = () => {
     ticking = false
     const scrollY = window.scrollY || 0
     const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight)
     const globalP = Math.max(0, Math.min(1, scrollY / maxScroll))
-    root.style.setProperty('--scroll-p', globalP.toFixed(4))
+    if (progressBar) {
+      progressBar.style.transform = `scaleX(${globalP.toFixed(4)})`
+    }
 
-    if (!REDUCED_MOTION()) {
-      if (hero) {
-        const heroH = Math.max(1, hero.offsetHeight)
-        const heroP = Math.max(0, Math.min(1, scrollY / heroH))
-        root.style.setProperty('--hero-p', heroP.toFixed(4))
+    if (!REDUCED_MOTION() && hero && window.innerWidth >= 1120) {
+      const heroH = Math.max(1, hero.offsetHeight)
+      const heroP = Math.max(0, Math.min(1, scrollY / heroH))
+      if (heroCopy) {
+        heroCopy.style.transform = `translate3d(0, ${(-heroP * 18).toFixed(1)}px, 0)`
       }
-      if (archFlow) {
-        const rect = archFlow.getBoundingClientRect()
-        const vh = window.innerHeight || 800
-        const raw = (vh - rect.top) / (vh * 0.72)
-        const archP = Math.max(0, Math.min(1, raw))
-        root.style.setProperty('--arch-p', archP.toFixed(4))
+      if (previewShell) {
+        previewShell.style.transform = `translate3d(0, ${(-heroP * 10).toFixed(1)}px, 0)`
       }
     }
 
     if (storyCtrl) storyCtrl.updateFromScroll()
-    return globalP
   }
 
   const onScroll = () => {
@@ -335,92 +535,33 @@ function setupScrollDriver(storyCtrl) {
 
   update()
   window.addEventListener('scroll', onScroll, { passive: true })
-  window.addEventListener('resize', onScroll, { passive: true })
+  window.addEventListener('resize', () => {
+    recalcAllSliders()
+    onScroll()
+  }, { passive: true })
 }
 
-function setupPrismCanvas() {
-  const canvas = document.getElementById('prism-canvas')
-  if (!canvas || REDUCED_MOTION()) return
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return
-
-  let width = 0
-  let height = 0
-  let rafId = 0
-  let mouseX = 0.5
-  let mouseY = 0.3
-  let active = true
-
-  const resize = () => {
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.75)
-    width = window.innerWidth
-    height = window.innerHeight
-    canvas.width = Math.floor(width * dpr)
-    canvas.height = Math.floor(height * dpr)
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  }
-
-  const drawBeam = (t, index, scrollShift) => {
-    const isDark = document.documentElement.dataset.theme !== 'light'
-    const alpha = isDark ? 0.11 : 0.08
-    const colors = [
-      `rgba(59, 130, 246, ${alpha})`,
-      `rgba(139, 92, 246, ${alpha})`,
-      `rgba(6, 182, 212, ${alpha})`
-    ]
-    const cx = width * (0.24 + index * 0.28 + Math.sin(t * 0.00024 + index) * 0.05 + (mouseX - 0.5) * 0.05)
-    const cy = height * (0.18 + index * 0.14 + Math.cos(t * 0.00028 + index) * 0.04 + (mouseY - 0.5) * 0.04)
-    const spread = Math.max(width, height) * 0.36
-    const grad = ctx.createLinearGradient(cx - spread * 0.6, cy - spread * 0.4, cx + spread * 0.7, cy + spread * 0.5)
-    grad.addColorStop(0, 'transparent')
-    grad.addColorStop(0.5, colors[index % colors.length])
-    grad.addColorStop(1, 'transparent')
-
-    ctx.save()
-    ctx.translate(cx, cy)
-    ctx.rotate(-0.42 + index * 0.16 + scrollShift * 0.32 + Math.sin(t * 0.00018 + index) * 0.04)
-    ctx.fillStyle = grad
-    ctx.fillRect(-spread, -90 - index * 24, spread * 2, 180 + index * 48)
-    ctx.restore()
-  }
-
-  const render = (t) => {
-    if (!active) return
-    const scrollShift = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--scroll-p')) || 0
-    ctx.clearRect(0, 0, width, height)
-    for (let i = 0; i < 3; i += 1) {
-      drawBeam(t, i, scrollShift)
-    }
-    rafId = requestAnimationFrame(render)
-  }
-
-  resize()
-  rafId = requestAnimationFrame(render)
-
-  window.addEventListener('resize', resize, { passive: true })
-  window.addEventListener('pointermove', (e) => {
-    if (width > 0 && height > 0) {
-      mouseX = e.clientX / width
-      mouseY = e.clientY / height
-    }
-  }, { passive: true })
-  document.addEventListener('visibilitychange', () => {
-    active = !document.hidden
-    if (active) {
-      cancelAnimationFrame(rafId)
-      rafId = requestAnimationFrame(render)
-    } else {
-      cancelAnimationFrame(rafId)
-    }
-  })
+function formatBytesMb(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return ''
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 async function hydrateLatestRelease() {
   const tagEl = document.getElementById('release-tag')
+  const dateEl = document.getElementById('release-date')
   const headerVerEl = document.getElementById('header-version')
+  const heroTagEl = document.getElementById('hero-release-tag')
+  const heroSizeEl = document.getElementById('hero-release-size')
+  const heroDl = document.getElementById('hero-dl-primary')
   const x64Setup = document.getElementById('dl-x64-setup')
   const arm64Setup = document.getElementById('dl-arm64-setup')
   const x64Portable = document.getElementById('dl-x64-portable')
+  const arm64Portable = document.getElementById('dl-arm64-portable')
+  const shaLink = document.getElementById('dl-sha256')
+  const sizeX64Setup = document.getElementById('size-x64-setup')
+  const sizeArm64Setup = document.getElementById('size-arm64-setup')
+  const sizeX64Port = document.getElementById('size-x64-portable')
+  const sizeArm64Port = document.getElementById('size-arm64-portable')
   if (!x64Setup || !x64Portable) return
 
   try {
@@ -430,29 +571,55 @@ async function hydrateLatestRelease() {
     if (!resp.ok) return
     const data = await resp.json()
     if (!data || typeof data.tag_name !== 'string') return
+
     if (tagEl) tagEl.textContent = data.tag_name
     if (headerVerEl) headerVerEl.textContent = data.tag_name
+    if (heroTagEl) heroTagEl.textContent = data.tag_name
+    if (dateEl && typeof data.published_at === 'string' && data.published_at.length >= 10) {
+      dateEl.textContent = data.published_at.slice(0, 10)
+    }
+
     const assets = Array.isArray(data.assets) ? data.assets : []
     const findAsset = (re) =>
       assets.find((a) => a && typeof a.name === 'string' && re.test(a.name) && typeof a.browser_download_url === 'string')
+
+    const bindAsset = (asset, linkEl, sizeEl, mirrorEl) => {
+      if (!asset) return
+      if (linkEl) linkEl.href = asset.browser_download_url
+      const formatted = formatBytesMb(asset.size)
+      if (formatted && sizeEl) sizeEl.textContent = formatted
+      if (formatted && mirrorEl) mirrorEl.textContent = `约 ${formatted}`
+    }
+
     const setupX64 = findAsset(/x64-setup\.exe$/i)
-    const setupArm64 = findAsset(/arm64-setup\.exe$/i)
-    const portX64 = findAsset(/x64-portable\.zip$/i)
-    if (setupX64) x64Setup.href = setupX64.browser_download_url
-    if (setupArm64 && arm64Setup) arm64Setup.href = setupArm64.browser_download_url
-    if (portX64) x64Portable.href = portX64.browser_download_url
+    bindAsset(setupX64, x64Setup, sizeX64Setup, heroSizeEl)
+    if (setupX64 && heroDl) heroDl.href = setupX64.browser_download_url
+    bindAsset(findAsset(/arm64-setup\.exe$/i), arm64Setup, sizeArm64Setup, null)
+    bindAsset(findAsset(/x64-portable\.zip$/i), x64Portable, sizeX64Port, null)
+    bindAsset(findAsset(/arm64-portable\.zip$/i), arm64Portable, sizeArm64Port, null)
+
+    const shaAsset = findAsset(/^SHA256SUMS\.txt$/i)
+    if (shaAsset && shaLink) shaLink.href = shaAsset.browser_download_url
   } catch {
     // Graceful fallback to static /releases/latest links
   }
 }
 
-setupTheme()
+setupThemeToggle()
+setupMobileDrawer()
 setupPreviewTabs()
 setupCustomLab()
 const storyCtrl = setupStoryTheater()
 setupCapabilityFilter()
+setupGallery()
 setupScrollSpy()
 setupRevealObserver()
 setupScrollDriver(storyCtrl)
-setupPrismCanvas()
+
+if (document.fonts?.ready) {
+  document.fonts.ready.then(() => {
+    recalcAllSliders()
+  })
+}
+
 void hydrateLatestRelease()

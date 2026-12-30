@@ -17,13 +17,8 @@ console.log(`[build-pages] cleaning ${distPages}`)
 rmSync(distPages, { recursive: true, force: true })
 mkdirSync(distPages, { recursive: true })
 
-// 1. Copy official landing site assets
+// 1. Copy official landing site assets (minimal theme toggle built inline; demo bundles shiran-theme-v5.js via Vite)
 cpSync(websiteDir, distPages, { recursive: true })
-mkdirSync(path.join(distPages, 'vendor'), { recursive: true })
-cpSync(
-  path.join(repoRoot, 'src', 'vendor', 'shiran-theme-v5.js'),
-  path.join(distPages, 'vendor', 'shiran-theme-v5.js')
-)
 for (const file of ['prismline-logo.png', 'favicon.png']) {
   cpSync(path.join(repoRoot, 'public', file), path.join(distPages, file))
 }
@@ -66,13 +61,15 @@ const requiredPaths = [
   path.join(distPages, 'index.html'),
   path.join(distPages, 'styles.css'),
   path.join(distPages, 'main.js'),
-  path.join(distPages, 'vendor', 'shiran-theme-v5.js'),
   path.join(distPages, 'prismline-logo.png'),
   path.join(distPages, 'favicon.png'),
   path.join(distPages, '.nojekyll'),
   path.join(demoOutDir, 'index.html'),
   ...Array.from({ length: 10 }, (_, idx) =>
     path.join(distPages, 'assets', 'icons', `cap-${String(idx + 1).padStart(2, '0')}.png`)
+  ),
+  ...['dashboard', 'apps', 'chains', 'mesh'].map((name) =>
+    path.join(distPages, 'assets', 'screens', `screen-${name}.webp`)
   )
 ]
 for (const p of requiredPaths) {

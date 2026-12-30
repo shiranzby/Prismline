@@ -48,9 +48,29 @@ import { api, isTauriEnv } from './services/api'
 import { useAppStore } from './store/useAppStore'
 import {
   normalizeAdvancedCustomization,
+  type NavPage,
   type StartupPrivilegeSnapshot
 } from './types/sparklex'
 import { setPendingDeepLinkUrl } from './utils/deepLink'
+
+const VALID_NAV_KEYS: ReadonlySet<NavPage> = new Set([
+  'dashboard',
+  'proxies',
+  'node_monitor',
+  'chains',
+  'proxy_pool',
+  'link_aggregation',
+  'overlay_mesh',
+  'apps',
+  'profiles',
+  'connections',
+  'traffic',
+  'rules',
+  'resources',
+  'toolbox',
+  'logs',
+  'settings'
+])
 
 let coldStartDeepLinkPromise: Promise<string | null> | null = null
 
@@ -88,6 +108,16 @@ export function App() {
   useEffect(() => {
     void bootstrap()
   }, [bootstrap])
+
+  // Support safe ?page=<navKey> or #<navKey> deep-links in browser demo mode
+  useEffect(() => {
+    if (isTauriEnv() || typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const candidate = (params.get('page') || window.location.hash.replace(/^#/, '')).trim()
+    if (candidate && VALID_NAV_KEYS.has(candidate as NavPage)) {
+      setPage(candidate as NavPage)
+    }
+  }, [setPage])
 
   const exitMatrixSignature = useMemo(
     () => buildExitMatrixSignature({ coreStatus, settings, profiles, proxies, chains, userRules }),
@@ -321,27 +351,9 @@ export function App() {
           return
         }
         unlistenTrayErr = fn3
-        const validNavKeys = new Set([
-          'dashboard',
-          'proxies',
-          'node_monitor',
-          'chains',
-          'proxy_pool',
-          'link_aggregation',
-          'overlay_mesh',
-          'apps',
-          'profiles',
-          'connections',
-          'traffic',
-          'rules',
-          'resources',
-          'toolbox',
-          'logs',
-          'settings'
-        ])
         const fn4 = await listen<string>('prismline://navigate', (ev) => {
-          if (typeof ev.payload === 'string' && validNavKeys.has(ev.payload)) {
-            setPage(ev.payload as Parameters<typeof setPage>[0])
+          if (typeof ev.payload === 'string' && VALID_NAV_KEYS.has(ev.payload as NavPage)) {
+            setPage(ev.payload as NavPage)
           }
         })
         if (disposed) {
