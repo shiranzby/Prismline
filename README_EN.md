@@ -17,6 +17,14 @@
 </p>
 
 <p align="center">
+  <a href="https://shiranzby.github.io/Prismline/"><strong>🌐 Official Website</strong></a>
+  ·
+  <a href="https://shiranzby.github.io/Prismline/demo/"><strong>▶ Live Interactive Demo</strong></a>
+  ·
+  <a href="https://github.com/shiranzby/Prismline/releases"><strong>Releases</strong></a>
+</p>
+
+<p align="center">
   <a href="README.md">简体中文</a> · <strong>English</strong>
 </p>
 
@@ -33,7 +41,7 @@
 - **Overrides & Built-In Code Editor**: YAML deep-merge overrides (`+key`, `key+`, `-key`, anchor/alias bomb protection), zero-network Blob Web Worker JS sandbox (strict CSP, no `'unsafe-eval'`), and a lightweight syntax-highlighted editor with inline search and live YAML linting.
 - **Profiles, Rules & External Resources**: Subscription management with quota tracking, QR/deep-link sharing (`prismline://`, `clash://`, `mihomo://`), YAML/rule-set/proxy-provider/GeoData management, built-in rule-match simulator, and Mihomo `/dns/query` workbench.
 - **Diagnostics & Live Monitoring**: Mihomo + Win32 IPHelper socket monitor with CSV export (formula-injection safe), hourly persistent traffic stats, safe-regex log viewer, DNS/DoH/STUN/QUIC/PMTU network probes, and WPAD detection/rollback.
-- **Desktop Integration**: Frameless custom window, floating always-on-top traffic HUD, global hotkeys, dynamic tray menu, portable mode (`portable.flag` or `<exe_dir>/data`), user-level `HKCU` URL scheme registration, workspace presets, `Ctrl+K` command palette, HTTPS WebDAV backups with atomic rollback, and SHA256-verified Mihomo kernel updates.
+- **Desktop Integration**: Frameless custom window, floating always-on-top traffic HUD, global hotkeys, **multi-level smart tray** (inline/nested proxy groups with delay retest, multi-profile switch, per-network EasyTier start/stop toggles, link aggregation & proxy pool controls, open-dir & multi-shell env copy, **lightweight mode** destroying WebView2 RAM, **keep-core exit** & relaunch), portable mode (`portable.flag` or `<exe_dir>/data`), user-level `HKCU` URL scheme registration, workspace presets, `Ctrl+K` command palette, HTTPS WebDAV backups with atomic rollback, and SHA256-verified Mihomo kernel updates.
 
 ## Download & Install
 

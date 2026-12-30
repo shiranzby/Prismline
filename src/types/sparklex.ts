@@ -278,6 +278,10 @@ export interface TrayCustomization {
   showGroupSubmenu: boolean
   showOverlayItem: boolean
   showFloatingItem: boolean
+  showLinkAggItem?: boolean
+  showProxyPoolItem?: boolean
+  showOpenDirItem?: boolean
+  proxyGroupsMode?: 'inline' | 'nested'
   tooltipFields: string[]
   statusTrayEnabled: boolean
   statusTrayMode: 'speed' | 'delay' | 'connections' | 'speed_delay'
@@ -326,6 +330,10 @@ export const DEFAULT_TRAY_CONFIG: TrayCustomization = {
   showGroupSubmenu: true,
   showOverlayItem: true,
   showFloatingItem: true,
+  showLinkAggItem: true,
+  showProxyPoolItem: true,
+  showOpenDirItem: true,
+  proxyGroupsMode: 'inline',
   tooltipFields: ['status', 'speed', 'node', 'delay', 'connections'],
   statusTrayEnabled: false,
   statusTrayMode: 'speed',

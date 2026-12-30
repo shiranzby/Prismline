@@ -1,9 +1,28 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
+function rewritePublicFontCssUrls(base: string): Plugin {
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`
+  return {
+    name: 'rewrite-public-font-css-urls',
+    generateBundle(_, bundle) {
+      if (normalizedBase === '/') return
+      for (const item of Object.values(bundle)) {
+        if (item.type === 'asset' && item.fileName.endsWith('.css') && typeof item.source === 'string') {
+          item.source = item.source
+            .replace(/url\(\s*['"]?\/fonts\//g, `url(${normalizedBase}fonts/`)
+        }
+      }
+    }
+  }
+}
+
+const configuredBase = process.env.VITE_BASE_PATH || '/'
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  base: configuredBase,
+  plugins: [react(), tailwindcss(), rewritePublicFontCssUrls(configuredBase)],
   clearScreen: false,
   server: {
     port: 1420,

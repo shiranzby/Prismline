@@ -80,6 +80,7 @@ import {
   type WebDavBackupEntry,
   type StartupPrivilegeSnapshot
 } from '../types/sparklex'
+import { buildDemoSeed } from './demoSeed'
 
 export type FileDragDropEvent =
   | { type: 'enter'; paths: string[] }
@@ -4399,4 +4400,28 @@ export function resetMockTrafficStatsForTests(): void {
   mockTrafficCleared = false
   mockCoreLogsCleared = false
   mockAppLogsCleared = false
+}
+
+// Populate rich sanitized demo fixtures strictly in GitHub Pages interactive demo builds.
+if (import.meta.env.VITE_DEMO_MODE === '1' && !isTauriEnv()) {
+  const seed = buildDemoSeed(mockSettings, createDefaultMockEasytierProfile)
+  mockSettings = seed.settingsPatch as AppSettings
+  mockCoreStartedAtMs = seed.coreStartedAtMs
+  mockUploadTotal = seed.uploadTotal
+  mockDownloadTotal = seed.downloadTotal
+  mockProfiles = seed.profiles
+  mockProxies = seed.proxies
+  mockChains = seed.chains
+  mockAppRules = seed.appRules
+  mockUserRules = seed.userRules
+  mockConnections = seed.connections
+  mockTelemetryHistory.splice(0, mockTelemetryHistory.length, ...seed.telemetryHistory)
+  Object.assign(mockNodeIppureCache, seed.nodeIppure)
+  mockOverlayMeshConfig = seed.overlayMeshConfig
+  mockEasytierRunningIds.clear()
+  for (const id of seed.easytierRunningIds) mockEasytierRunningIds.add(id)
+  mockLinkAggConfig = seed.linkAggConfig
+  mockProxyPool = seed.proxyPool
+  mockNodeMonitor = seed.nodeMonitor
+  mockLatestAuditReport = seed.latestAuditReport
 }

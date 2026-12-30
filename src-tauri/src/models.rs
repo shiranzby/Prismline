@@ -278,6 +278,10 @@ fn default_status_tray_refresh_ms() -> u64 {
     1500
 }
 
+fn default_tray_proxy_groups_mode() -> String {
+    "inline".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModuleToggleItem {
@@ -429,6 +433,14 @@ pub struct TrayCustomization {
     pub show_overlay_item: bool,
     #[serde(default = "default_true")]
     pub show_floating_item: bool,
+    #[serde(default = "default_true")]
+    pub show_link_agg_item: bool,
+    #[serde(default = "default_true")]
+    pub show_proxy_pool_item: bool,
+    #[serde(default = "default_true")]
+    pub show_open_dir_item: bool,
+    #[serde(default = "default_tray_proxy_groups_mode")]
+    pub proxy_groups_mode: String,
     #[serde(default = "default_tray_tooltip_fields")]
     pub tooltip_fields: Vec<String>,
     #[serde(default)]
@@ -448,6 +460,10 @@ impl Default for TrayCustomization {
             show_group_submenu: true,
             show_overlay_item: true,
             show_floating_item: true,
+            show_link_agg_item: true,
+            show_proxy_pool_item: true,
+            show_open_dir_item: true,
+            proxy_groups_mode: default_tray_proxy_groups_mode(),
             tooltip_fields: default_tray_tooltip_fields(),
             status_tray_enabled: false,
             status_tray_mode: default_status_tray_mode(),
@@ -476,6 +492,10 @@ impl TrayCustomization {
             _ => "speed".to_string(),
         };
         self.status_tray_refresh_ms = self.status_tray_refresh_ms.clamp(1000, 10000);
+        self.proxy_groups_mode = match self.proxy_groups_mode.trim().to_ascii_lowercase().as_str() {
+            "nested" => "nested".to_string(),
+            _ => "inline".to_string(),
+        };
     }
 }
 

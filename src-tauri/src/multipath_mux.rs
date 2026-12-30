@@ -2342,6 +2342,13 @@ impl MultipathMuxManager {
         }
     }
 
+    pub fn runtime_summary(&self) -> (bool, Option<u16>, usize) {
+        match self.inner.lock() {
+            Ok(inner) => (inner.running, inner.active_listen_port, inner.leg_ports.len()),
+            Err(_) => (false, None, 0),
+        }
+    }
+
     pub fn snapshot(&self, base: &Path) -> LinkAggregationSnapshot {
         let cfg = load_link_aggregation_config(base);
         let samples = collect_physical_nic_counters();

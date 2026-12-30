@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { api } from '../services/api'
+import { assetUrl } from '../utils/assetUrl'
 import { invalidateExitMatrixCache } from '../services/exitMatrixCache'
 import { applyFontSettingsToDocument, writeFontSettingsToDocument } from '../services/fontManager'
 import {
@@ -148,7 +149,7 @@ function applyFaviconToDocument(dataUrl: string | null): void {
   if (typeof document === 'undefined') return
   const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
   if (!link) return
-  link.href = dataUrl || '/favicon.png'
+  link.href = dataUrl || assetUrl('favicon.png')
 }
 
 function loadPersistedOpenGroups(): Record<string, boolean> {

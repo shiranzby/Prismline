@@ -436,6 +436,14 @@ impl MihomoManager {
         Ok(())
     }
 
+    /// Drops the managed `Child` handle without killing the process so the caller can
+    /// intentionally exit the GUI while keeping `mihomo.exe` running.
+    pub fn detach_for_keep_alive(&self) {
+        if let Ok(mut guard) = self.child.lock() {
+            let _ = guard.take();
+        }
+    }
+
     pub fn uptime_secs(&self) -> u64 {
         let is_alive = if let Ok(mut child) = self.child.lock() {
             if let Some(ch) = child.as_mut() {
@@ -1250,6 +1258,28 @@ pub fn build_close_connection_request(
 ) -> Result<RequestBuilder, String> {
     let url = build_close_connection_url(settings.controller_port, connection_id)?;
     build_controller_request(client, Method::DELETE, &url, &settings.controller_secret)
+}
+
+pub async fn close_all_connections(
+    client: &Client,
+    settings: &AppSettings,
+) -> Result<(), String> {
+    let url = format!("http://127.0.0.1:{}/connections", settings.controller_port);
+    let resp = build_controller_request(client, Method::DELETE, &url, &settings.controller_secret)?
+        .send()
+        .await
+        .map_err(|e| humanize_controller_err(&e, settings.controller_port, "关闭全部连接"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let detail = text.trim();
+        return Err(if detail.is_empty() {
+            format!("关闭全部连接失败 (HTTP {})", status)
+        } else {
+            format!("关闭全部连接失败 (HTTP {}): {}", status, detail)
+        });
+    }
+    Ok(())
 }
 
 pub async fn close_connection(

@@ -1147,6 +1147,17 @@ impl OverlayMeshManager {
         }
     }
 
+    pub fn detach_all_for_keep_alive(&self) {
+        self.stop_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut guard) = self.child.lock() {
+            let _ = guard.take();
+        }
+        if let Ok(mut spec) = self.active_spec.lock() {
+            *spec = None;
+        }
+        self.easytier_runtime.detach_all_for_keep_alive();
+    }
+
     pub fn stop(&self) {
         self.stop_mode_a_only();
         self.easytier_runtime.stop_all();

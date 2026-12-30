@@ -560,6 +560,91 @@ fn format_panic_message(info: &PanicHookInfo<'_>) -> String {
     }
 }
 
+#[cfg(target_os = "windows")]
+static KILL_ON_CLOSE_JOB_HANDLE: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "windows")]
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+#[cfg(target_os = "windows")]
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[derive(Default)]
+struct JobObjectBasicLimitInformation {
+    per_process_user_time_limit: i64,
+    per_job_user_time_limit: i64,
+    limit_flags: u32,
+    minimum_working_set_size: usize,
+    maximum_working_set_size: usize,
+    active_process_limit: u32,
+    affinity: usize,
+    priority_class: u32,
+    scheduling_class: u32,
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[derive(Default)]
+struct JobIoCounters {
+    read_operation_count: u64,
+    write_operation_count: u64,
+    other_operation_count: u64,
+    read_transfer_count: u64,
+    write_transfer_count: u64,
+    other_transfer_count: u64,
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[derive(Default)]
+struct JobObjectExtendedLimitInformation {
+    basic_limit_information: JobObjectBasicLimitInformation,
+    io_info: JobIoCounters,
+    process_memory_limit: usize,
+    job_memory_limit: usize,
+    peak_process_memory_used: usize,
+    peak_job_memory_used: usize,
+}
+
+/// Clears `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` on the shared child Job Object so
+/// exiting the GUI intentionally keeps detached core/mesh processes alive.
+pub fn disarm_kill_on_close_job() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetInformationJobObject(
+                h_job: isize,
+                job_object_information_class: u32,
+                lp_job_object_information: *const c_void,
+                cb_job_object_information_length: u32,
+            ) -> i32;
+        }
+        let Some(&job) = KILL_ON_CLOSE_JOB_HANDLE.get() else {
+            return true;
+        };
+        if job == 0 {
+            return true;
+        }
+        let info = JobObjectExtendedLimitInformation::default();
+        let ok = unsafe {
+            SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            )
+        };
+        ok != 0
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
 /// Assigns a spawned child process (such as `mihomo.exe`) to a singleton Win32 Job Object
 /// configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, guaranteeing zero orphan processes
 /// even if SparkleX crashes or is terminated from Task Manager.
@@ -568,46 +653,6 @@ pub fn assign_child_to_kill_on_close_job(child: &std::process::Child) {
     {
         use std::ffi::c_void;
         use std::os::windows::io::AsRawHandle;
-        use std::sync::OnceLock;
-
-        const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
-        const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
-
-        #[repr(C)]
-        #[derive(Default)]
-        struct JobObjectBasicLimitInformation {
-            per_process_user_time_limit: i64,
-            per_job_user_time_limit: i64,
-            limit_flags: u32,
-            minimum_working_set_size: usize,
-            maximum_working_set_size: usize,
-            active_process_limit: u32,
-            affinity: usize,
-            priority_class: u32,
-            scheduling_class: u32,
-        }
-
-        #[repr(C)]
-        #[derive(Default)]
-        struct IoCounters {
-            read_operation_count: u64,
-            write_operation_count: u64,
-            other_operation_count: u64,
-            read_transfer_count: u64,
-            write_transfer_count: u64,
-            other_transfer_count: u64,
-        }
-
-        #[repr(C)]
-        #[derive(Default)]
-        struct JobObjectExtendedLimitInformation {
-            basic_limit_information: JobObjectBasicLimitInformation,
-            io_info: IoCounters,
-            process_memory_limit: usize,
-            job_memory_limit: usize,
-            peak_process_memory_used: usize,
-            peak_job_memory_used: usize,
-        }
 
         #[link(name = "kernel32")]
         extern "system" {
@@ -622,8 +667,7 @@ pub fn assign_child_to_kill_on_close_job(child: &std::process::Child) {
             fn CloseHandle(h_object: isize) -> i32;
         }
 
-        static JOB_HANDLE: OnceLock<isize> = OnceLock::new();
-        let job = *JOB_HANDLE.get_or_init(|| unsafe {
+        let job = *KILL_ON_CLOSE_JOB_HANDLE.get_or_init(|| unsafe {
             let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if h == 0 {
                 return 0;
@@ -1355,6 +1399,53 @@ pub fn spawn_relaunch_as_admin() -> Result<(), String> {
     spawn_relaunch_as_admin_with_options(false)
 }
 
+/// Relaunches the current executable at the same privilege level via ShellExecuteExW (`open`),
+/// passing `--relaunch-wait-pid <pid>` so the new instance starts cleanly after exit.
+pub fn spawn_relaunch_normal() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("获取当前程序路径失败: {}", e))?;
+        if crate::service_ipc::has_reparse_point_in_ancestry(&exe) {
+            return Err("拒绝重启包含符号链接或重解析点的程序路径".to_string());
+        }
+        let clean_exe = crate::url_scheme::validate_handler_exe_path(&exe)?;
+        if let Some(parent) = exe.parent() {
+            let low_parent = parent.to_string_lossy().to_ascii_lowercase();
+            if low_parent.contains(r"\appdata\local\programs\") {
+                let _ = clear_explicit_file_integrity_ceiling(parent);
+            }
+        }
+        let _ = clear_explicit_file_integrity_ceiling(&exe);
+        let params = format!("--relaunch-wait-pid {}", std::process::id());
+        let verb_w = to_wide_nul("open");
+        let file_w = to_wide_nul(&clean_exe);
+        let params_w = to_wide_nul(&params);
+        let mut sei = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: 0,
+            lpVerb: PCWSTR(verb_w.as_ptr()),
+            lpFile: PCWSTR(file_w.as_ptr()),
+            lpParameters: PCWSTR(params_w.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        unsafe {
+            ShellExecuteExW(&mut sei)
+                .map_err(|e| format!("启动新实例失败: {}", e))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("仅 Windows 支持重启当前应用".to_string())
+    }
+}
+
 pub fn spawn_relaunch_as_admin_with_options(reconcile_startup: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
@@ -1507,6 +1598,12 @@ mod tests {
         assert!(msg.contains("Mandatory Label"));
         assert!(msg.contains(r"F:\Test\prismline.exe"));
         assert!(msg.contains(r"C:\Users\Test\AppData\LocalLow\Prismline\logs\startup.log"));
+    }
+
+    #[test]
+    fn disarm_kill_on_close_job_is_safe_and_idempotent() {
+        assert!(disarm_kill_on_close_job());
+        assert!(disarm_kill_on_close_job());
     }
 
     #[test]

@@ -110,19 +110,37 @@ export function TrayMenuStatusCard() {
             ['showModeItems', '显示模式切换项（规则 / 全局 / 直连）'],
             ['showProfileSubmenu', '显示订阅配置子菜单'],
             ['showGroupSubmenu', '显示策略组与节点子菜单（含真实国旗图标）'],
-            ['showOverlayItem', '显示异地组网状态项'],
+            ['showOverlayItem', '显示异地组网多网络控制子菜单'],
+            ['showLinkAggItem', '显示链路聚合控制子菜单'],
+            ['showProxyPoolItem', '显示多端口代理池控制子菜单'],
+            ['showOpenDirItem', '显示打开目录与快捷工具子菜单'],
             ['showFloatingItem', '显示悬浮流量窗控制项']
           ] as const
         ).map(([key, label]) => (
           <div key={key} className="flex items-center justify-between gap-3">
             <span className="text-xs text-[var(--ink-2)]">{label}</span>
             <ToggleSwitch
-              checked={tray[key]}
+              checked={tray[key] !== false}
               ariaLabel={label}
               onChange={(v) => updateTray({ [key]: v })}
             />
           </div>
         ))}
+      </div>
+
+      <div className="space-y-1.5 pt-2 border-t border-[var(--line)]">
+        <label className="block text-xs text-[var(--muted)]">托盘策略组展示方式</label>
+        <CSelect
+          ariaLabel="托盘策略组展示方式"
+          value={tray.proxyGroupsMode ?? 'inline'}
+          options={[
+            { value: 'inline', label: '直接平铺在主菜单（Sparkle 风格）' },
+            { value: 'nested', label: '收纳至“策略组与节点”子菜单' }
+          ]}
+          onChange={(v) =>
+            updateTray({ proxyGroupsMode: v === 'nested' ? 'nested' : 'inline' })
+          }
+        />
       </div>
 
       <div className="space-y-2 pt-2 border-t border-[var(--line)]">

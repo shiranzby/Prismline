@@ -56,6 +56,7 @@ import { useAppStore } from '../store/useAppStore'
 import pkgMeta from '../../package.json'
 import { openExternalUrl } from '../utils/openExternalUrl'
 import { copyTextWithFallback } from '../utils/clipboard'
+import { assetUrl } from '../utils/assetUrl'
 import {
   DEFAULT_ADVANCED_CUSTOMIZATION,
   normalizeAdvancedCustomization,
@@ -2106,7 +2107,7 @@ export function SettingsPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-3 min-w-0">
                     <img
-                      src={customAppIconUrl || '/prismline-logo.png'}
+                      src={customAppIconUrl || assetUrl('prismline-logo.png')}
                       alt=""
                       className="w-11 h-11 rounded-xl border border-[var(--line)] bg-[var(--surface-2)] object-contain p-1 shrink-0"
                     />
@@ -3947,7 +3948,7 @@ export function SettingsPage() {
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                       <img
-                        src={customAppIconUrl || '/prismline-logo.png'}
+                        src={customAppIconUrl || assetUrl('prismline-logo.png')}
                         alt=""
                         aria-hidden="true"
                         className="w-11 h-11 shrink-0 rounded-xl object-contain drop-shadow-xs bg-[var(--surface-2)] p-1 border border-[var(--line)]"

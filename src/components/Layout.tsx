@@ -55,6 +55,9 @@ import {
   type NavPage
 } from '../types/sparklex'
 import { formatBytes, formatSpeed } from '../utils/format'
+import { assetUrl } from '../utils/assetUrl'
+
+const IS_DEMO_MODE = import.meta.env.VITE_DEMO_MODE === '1'
 
 function getDelayToneClass(delay: number | null | undefined): string {
   if (delay == null || delay <= 0) return 'text-[var(--muted)]'
@@ -162,6 +165,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const { openContextMenu } = useContextMenu()
   const [sidebarEditOpen, setSidebarEditOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [demoBannerDismissed, setDemoBannerDismissed] = useState(false)
   const [paletteInitialQuery, setPaletteInitialQuery] = useState('')
   const [trayMetrics, setTrayMetrics] = useState<LiveTrayMetrics | null>(null)
   const navEditActive = sidebarEditOpen || layoutEditMode
@@ -651,7 +655,7 @@ export function Layout({ children }: { children: ReactNode }) {
           title="点击展开 / 收起侧边栏"
         >
           <img
-            src={customAppIconUrl || '/prismline-logo.png'}
+            src={customAppIconUrl || assetUrl('prismline-logo.png')}
             alt=""
             aria-hidden="true"
             className="w-[calc(32px*var(--ui-scale,1))] h-[calc(32px*var(--ui-scale,1))] shrink-0 object-contain drop-shadow-xs rounded-md"
@@ -986,6 +990,44 @@ export function Layout({ children }: { children: ReactNode }) {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        {IS_DEMO_MODE && !demoBannerDismissed && (
+          <div
+            data-testid="demo-mode-banner"
+            className="px-4 py-1.5 bg-[var(--brand-soft)] border-b border-[var(--brand-line)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink)] shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-block w-2 h-2 rounded-full bg-[var(--brand)] shrink-0" aria-hidden="true" />
+              <span className="font-medium truncate">
+                在线交互演示模式 · 全部 16 个模块与开关均可直接操作（纯前端模拟，无真实代理链路）
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href="../"
+                className="px-2 py-0.5 rounded-md border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--brand)] transition-colors no-underline"
+              >
+                ← 返回官网
+              </a>
+              <a
+                href="https://github.com/shiranzby/Prismline/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2 py-0.5 rounded-md bg-[var(--brand)] text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] transition-colors no-underline font-medium"
+              >
+                下载 Windows 版
+              </a>
+              <button
+                type="button"
+                aria-label="收起演示提示条"
+                title="收起提示条"
+                onClick={() => setDemoBannerDismissed(true)}
+                className="p-0.5 rounded text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--soft)] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
         <header
           onMouseDown={handleTitlebarMouseDown}
           onDoubleClick={handleTitlebarDoubleClick}
@@ -1053,6 +1095,7 @@ export function Layout({ children }: { children: ReactNode }) {
               <theme-button size="1.05" aria-label="切换日夜主题" />
             </div>
 
+            {!IS_DEMO_MODE && (
             <div
               data-testid="frameless-window-controls"
               data-no-drag="true"
@@ -1095,6 +1138,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 <X className="w-4 h-4" />
               </button>
             </div>
+            )}
           </div>
         </header>
 

@@ -2199,6 +2199,14 @@ impl EasyTierRuntimeManager {
         self.stop_instance(EASYTIER_CONFIG_SERVER_ID).await
     }
 
+    pub fn detach_all_for_keep_alive(&self) {
+        if let Ok(mut map) = self.slots.lock() {
+            for (_, mut slot) in map.drain() {
+                let _ = slot.child.take();
+            }
+        }
+    }
+
     pub fn stop_all(&self) {
         let items: Vec<(String, InstanceSlot)> = self
             .slots

@@ -42,7 +42,61 @@ pub mod yaml_engine;
 
 use commands::AppState;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindowBuilder};
+
+pub static KEEP_CORE_ON_EXIT: AtomicBool = AtomicBool::new(false);
+pub static LIGHTWEIGHT_MODE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn recreate_main_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_always_on_top(true);
+        let _ = w.set_always_on_top(false);
+        let _ = w.set_focus();
+        LIGHTWEIGHT_MODE_ACTIVE.store(false, Ordering::Release);
+        return Ok(());
+    }
+    let base_dir = storage::app_data_dir();
+    let win_cfg = app
+        .config()
+        .app
+        .windows
+        .first()
+        .cloned()
+        .ok_or_else(|| "missing main window config in tauri.conf.json".to_string())?;
+    let wv2_dir = app
+        .try_state::<AppState>()
+        .and_then(|st| st.active_wv2_dir.lock().ok().and_then(|g| g.clone()))
+        .unwrap_or_else(|| {
+            let elevated = startup::is_process_elevated();
+            let env_wv2 = std::env::var("WEBVIEW2_USER_DATA_FOLDER").ok();
+            startup::resolve_webview2_data_dir(&base_dir, elevated, env_wv2.as_deref())
+        });
+    let _ = std::fs::create_dir_all(&wv2_dir);
+    let win = WebviewWindowBuilder::from_config(app, &win_cfg)
+        .map_err(|e| format!("初始化主窗口配置失败: {}", e))?
+        .visible(true)
+        .data_directory(wv2_dir)
+        .build()
+        .map_err(|e| format!("重建主窗口失败: {}", e))?;
+    LIGHTWEIGHT_MODE_ACTIVE.store(false, Ordering::Release);
+    let s = storage::load_settings(&base_dir);
+    branding::apply_branding_runtime(app, &s, &base_dir);
+    let _ = win.unminimize();
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+pub fn enter_lightweight_mode(app: &AppHandle) {
+    LIGHTWEIGHT_MODE_ACTIVE.store(true, Ordering::Release);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.destroy();
+    }
+    tray::refresh_tray(app);
+}
 
 fn create_main_window(
     app: &AppHandle,
@@ -1266,23 +1320,51 @@ pub fn run() {
 
     match builder.build(tauri::generate_context!()) {
         Ok(app) => app.run(move |app_handle, event| {
-            if let tauri::RunEvent::Exit = event {
-                if is_primary_for_exit.load(std::sync::atomic::Ordering::Acquire) {
-                    if let Some(fw) = app_handle.get_webview_window(FLOATING_WIDGET_LABEL) {
-                        let _ = fw.destroy();
+            match event {
+                tauri::RunEvent::ExitRequested { api, code, .. } => {
+                    if code.is_none() && LIGHTWEIGHT_MODE_ACTIVE.load(Ordering::Acquire) {
+                        api.prevent_exit();
                     }
-                    let s = storage::load_settings(&base_for_exit);
-                    hotkeys_for_exit.stop();
-                    let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base_for_exit, &s, false);
-                    pac_for_exit.stop();
-                    let _ = traffic_for_exit.flush_if_dirty();
-                    overlay_for_exit.easytier_runtime.flush_history_if_due(&base_for_exit, true);
-                    overlay_for_exit.stop();
-                    mux_for_exit.stop();
-                    rate_for_exit.stop_all();
-                    probe_for_exit.stop();
-                    let _ = mihomo_for_exit.stop();
                 }
+                tauri::RunEvent::Exit => {
+                    if is_primary_for_exit.load(Ordering::Acquire) {
+                        if let Some(fw) = app_handle.get_webview_window(FLOATING_WIDGET_LABEL) {
+                            let _ = fw.destroy();
+                        }
+                        let keep_core = KEEP_CORE_ON_EXIT.load(Ordering::Acquire);
+                        let s = storage::load_settings(&base_for_exit);
+                        hotkeys_for_exit.stop();
+                        pac_for_exit.stop();
+                        let _ = traffic_for_exit.flush_if_dirty();
+                        overlay_for_exit
+                            .easytier_runtime
+                            .flush_history_if_due(&base_for_exit, true);
+                        mux_for_exit.stop();
+                        rate_for_exit.stop_all();
+                        probe_for_exit.stop();
+                        if keep_core {
+                            let disarmed = startup::disarm_kill_on_close_job();
+                            startup::append_startup_log(
+                                &base_for_exit,
+                                &format!(
+                                    "keep-core exit: disarm_kill_on_close_job={} (detaching mihomo and easytier)",
+                                    disarmed
+                                ),
+                            );
+                            overlay_for_exit.detach_all_for_keep_alive();
+                            mihomo_for_exit.detach_for_keep_alive();
+                        } else {
+                            let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(
+                                &base_for_exit,
+                                &s,
+                                false,
+                            );
+                            overlay_for_exit.stop();
+                            let _ = mihomo_for_exit.stop();
+                        }
+                    }
+                }
+                _ => {}
             }
         }),
         Err(err) => {
