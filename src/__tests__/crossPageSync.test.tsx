@@ -200,6 +200,8 @@ describe('Wave 5 cross-page linkage sync (F-01 – F-07)', () => {
     act(() => useAppStore.getState().setPage('logs'))
     const clearBtn = await screen.findByRole('button', { name: /清空/ })
     fireEvent.click(clearBtn)
+    const clearMemBtn = await screen.findByRole('button', { name: /仅清空当前内存视图/ })
+    fireEvent.click(clearMemBtn)
 
     await waitFor(() => {
       const snap = getCachedLogsSnapshot()

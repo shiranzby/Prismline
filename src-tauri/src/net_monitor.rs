@@ -4,7 +4,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use crate::models::{AppSettings, ConnectionItem, SystemConnectionsSnapshot};
+use crate::models::{
+    AppSettings, ConnectionItem, NicMetricEntry, NicMetricsSnapshot, SystemConnectionsSnapshot,
+};
 
 const MAX_SYSTEM_CONNECTIONS: usize = 400;
 const IDLE_UDP_NOISE_PORTS: &[u16] = &[137, 138, 1900, 5353, 5355];
@@ -969,6 +971,34 @@ mod win_sockets {
     }
 }
 
+/// Read-only snapshot mapping each owning PID to distinct remote loopback TCP ports
+/// currently connected (excludes LISTEN rows with remote port 0).
+pub fn collect_process_loopback_tcp_ports() -> HashMap<u32, Vec<u16>> {
+    let mut map: HashMap<u32, Vec<u16>> = HashMap::new();
+    #[cfg(target_os = "windows")]
+    {
+        for sock in win_sockets::collect_active_sockets() {
+            if sock.protocol != "tcp" || sock.state_label == "LISTEN" || sock.owning_pid == 0 {
+                continue;
+            }
+            let (Some(rip), Some(rport)) = (sock.remote_ip, sock.remote_port) else {
+                continue;
+            };
+            if rport == 0 || !rip.is_loopback() {
+                continue;
+            }
+            let ports = map.entry(sock.owning_pid).or_default();
+            if !ports.contains(&rport) {
+                ports.push(rport);
+            }
+        }
+        for ports in map.values_mut() {
+            ports.sort_unstable();
+        }
+    }
+    map
+}
+
 pub fn collect_system_connections_snapshot(
     settings: &AppSettings,
     core_running: bool,
@@ -1371,6 +1401,295 @@ pub fn detect_default_gateway_ipv4() -> Option<Ipv4Addr> {
     }
 }
 
+pub fn validate_nic_metric_args(
+    if_index: u32,
+    family: &str,
+    metric: Option<u32>,
+) -> Result<&'static str, String> {
+    if if_index == 0 {
+        return Err("无效的网络接口索引 (ifIndex 必须大于 0)".to_string());
+    }
+    let norm_family = match family.trim().to_ascii_lowercase().as_str() {
+        "ipv4" => "ipv4",
+        "ipv6" => "ipv6",
+        "both" => "both",
+        _ => return Err("协议族参数仅支持 ipv4、ipv6 或 both".to_string()),
+    };
+    if let Some(m) = metric {
+        if !(1..=9999).contains(&m) {
+            return Err("自定义跃点数必须在 1–9999 之间".to_string());
+        }
+    }
+    Ok(norm_family)
+}
+
+pub fn compute_swapped_metrics(metric_a: u32, metric_b: u32) -> (u32, u32) {
+    let a = metric_a.clamp(1, 9999);
+    let b = metric_b.clamp(1, 9999);
+    if a != b {
+        (b, a)
+    } else if a <= 1 {
+        (1, 10)
+    } else if a >= 9999 {
+        (9990, 9999)
+    } else {
+        (a.saturating_sub(5).max(1), a.saturating_add(5).min(9999))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn query_ip_interface_metrics(af: u16) -> HashMap<u32, (u32, bool)> {
+    use windows::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIpInterfaceTable, MIB_IPINTERFACE_ROW, MIB_IPINTERFACE_TABLE,
+    };
+    use windows::Win32::Networking::WinSock::ADDRESS_FAMILY;
+
+    struct IpIfTableGuard(*mut MIB_IPINTERFACE_TABLE);
+    impl Drop for IpIfTableGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    FreeMibTable(self.0.cast());
+                }
+            }
+        }
+    }
+
+    let mut out = HashMap::new();
+    let mut table_ptr: *mut MIB_IPINTERFACE_TABLE = std::ptr::null_mut();
+    let rc = unsafe { GetIpInterfaceTable(ADDRESS_FAMILY(af), &mut table_ptr) };
+    if rc.0 != 0 || table_ptr.is_null() {
+        return out;
+    }
+    let _guard = IpIfTableGuard(table_ptr);
+    unsafe {
+        let count = (*table_ptr).NumEntries as usize;
+        let base = std::ptr::addr_of!((*table_ptr).Table) as *const MIB_IPINTERFACE_ROW;
+        for i in 0..count {
+            let row = std::ptr::read_unaligned(base.add(i));
+            out.insert(row.InterfaceIndex, (row.Metric, row.UseAutomaticMetric));
+        }
+    }
+    out
+}
+
+pub fn list_nic_metrics() -> NicMetricsSnapshot {
+    let elevated = crate::startup::is_process_elevated();
+    let (_, service_available, _) = crate::service_client::query_scm_service_status();
+    let samples = collect_physical_nic_counters();
+
+    #[cfg(target_os = "windows")]
+    let (v4_map, v6_map) = {
+        use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+        (
+            query_ip_interface_metrics(AF_INET.0),
+            query_ip_interface_metrics(AF_INET6.0),
+        )
+    };
+    #[cfg(not(target_os = "windows"))]
+    let (v4_map, v6_map): (HashMap<u32, (u32, bool)>, HashMap<u32, (u32, bool)>) =
+        (HashMap::new(), HashMap::new());
+
+    let mut items: Vec<NicMetricEntry> = samples
+        .into_iter()
+        .filter(|s| !s.alias.eq_ignore_ascii_case("Loopback"))
+        .filter_map(|s| {
+            let v4 = v4_map.get(&s.if_index).copied();
+            let v6 = v6_map.get(&s.if_index).copied();
+            if v4.is_none() && v6.is_none() {
+                return None;
+            }
+            Some(NicMetricEntry {
+                if_index: s.if_index,
+                alias: s.alias,
+                description: s.description,
+                is_physical: s.is_physical,
+                connected: s.connected,
+                ipv4: s.ipv4.map(|ip| ip.to_string()),
+                ipv6: s.ipv6.map(|ip| ip.to_string()),
+                link_speed_mbps: s.link_speed_mbps,
+                has_ipv4: v4.is_some(),
+                ipv4_metric: v4.map(|x| x.0),
+                ipv4_automatic: v4.map(|x| x.1).unwrap_or(true),
+                has_ipv6: v6.is_some(),
+                ipv6_metric: v6.map(|x| x.0),
+                ipv6_automatic: v6.map(|x| x.1).unwrap_or(true),
+            })
+        })
+        .collect();
+
+    items.sort_by(|a, b| {
+        (!a.connected)
+            .cmp(&(!b.connected))
+            .then_with(|| (!a.is_physical).cmp(&(!b.is_physical)))
+            .then_with(|| {
+                a.ipv4_metric
+                    .unwrap_or(u32::MAX)
+                    .cmp(&b.ipv4_metric.unwrap_or(u32::MAX))
+            })
+            .then_with(|| a.alias.to_lowercase().cmp(&b.alias.to_lowercase()))
+    });
+
+    NicMetricsSnapshot {
+        elevated,
+        service_available,
+        items,
+    }
+}
+
+pub fn apply_nic_metric_local(
+    if_index: u32,
+    family: &str,
+    metric: Option<u32>,
+) -> Result<(), String> {
+    let norm_family = validate_nic_metric_args(if_index, family, metric)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+        use windows::Win32::NetworkManagement::IpHelper::{
+            GetIpInterfaceEntry, InitializeIpInterfaceEntry, SetIpInterfaceEntry,
+            MIB_IPINTERFACE_ROW,
+        };
+        use windows::Win32::Networking::WinSock::{ADDRESS_FAMILY, AF_INET, AF_INET6};
+
+        let mut families: Vec<(u16, &'static str)> = Vec::with_capacity(2);
+        if norm_family == "ipv4" || norm_family == "both" {
+            families.push((AF_INET.0, "IPv4"));
+        }
+        if norm_family == "ipv6" || norm_family == "both" {
+            families.push((AF_INET6.0, "IPv6"));
+        }
+
+        let mut applied = 0usize;
+        for (af, label) in families {
+            let mut row = MIB_IPINTERFACE_ROW::default();
+            unsafe {
+                InitializeIpInterfaceEntry(&mut row);
+            }
+            row.Family = ADDRESS_FAMILY(af);
+            row.InterfaceIndex = if_index;
+            let get_rc = unsafe { GetIpInterfaceEntry(&mut row) };
+            if get_rc.0 != 0 {
+                if norm_family == "both" {
+                    continue;
+                }
+                return Err(format!(
+                    "读取网卡 #{} ({}) 接口信息失败 (Win32 错误 {})",
+                    if_index, label, get_rc.0
+                ));
+            }
+            if af == AF_INET.0 {
+                // Win32 requirement: AF_INET SetIpInterfaceEntry rejects non-zero SitePrefixLength with 87.
+                row.SitePrefixLength = 0;
+            }
+            row.UseAutomaticMetric = metric.is_none();
+            row.Metric = metric.unwrap_or(0);
+            let set_rc = unsafe { SetIpInterfaceEntry(&mut row) };
+            if set_rc.0 == ERROR_ACCESS_DENIED.0 {
+                return Err(
+                    "ACCESS_DENIED: 修改网卡跃点需要管理员权限（请以管理员身份运行 Prismline，或安装并启动 PrismlineService 服务）"
+                        .to_string(),
+                );
+            }
+            if set_rc.0 != 0 {
+                return Err(format!(
+                    "设置网卡 #{} ({}) 跃点失败 (Win32 错误 {})",
+                    if_index, label, set_rc.0
+                ));
+            }
+            applied += 1;
+        }
+        if applied == 0 {
+            return Err(format!("网卡 #{} 不支持所选协议族 ({})", if_index, norm_family));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (if_index, norm_family, metric);
+        Err("当前操作系统不支持修改 Windows 网卡跃点".to_string())
+    }
+}
+
+pub async fn set_nic_metric_with_service_fallback(
+    base: &std::path::Path,
+    if_index: u32,
+    family: &str,
+    metric: Option<u32>,
+) -> Result<(), String> {
+    let norm_family = validate_nic_metric_args(if_index, family, metric)?;
+    if crate::startup::is_process_elevated() {
+        return apply_nic_metric_local(if_index, norm_family, metric);
+    }
+    if !crate::storage::is_isolated_data_dir(base) && crate::storage::is_live_app_dir(base) {
+        let (_, running, scm_pid) = crate::service_client::query_scm_service_status();
+        if let Some(expected_pid) = scm_pid.filter(|_| running) {
+            let token_path = crate::service_ipc::service_program_data_dir()
+                .join(crate::service_ipc::SERVICE_TOKEN_FILE);
+            if let Ok(token) = crate::service_ipc::load_token_file(&token_path) {
+                let resp = crate::service_ipc::send_pipe_request_with_expected_pid(
+                    crate::service_ipc::DEFAULT_PIPE_NAME,
+                    &token,
+                    crate::service_ipc::ServiceRequest::SetNicMetric {
+                        if_index,
+                        family: norm_family.to_string(),
+                        metric,
+                    },
+                    Some(expected_pid),
+                )
+                .await?;
+                if resp.ok {
+                    return Ok(());
+                }
+                return Err(resp.error.unwrap_or_else(|| "服务模式修改网卡跃点失败".to_string()));
+            }
+        }
+    }
+    let hint_val = metric
+        .map(|m| m.to_string())
+        .unwrap_or_else(|| "auto".to_string());
+    let netsh_family = if norm_family == "ipv6" { "ipv6" } else { "ipv4" };
+    Err(format!(
+        "修改网卡跃点需要管理员权限（或启用 PrismlineService）。也可在管理员终端手动执行：netsh interface {} set interface {} metric={}",
+        netsh_family, if_index, hint_val
+    ))
+}
+
+pub async fn swap_nic_metrics_with_service_fallback(
+    base: &std::path::Path,
+    if_index_a: u32,
+    if_index_b: u32,
+    family: &str,
+) -> Result<(u32, u32), String> {
+    if if_index_a == if_index_b || if_index_a == 0 || if_index_b == 0 {
+        return Err("请选择两块不同的有效网卡进行跃点对调".to_string());
+    }
+    let norm_family = validate_nic_metric_args(if_index_a, family, None)?;
+    let snap = list_nic_metrics();
+    let entry_a = snap
+        .items
+        .iter()
+        .find(|i| i.if_index == if_index_a)
+        .ok_or_else(|| format!("未找到网卡 #{}", if_index_a))?;
+    let entry_b = snap
+        .items
+        .iter()
+        .find(|i| i.if_index == if_index_b)
+        .ok_or_else(|| format!("未找到网卡 #{}", if_index_b))?;
+    let pick_metric = |e: &NicMetricEntry| -> u32 {
+        if norm_family == "ipv6" {
+            e.ipv6_metric.unwrap_or(25)
+        } else {
+            e.ipv4_metric.unwrap_or(25)
+        }
+    };
+    let (new_a, new_b) = compute_swapped_metrics(pick_metric(entry_a), pick_metric(entry_b));
+    set_nic_metric_with_service_fallback(base, if_index_a, norm_family, Some(new_a)).await?;
+    set_nic_metric_with_service_fallback(base, if_index_b, norm_family, Some(new_b)).await?;
+    Ok((new_a, new_b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1524,5 +1843,21 @@ mod tests {
         assert!(should_include_nic_row("WLAN", true, 0, 0));
         assert!(should_include_nic_row("以太网 3", false, 1024, 512));
         assert!(should_include_nic_row("et_mesh0", true, 2048, 4096));
+    }
+
+    #[test]
+    fn nic_metric_validation_and_swap_math_enforce_bounds() {
+        assert_eq!(validate_nic_metric_args(5, "ipv4", Some(10)).unwrap(), "ipv4");
+        assert_eq!(validate_nic_metric_args(5, "IPv6", Some(9999)).unwrap(), "ipv6");
+        assert_eq!(validate_nic_metric_args(5, "both", None).unwrap(), "both");
+        assert!(validate_nic_metric_args(0, "ipv4", Some(10)).is_err());
+        assert!(validate_nic_metric_args(5, "icmp", Some(10)).is_err());
+        assert!(validate_nic_metric_args(5, "ipv4", Some(0)).is_err());
+        assert!(validate_nic_metric_args(5, "ipv4", Some(10000)).is_err());
+
+        assert_eq!(compute_swapped_metrics(15, 35), (35, 15));
+        assert_eq!(compute_swapped_metrics(25, 25), (20, 30));
+        assert_eq!(compute_swapped_metrics(1, 1), (1, 10));
+        assert_eq!(compute_swapped_metrics(9999, 9999), (9990, 9999));
     }
 }

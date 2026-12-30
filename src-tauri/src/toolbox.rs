@@ -185,10 +185,29 @@ pub fn scan_local_proxy_ports(extra_ports: &[u16]) -> Vec<u16> {
     candidates.extend_from_slice(extra_ports);
     candidates.sort_unstable();
     candidates.dedup();
-    candidates
-        .into_iter()
-        .filter(|p| probe_tcp_port(*p))
-        .collect()
+    #[cfg(target_os = "windows")]
+    {
+        let filter: HashSet<u16> = candidates.iter().copied().collect();
+        if let Some(listening) = collect_listening_tcp_pids_checked(&filter, true) {
+            let mut out: Vec<u16> = candidates
+                .into_iter()
+                .filter(|p| listening.contains_key(p))
+                .collect();
+            out.sort_unstable();
+            return out;
+        }
+        return candidates
+            .into_iter()
+            .filter(|p| probe_tcp_port(*p))
+            .collect();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        candidates
+            .into_iter()
+            .filter(|p| probe_tcp_port(*p))
+            .collect()
+    }
 }
 
 /// Decodes variable-length IPHelper `MIB_TCP*TABLE_OWNER_PID` buffers using a 4-byte-aligned
@@ -226,7 +245,7 @@ fn query_tcp_listeners_for_family<Row: Copy>(
     ports_filter: &HashSet<u16>,
     result: &mut HashMap<u16, u32>,
     mut extract: impl FnMut(Row) -> Option<(u16, u32)>,
-) {
+) -> bool {
     use windows::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER,
     };
@@ -244,37 +263,47 @@ fn query_tcp_listeners_for_family<Row: Copy>(
         )
     };
     if first != ERROR_INSUFFICIENT_BUFFER || size == 0 {
-        return;
+        return false;
     }
 
-    let word_len = (size as usize)
-        .div_ceil(std::mem::size_of::<u32>())
-        .max(1);
-    let mut words = vec![0u32; word_len];
-    let mut actual_size = u32::try_from(words.len() * std::mem::size_of::<u32>()).unwrap_or(size);
-    let rc = unsafe {
-        GetExtendedTcpTable(
-            Some(words.as_mut_ptr() as *mut _),
-            &mut actual_size,
-            false,
-            address_family,
-            TCP_TABLE_OWNER_PID_LISTENER,
-            0,
-        )
-    };
-    if rc == 0 {
-        parse_tcp_listener_rows::<Row>(&words, actual_size as usize, rows_offset, |row| {
-            if let Some((port, pid)) = extract(row) {
-                if ports_filter.contains(&port) {
-                    result.entry(port).or_insert(pid);
+    for _attempt in 0..3 {
+        let padded = size.saturating_add(256);
+        let word_len = (padded as usize)
+            .div_ceil(std::mem::size_of::<u32>())
+            .max(1);
+        let mut words = vec![0u32; word_len];
+        let mut actual_size = u32::try_from(words.len() * std::mem::size_of::<u32>()).unwrap_or(padded);
+        let rc = unsafe {
+            GetExtendedTcpTable(
+                Some(words.as_mut_ptr() as *mut _),
+                &mut actual_size,
+                false,
+                address_family,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            )
+        };
+        if rc == 0 {
+            parse_tcp_listener_rows::<Row>(&words, actual_size as usize, rows_offset, |row| {
+                if let Some((port, pid)) = extract(row) {
+                    if ports_filter.contains(&port) {
+                        result.entry(port).or_insert(pid);
+                    }
                 }
-            }
-        });
+            });
+            return true;
+        }
+        if rc == ERROR_INSUFFICIENT_BUFFER {
+            size = actual_size.max(size.saturating_mul(2));
+            continue;
+        }
+        return false;
     }
+    false
 }
 
 #[cfg(target_os = "windows")]
-fn collect_listening_tcp_pids(ports_filter: &HashSet<u16>) -> HashMap<u16, u32> {
+fn collect_listening_tcp_pids_checked(ports_filter: &HashSet<u16>, loopback_only: bool) -> Option<HashMap<u16, u32>> {
     use windows::Win32::NetworkManagement::IpHelper::{
         MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
         MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_LISTEN,
@@ -285,29 +314,52 @@ fn collect_listening_tcp_pids(ports_filter: &HashSet<u16>) -> HashMap<u16, u32> 
     const AF_INET6: u32 = 23;
     let listen_state = MIB_TCP_STATE_LISTEN.0 as u32;
 
-    query_tcp_listeners_for_family::<MIB_TCPROW_OWNER_PID>(
+    let ok4 = query_tcp_listeners_for_family::<MIB_TCPROW_OWNER_PID>(
         AF_INET,
         std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table),
         ports_filter,
         &mut result,
         |row| {
-            (row.dwState == listen_state)
-                .then_some((u16::from_be(row.dwLocalPort as u16), row.dwOwningPid))
+            if row.dwState != listen_state {
+                return None;
+            }
+            if loopback_only {
+                let first_octet = row.dwLocalAddr & 0xFF;
+                if row.dwLocalAddr != 0 && first_octet != 127 {
+                    return None;
+                }
+            }
+            Some((u16::from_be(row.dwLocalPort as u16), row.dwOwningPid))
         },
     );
 
-    query_tcp_listeners_for_family::<MIB_TCP6ROW_OWNER_PID>(
+    let ok6 = query_tcp_listeners_for_family::<MIB_TCP6ROW_OWNER_PID>(
         AF_INET6,
         std::mem::offset_of!(MIB_TCP6TABLE_OWNER_PID, table),
         ports_filter,
         &mut result,
         |row| {
-            (row.dwState == listen_state)
-                .then_some((u16::from_be(row.dwLocalPort as u16), row.dwOwningPid))
+            if row.dwState != listen_state {
+                return None;
+            }
+            if loopback_only {
+                let addr = row.ucLocalAddr;
+                let is_unspec = addr == [0u8; 16];
+                let is_loop = addr == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+                if !is_unspec && !is_loop {
+                    return None;
+                }
+            }
+            Some((u16::from_be(row.dwLocalPort as u16), row.dwOwningPid))
         },
     );
 
-    result
+    (ok4 || ok6).then_some(result)
+}
+
+#[cfg(target_os = "windows")]
+fn collect_listening_tcp_pids(ports_filter: &HashSet<u16>) -> HashMap<u16, u32> {
+    collect_listening_tcp_pids_checked(ports_filter, false).unwrap_or_default()
 }
 
 pub fn resolve_port_bindings(active_ports: &[u16]) -> Vec<PortOwnerInfo> {
@@ -791,9 +843,16 @@ pub fn resolve_effective_toolbox_proxy_port(configured_mixed_port: u16) -> u16 {
 pub fn run_six_layer_audit_in_dir(_base: &Path, settings: &AppSettings) -> SixLayerAuditReport {
     let inet = read_windows_internet_settings();
     let active_ports = scan_local_proxy_ports(&[settings.mixed_port, settings.controller_port]);
-    let port_bindings = resolve_port_bindings(&active_ports);
-    let (dns_servers, fake_ip_residual) = detect_dns_and_fakeip();
-    let env_issues = audit_dev_toolchain_proxies(&active_ports);
+    let (port_bindings, (dns_servers, fake_ip_residual), env_issues) = std::thread::scope(|s| {
+        let h_bindings = s.spawn(|| resolve_port_bindings(&active_ports));
+        let h_dns = s.spawn(detect_dns_and_fakeip);
+        let h_env = s.spawn(|| audit_dev_toolchain_proxies(&active_ports));
+        (
+            h_bindings.join().unwrap_or_default(),
+            h_dns.join().unwrap_or_else(|_| (Vec::new(), false)),
+            h_env.join().unwrap_or_default(),
+        )
+    });
 
     let mut items = Vec::new();
 

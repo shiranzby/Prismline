@@ -188,10 +188,42 @@ export function invalidateBaselineAuditCache(): void {
   auditLastAttemptAt = 0
   sharedAudit = {
     ...sharedAudit,
+    loading: false,
     warmedAt: 0,
     error: null
   }
   emitAudit(sharedAudit)
+}
+
+export function seedBaselineAuditReport(report: SixLayerAuditReport): void {
+  if (auditInFlight) return
+  if (sharedAudit.audit?.checkedAt && report.checkedAt && report.checkedAt < sharedAudit.audit.checkedAt) {
+    return
+  }
+  auditSeq += 1
+  auditLastAttemptAt = Date.now()
+  useAppStore.setState({ auditReport: report })
+  emitAudit({
+    ...sharedAudit,
+    audit: report,
+    loading: false,
+    warmedAt: Date.now(),
+    error: null
+  })
+}
+
+export function patchBaselineAuditMeta(patch: {
+  snapshots?: RepairSnapshotMeta[]
+  winDivert?: WinDivertStatus | null
+}): void {
+  if (patch.winDivert !== undefined) {
+    useAppStore.setState({ winDivert: patch.winDivert })
+  }
+  emitAudit({
+    ...sharedAudit,
+    ...(patch.snapshots !== undefined ? { snapshots: patch.snapshots } : {}),
+    ...(patch.winDivert !== undefined ? { winDivert: patch.winDivert } : {})
+  })
 }
 
 export function clearCachedTelemetry(): void {

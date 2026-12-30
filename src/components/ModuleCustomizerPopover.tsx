@@ -21,6 +21,7 @@ interface ModuleCustomizerPopoverProps {
   onChangeOrder?: (nextOrder: string[]) => void
   onReset: () => void
   align?: 'left' | 'right'
+  size?: 'sm' | 'md'
   testId?: string
 }
 
@@ -35,6 +36,7 @@ export function ModuleCustomizerPopover({
   onChangeOrder,
   onReset,
   align = 'right',
+  size = 'md',
   testId
 }: ModuleCustomizerPopoverProps) {
   const [open, setOpen] = useState(false)
@@ -272,7 +274,7 @@ export function ModuleCustomizerPopover({
         ref={triggerRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className={`sx-btn-sm text-xs ${
+        className={`${size === 'sm' ? 'sx-btn-sm' : 'sx-btn'} text-xs ${
           open ? 'border-[var(--brand)] text-[var(--brand-text)] bg-[var(--brand-soft)]' : ''
         }`}
         aria-expanded={open}

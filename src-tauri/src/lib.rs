@@ -1,10 +1,14 @@
+pub mod app_proxy_sync;
 pub mod apps;
 pub mod backup_webdav;
+pub mod branding;
 pub mod commands;
 pub mod config_guard;
 pub mod easytier;
 pub mod egress_probe;
+pub mod flag_raster;
 pub mod fonts;
+pub mod github_mirror;
 pub mod hotkeys;
 pub mod mihomo;
 pub mod models;
@@ -17,7 +21,9 @@ pub mod overrides;
 pub mod pac_server;
 pub mod probe_worker;
 pub mod proxy_pool;
+pub mod proxy_uri;
 pub mod rate_limiter;
+pub mod route_speed;
 pub mod service_client;
 pub mod service_host;
 pub mod service_ipc;
@@ -28,6 +34,7 @@ pub mod sysproxy;
 pub mod toolbox;
 pub mod traffic_stats;
 pub mod tray;
+pub mod tray_status_icon;
 pub mod url_scheme;
 pub mod wallpaper;
 pub mod windivert;
@@ -42,6 +49,7 @@ fn create_main_window(
     base_dir: &Path,
     primary_wv2_dir: &Path,
     allow_recovery_fallback: bool,
+    startup_args: &startup::StartupArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let win_cfg = app
         .config()
@@ -53,9 +61,14 @@ fn create_main_window(
 
     let _ = std::fs::create_dir_all(primary_wv2_dir);
 
-    let start_minimized = storage::load_settings(base_dir).start_minimized;
+    let init_settings = storage::load_settings(base_dir);
+    let hide_on_launch = startup::should_hide_main_window_on_launch(
+        init_settings.start_minimized,
+        init_settings.silent_autostart,
+        startup_args,
+    );
     match WebviewWindowBuilder::from_config(app, &win_cfg)?
-        .visible(!start_minimized)
+        .visible(!hide_on_launch)
         .data_directory(primary_wv2_dir.to_path_buf())
         .build()
     {
@@ -63,7 +76,13 @@ fn create_main_window(
             if let Ok(mut guard) = app.state::<AppState>().active_wv2_dir.lock() {
                 *guard = Some(primary_wv2_dir.to_path_buf());
             }
-            startup::append_startup_log(base_dir, "main window created successfully");
+            startup::append_startup_log(
+                base_dir,
+                &format!(
+                    "main window created successfully (visible={} autostart={} silent={})",
+                    !hide_on_launch, startup_args.autostart, startup_args.silent
+                ),
+            );
             Ok(())
         }
         Err(first_err) => {
@@ -91,7 +110,7 @@ fn create_main_window(
                 ),
             );
             WebviewWindowBuilder::from_config(app, &win_cfg)?
-                .visible(!start_minimized)
+                .visible(!hide_on_launch)
                 .data_directory(recovery_dir.clone())
                 .build()?;
             if let Ok(mut guard) = app.state::<AppState>().active_wv2_dir.lock() {
@@ -128,6 +147,18 @@ fn is_point_on_any_monitor(app: &AppHandle, x: i32, y: i32) -> bool {
     })
 }
 
+pub fn floating_widget_size_for(settings: &models::AppSettings) -> (f64, f64) {
+    let scale = settings.floating_widget_config.scale.clamp(0.75, 1.5);
+    let (bw, bh) = if settings.floating_widget_config.mode.eq_ignore_ascii_case("full") {
+        let count = settings.floating_widget_config.full_fields.len();
+        (316.0, (124.0 + count.min(8) as f64 * 22.0).clamp(160.0, 320.0))
+    } else {
+        let count = settings.floating_widget_config.compact_fields.len();
+        (232.0, (54.0 + count.saturating_sub(2) as f64 * 22.0).clamp(54.0, 128.0))
+    };
+    ((bw * scale).round(), (bh * scale).round())
+}
+
 pub fn reconcile_floating_widget_window(
     app: &AppHandle,
     settings: &models::AppSettings,
@@ -139,7 +170,11 @@ pub fn reconcile_floating_widget_window(
         }
         return;
     }
+    let (fw_w, fw_h) = floating_widget_size_for(settings);
+    let brand = settings.effective_brand_name();
     if let Some(w) = app.get_webview_window(FLOATING_WIDGET_LABEL) {
+        let _ = w.set_title(&format!("{} 悬浮窗", brand));
+        let _ = w.set_size(tauri::Size::Logical(tauri::LogicalSize::new(fw_w, fw_h)));
         let _ = w.show();
         return;
     }
@@ -160,8 +195,8 @@ pub fn reconcile_floating_widget_window(
         FLOATING_WIDGET_LABEL,
         tauri::WebviewUrl::App("index.html?window=floating-widget".into()),
     )
-    .title("Prismline 悬浮窗")
-    .inner_size(220.0, 64.0)
+    .title(format!("{} 悬浮窗", brand))
+    .inner_size(fw_w, fw_h)
     .resizable(false)
     .decorations(false)
     .transparent(true)
@@ -261,6 +296,24 @@ pub fn run() {
         None
     };
 
+    let raw_args: Vec<String> = std::env::args().collect();
+    let startup_args = startup::parse_startup_args(&raw_args);
+    if let Some(wait_pid) = startup_args.relaunch_wait_pid {
+        startup::wait_for_pid_exit(wait_pid, std::time::Duration::from_secs(6));
+    }
+
+    if !is_isolated_data_dir && storage::is_live_app_dir(&base_dir) {
+        if let Ok(exe_path) = std::env::current_exe() {
+            if let Some(parent) = exe_path.parent() {
+                let low_parent = parent.to_string_lossy().to_ascii_lowercase();
+                if low_parent.contains(r"\appdata\local\programs\") {
+                    let _ = startup::clear_explicit_file_integrity_ceiling(parent);
+                }
+            }
+            let _ = startup::clear_explicit_file_integrity_ceiling(&exe_path);
+        }
+    }
+
     let elevated = startup::is_process_elevated();
     let env_wv2 = std::env::var("WEBVIEW2_USER_DATA_FOLDER").ok();
     let primary_wv2_dir =
@@ -269,12 +322,38 @@ pub fn run() {
     startup::append_startup_log(
         &base_dir,
         &format!(
-            "starting pid={} elevated={} wv2_dir={}",
+            "starting pid={} elevated={} autostart={} silent={} reconcile_startup={} wv2_dir={}",
             std::process::id(),
             elevated,
+            startup_args.autostart,
+            startup_args.silent,
+            startup_args.reconcile_startup,
             primary_wv2_dir.display()
         ),
     );
+    if !is_isolated_data_dir
+        && storage::is_live_app_dir(&base_dir)
+        && startup_args.reconcile_startup
+        && elevated
+    {
+        let init_s = storage::load_settings(&base_dir);
+        match startup::apply_startup_registration(
+            &base_dir,
+            init_s.launch_at_login,
+            init_s.launch_at_login_elevated,
+            init_s.silent_autostart,
+            init_s.start_minimized,
+        ) {
+            Ok(()) => startup::append_startup_log(
+                &base_dir,
+                "reconcile-startup succeeded after elevated relaunch",
+            ),
+            Err(err) => startup::append_startup_log(
+                &base_dir,
+                &format!("reconcile-startup failed after elevated relaunch: {}", err),
+            ),
+        }
+    }
 
     let app_state = AppState::default();
     if let Some(link) = std::env::args()
@@ -296,6 +375,7 @@ pub fn run() {
     let base_for_setup = base_dir.clone();
     let base_for_exit = base_dir.clone();
     let primary_wv2_for_setup = primary_wv2_dir.clone();
+    let startup_args_for_setup = startup_args.clone();
     let is_primary_instance = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let is_primary_for_setup = is_primary_instance.clone();
     let is_primary_for_exit = is_primary_instance.clone();
@@ -325,8 +405,11 @@ pub fn run() {
         .setup(move |app| {
             is_primary_for_setup.store(true, std::sync::atomic::Ordering::Release);
             startup::cleanup_stale_recovery_dirs(&base_for_setup, std::process::id());
-            // Clean up only orphan Prismline-managed <base>/bin/mihomo.exe and stale system proxy leases from a prior crash.
+            // Clean up only orphan Prismline-managed <base>/bin/mihomo.exe and easytier-core.exe and stale system proxy leases from a prior crash.
             startup::reap_orphan_managed_mihomo_in_dir(&base_for_setup);
+            if !storage::is_isolated_data_dir(&base_for_setup) {
+                startup::reap_orphan_managed_easytier_in_dir(&base_for_setup);
+            }
             let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(
                 &base_for_setup,
                 &storage::load_settings(&base_for_setup),
@@ -340,16 +423,23 @@ pub fn run() {
                 &base_for_setup,
                 &primary_wv2_for_setup,
                 allow_recovery_fallback,
+                &startup_args_for_setup,
             )?;
 
             {
                 let init_s = storage::load_settings(&base_for_setup);
+                app.state::<AppState>()
+                    .mihomo
+                    .set_log_runtime_config(base_for_setup.clone(), &init_s);
                 app.state::<AppState>().hotkeys.reconcile_if_live_app_dir(
                     &base_for_setup,
                     &init_s.hotkeys,
                     app.handle(),
                 );
                 reconcile_floating_widget_window(app.handle(), &init_s, &base_for_setup);
+                branding::apply_branding_runtime(app.handle(), &init_s, &base_for_setup);
+                let init_metrics = models::LiveTrayMetrics::default();
+                tray_status_icon::reconcile_status_tray(app.handle(), &init_s, &init_metrics);
             }
 
             // Lightweight background subscription auto-update scheduler (every 10 minutes after 30s warm-up)
@@ -428,7 +518,7 @@ pub fn run() {
                         let running = state.mihomo.status(&base_for_conn, &settings).running;
                         if was_running && !running {
                             state.traffic_stats.reset_cursors();
-                            state.overlay_mesh.stop();
+                            state.overlay_mesh.stop_mode_a_only();
                             state.multipath_mux.stop();
                             state.rate_limiter.stop_all();
                             let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(
@@ -458,6 +548,77 @@ pub fn run() {
                             .await;
                         }
                     }
+                    // Refresh live tray metrics (speed / connections / node / delay / mesh) even when main window is hidden
+                    {
+                        let now_ms = chrono::Utc::now().timestamp_millis();
+                        let (mut up_bps, mut down_bps, mut conn_count) = (0u64, 0u64, 0usize);
+                        let (mut active_group, mut active_node, mut active_delay) =
+                            (String::new(), String::new(), None);
+                        if running {
+                            if let Ok(meta) =
+                                mihomo::fetch_connections_with_totals(
+                                    &state.mihomo.http_client,
+                                    &settings,
+                                )
+                                .await
+                            {
+                                conn_count = meta.items.len();
+                                if let Ok(mut tr) = state.telemetry_tracker.lock() {
+                                    let (u, d, _) =
+                                        tr.record_sample(now_ms, meta.upload_total, meta.download_total);
+                                    up_bps = u;
+                                    down_bps = d;
+                                }
+                            }
+                            if let Ok(ps) = mihomo::fetch_proxies(
+                                &state.mihomo.http_client,
+                                &settings,
+                                &settings.advanced.proxy_group_order,
+                            )
+                            .await
+                            {
+                                let target_grp = if settings.proxy_mode == "global" {
+                                    "GLOBAL".to_string()
+                                } else if !settings.advanced.dashboard_quick_group.is_empty() {
+                                    settings.advanced.dashboard_quick_group.clone()
+                                } else {
+                                    ps.groups
+                                        .iter()
+                                        .find(|g| g.group_type.eq_ignore_ascii_case("Selector") && !g.hidden)
+                                        .map(|g| g.name.clone())
+                                        .unwrap_or_default()
+                                };
+                                if let Some(grp) = ps.groups.iter().find(|g| g.name == target_grp) {
+                                    active_group = grp.name.clone();
+                                    active_node = grp.now.clone();
+                                    active_delay = ps.nodes.get(&grp.now).and_then(|n| n.delay);
+                                }
+                            }
+                        }
+                        let mesh_online = state.overlay_mesh.easytier_runtime.total_cached_peer_count();
+                        let metrics = models::LiveTrayMetrics {
+                            core_running: running,
+                            proxy_mode: settings.proxy_mode.clone(),
+                            up_bps,
+                            down_bps,
+                            active_connections: conn_count,
+                            active_group,
+                            active_node,
+                            active_delay_ms: active_delay,
+                            mesh_peers_online: mesh_online,
+                            updated_at_ms: now_ms,
+                        };
+                        if let Ok(mut g) = state.live_tray_metrics.write() {
+                            *g = metrics.clone();
+                        }
+                        if settings.tray_config.status_tray_enabled {
+                            let h_st = app_handle_for_conn.clone();
+                            let s_cl = settings.clone();
+                            let _ = app_handle_for_conn.run_on_main_thread(move || {
+                                tray_status_icon::reconcile_status_tray(&h_st, &s_cl, &metrics);
+                            });
+                        }
+                    }
                 }
             });
 
@@ -468,6 +629,35 @@ pub fn run() {
             if !initial_settings.auto_start_core {
                 initial_settings.auto_start_core = true;
                 let _ = storage::save_settings(&base_for_setup, &initial_settings);
+            }
+            // Read-only startup drift check: never modifies user configs or kills running processes.
+            {
+                let base_for_drift = base_for_setup.clone();
+                let drift_port = initial_settings.mixed_port;
+                let app_handle_drift = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(drift_msg) = tokio::task::spawn_blocking(move || {
+                        let rules = storage::load_app_rules(&base_for_drift);
+                        let env = app_proxy_sync::AppProxySyncEnv::from_system(&rules);
+                        let msg = app_proxy_sync::inspect_startup_drift(&base_for_drift, &env, drift_port);
+                        if let Some(ref m) = msg {
+                            startup::append_startup_log(&base_for_drift, m);
+                        }
+                        msg
+                    })
+                    .await
+                    {
+                        if let Ok(mut slot) = app_handle_drift
+                            .state::<AppState>()
+                            .startup_app_proxy_drift
+                            .lock()
+                        {
+                            *slot = drift_msg;
+                        }
+                        let _ = app_handle_drift
+                            .emit("prismline://app-proxy-sync-updated", "startup-drift");
+                    }
+                });
             }
             let app_handle_core = app.handle().clone();
             let base_for_core = base_for_setup.clone();
@@ -506,6 +696,319 @@ pub fn run() {
                     tray::refresh_tray(&app_handle_core);
                     let _ = app_handle_core
                         .emit("prismline://state-changed", "auto-start-core");
+                }
+            });
+
+            // Default Windows network baseline audit on app launch / silent autostart.
+            if initial_settings.auto_run_baseline_audit && !storage::is_isolated_data_dir(&base_for_setup) {
+                let app_handle_audit = app.handle().clone();
+                let base_for_audit = base_for_setup.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    let s = storage::load_settings(&base_for_audit);
+                    if !s.auto_run_baseline_audit {
+                        return;
+                    }
+                    let b_run = base_for_audit.clone();
+                    match tokio::task::spawn_blocking(move || toolbox::run_six_layer_audit_in_dir(&b_run, &s)).await {
+                        Ok(report) => {
+                            if !storage::load_settings(&base_for_audit).auto_run_baseline_audit {
+                                return;
+                            }
+                            startup::append_startup_log(
+                                &base_for_audit,
+                                &format!(
+                                    "auto-baseline-audit done overall={} checks={} ports={}",
+                                    report.overall,
+                                    report.items.len(),
+                                    report.active_ports.len()
+                                ),
+                            );
+                            let mut stored = false;
+                            if let Ok(mut guard) = app_handle_audit.state::<AppState>().latest_audit_report.lock() {
+                                let should_replace = guard
+                                    .as_ref()
+                                    .is_none_or(|cur| report.checked_at >= cur.checked_at);
+                                if should_replace {
+                                    *guard = Some(report.clone());
+                                    stored = true;
+                                }
+                            }
+                            if stored {
+                                let _ = app_handle_audit.emit("prismline://audit-updated", &report);
+                            }
+                        }
+                        Err(e) => {
+                            startup::append_startup_log(
+                                &base_for_audit,
+                                &format!("auto-baseline-audit failed: {}", e),
+                            );
+                        }
+                    }
+                });
+            }
+
+            // Silently auto-start configured EasyTier instances, config-server, Mode A, and Tailscale with 3-round backoff retry.
+            let app_handle_et = app.handle().clone();
+            let base_for_et = base_for_setup.clone();
+            tauri::async_runtime::spawn(async move {
+                if storage::is_isolated_data_dir(&base_for_et) {
+                    return;
+                }
+                let backoff_ms = [800u64, 2500u64, 5000u64];
+                let mut started_any_ever = false;
+                let mut cfg_srv_done = false;
+                let mut mode_a_done = false;
+                let mut tailscale_done = false;
+                let mut done_net_ids = std::collections::HashSet::<String>::new();
+
+                for (round, delay) in backoff_ms.iter().enumerate() {
+                    tokio::time::sleep(std::time::Duration::from_millis(*delay)).await;
+                    let cfg = overlay_mesh::load_overlay_mesh_config(&base_for_et);
+                    let state = app_handle_et.state::<AppState>();
+                    let mut round_started = false;
+                    let mut any_pending = false;
+
+                    if let Some(bin) =
+                        overlay_mesh::discover_easytier_binary(&base_for_et, &cfg.easytier_binary_path)
+                    {
+                        if cfg.easytier_config_server_enabled
+                            && !cfg.easytier_config_server.trim().is_empty()
+                        {
+                            if !cfg_srv_done
+                                && !state
+                                    .overlay_mesh
+                                    .easytier_runtime
+                                    .is_instance_running(easytier::EASYTIER_CONFIG_SERVER_ID)
+                            {
+                                let cfg_dir = if cfg.easytier_config_dir.trim().is_empty() {
+                                    base_for_et.join("easytier").join("config.d")
+                                } else {
+                                    std::path::PathBuf::from(cfg.easytier_config_dir.trim())
+                                };
+                                let log_dir = if cfg.easytier_log_dir.trim().is_empty() {
+                                    base_for_et.join("easytier").join("logs")
+                                } else {
+                                    std::path::PathBuf::from(cfg.easytier_log_dir.trim())
+                                };
+                                match state
+                                    .overlay_mesh
+                                    .easytier_runtime
+                                    .start_config_server_with_opts(
+                                        &base_for_et,
+                                        &cfg.easytier_config_server,
+                                        &cfg.easytier_machine_id,
+                                        &bin,
+                                        &cfg.easytier_run_mode,
+                                        &cfg.easytier_log_level,
+                                        Some(cfg.easytier_rpc_portal.as_str()),
+                                        Some(cfg_dir.as_path()),
+                                        Some(log_dir.as_path()),
+                                    )
+                                    .await
+                                {
+                                    Ok(port) => {
+                                        cfg_srv_done = true;
+                                        round_started = true;
+                                        startup::append_startup_log(
+                                            &base_for_et,
+                                            &format!(
+                                                "auto-start-easytier started round={} id=__config_server__ port={}",
+                                                round + 1,
+                                                port
+                                            ),
+                                        );
+                                    }
+                                    Err(e) => {
+                                        any_pending = true;
+                                        state
+                                            .overlay_mesh
+                                            .easytier_runtime
+                                            .record_start_error(easytier::EASYTIER_CONFIG_SERVER_ID, e.clone());
+                                        startup::append_startup_log(
+                                            &base_for_et,
+                                            &format!(
+                                                "auto-start-easytier failed round={} id=__config_server__ err={}",
+                                                round + 1,
+                                                e
+                                            ),
+                                        );
+                                    }
+                                }
+                            } else {
+                                cfg_srv_done = true;
+                            }
+                        } else {
+                            for net in &cfg.easytier_networks {
+                                if !net.auto_start || net.network_name.trim().is_empty() {
+                                    continue;
+                                }
+                                if done_net_ids.contains(&net.id)
+                                    || state.overlay_mesh.easytier_runtime.is_instance_running(&net.id)
+                                {
+                                    done_net_ids.insert(net.id.clone());
+                                    continue;
+                                }
+                                match state
+                                    .overlay_mesh
+                                    .easytier_runtime
+                                    .start_instance(
+                                        &base_for_et,
+                                        net,
+                                        &bin,
+                                        &cfg.easytier_run_mode,
+                                        &cfg.easytier_log_level,
+                                    )
+                                    .await
+                                {
+                                    Ok(port) => {
+                                        done_net_ids.insert(net.id.clone());
+                                        round_started = true;
+                                        startup::append_startup_log(
+                                            &base_for_et,
+                                            &format!(
+                                                "auto-start-easytier started round={} id={} port={}",
+                                                round + 1,
+                                                net.id,
+                                                port
+                                            ),
+                                        );
+                                    }
+                                    Err(e) => {
+                                        any_pending = true;
+                                        let latest_cfg = overlay_mesh::load_overlay_mesh_config(&base_for_et);
+                                        if latest_cfg.easytier_networks.iter().any(|n| n.id == net.id) {
+                                            state
+                                                .overlay_mesh
+                                                .easytier_runtime
+                                                .record_start_error(&net.id, e.clone());
+                                        }
+                                        startup::append_startup_log(
+                                            &base_for_et,
+                                            &format!(
+                                                "auto-start-easytier failed round={} id={} err={}",
+                                                round + 1,
+                                                net.id,
+                                                e
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        if cfg.managed_easytier_enabled
+                            && cfg.effective_easytier_coexist_enabled()
+                            && cfg.mode == "single_tun_userspace"
+                            && !mode_a_done
+                        {
+                            let s = storage::load_settings(&base_for_et);
+                            if state.mihomo.status(&base_for_et, &s).running {
+                                if let Ok(_tx) = state.tx_lock.try_lock() {
+                                    match state.overlay_mesh.reconcile(&base_for_et, &cfg).await {
+                                        Ok(()) => {
+                                            mode_a_done = true;
+                                            round_started = true;
+                                        }
+                                        Err(e) => {
+                                            any_pending = true;
+                                            startup::append_startup_log(
+                                                &base_for_et,
+                                                &format!(
+                                                    "auto-start-easytier failed round={} id=__mode_a__ err={}",
+                                                    round + 1,
+                                                    e
+                                                ),
+                                            );
+                                        }
+                                    }
+                                } else {
+                                    any_pending = true;
+                                }
+                            } else {
+                                any_pending = true;
+                            }
+                        }
+                    }
+
+                    if cfg.tailscale_auto_start && !tailscale_done {
+                        match tokio::task::spawn_blocking(|| overlay_mesh::run_tailscale_action("up")).await {
+                            Ok(Ok(_)) => {
+                                tailscale_done = true;
+                                round_started = true;
+                                startup::append_startup_log(
+                                    &base_for_et,
+                                    &format!("auto-start-tailscale succeeded round={}", round + 1),
+                                );
+                            }
+                            Ok(Err(e)) => {
+                                any_pending = true;
+                                startup::append_startup_log(
+                                    &base_for_et,
+                                    &format!("auto-start-tailscale failed round={} err={}", round + 1, e),
+                                );
+                            }
+                            Err(e) => {
+                                any_pending = true;
+                                startup::append_startup_log(
+                                    &base_for_et,
+                                    &format!("auto-start-tailscale task panic round={}: {}", round + 1, e),
+                                );
+                            }
+                        }
+                    }
+
+                    if round_started {
+                        started_any_ever = true;
+                        tray::refresh_tray(&app_handle_et);
+                        let _ = app_handle_et
+                            .emit("prismline://state-changed", "auto-start-easytier");
+                    }
+                    if !any_pending {
+                        break;
+                    }
+                }
+                if !started_any_ever {
+                    let _ = app_handle_et
+                        .emit("prismline://state-changed", "auto-start-easytier-settled");
+                }
+            });
+
+            // Lightweight background EasyTier throughput sampler so 1m/1h/24h charts stay populated across pages.
+            let app_handle_et_hist = app.handle().clone();
+            let base_for_et_hist = base_for_setup.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app_handle_et_hist.state::<AppState>();
+                state.overlay_mesh.easytier_runtime.ensure_history_loaded(&base_for_et_hist);
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    if !state.overlay_mesh.easytier_runtime.has_any_running() {
+                        continue;
+                    }
+                    let cfg = overlay_mesh::load_overlay_mesh_config(&base_for_et_hist);
+                    let et_bin = overlay_mesh::discover_easytier_binary(
+                        &base_for_et_hist,
+                        &cfg.easytier_binary_path,
+                    );
+                    let et_cli = easytier::discover_easytier_cli_binary(
+                        &base_for_et_hist,
+                        &cfg.easytier_cli_path,
+                        et_bin.as_deref(),
+                    );
+                    if let Some(cli) = et_cli {
+                        let mgr = state.overlay_mesh.clone();
+                        let b = base_for_et_hist.clone();
+                        let portal = cfg.easytier_rpc_portal.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = mgr.easytier_runtime.collect_instance_runtimes_with_portal(
+                                Some(&cli),
+                                false,
+                                Some(portal.as_str()),
+                            );
+                            mgr.easytier_runtime.flush_history_if_due(&b, false);
+                        })
+                        .await;
+                    }
                 }
             });
 
@@ -580,6 +1083,9 @@ pub fn run() {
             commands::list_app_rules_cmd,
             commands::save_app_rule_cmd,
             commands::delete_app_rule_cmd,
+            commands::get_app_proxy_sync_snapshot_cmd,
+            commands::set_app_proxy_sync_managed_cmd,
+            commands::sync_app_proxy_configs_cmd,
             commands::scan_installed_apps_cmd,
             commands::scan_running_processes_cmd,
             commands::resolve_shortcut_cmd,
@@ -602,6 +1108,12 @@ pub fn run() {
             commands::get_windivert_status_cmd,
             commands::set_windivert_running_cmd,
             commands::run_six_layer_audit_cmd,
+            commands::get_latest_six_layer_audit_cmd,
+            commands::set_overlay_autostart_cmd,
+            commands::get_startup_privilege_snapshot_cmd,
+            commands::reconcile_startup_registration_cmd,
+            commands::restart_as_admin_cmd,
+            commands::apply_first_launch_privilege_setup_cmd,
             commands::execute_safe_repair_cmd,
             commands::rollback_repair_snapshot_cmd,
             commands::list_repair_snapshots_cmd,
@@ -630,6 +1142,9 @@ pub fn run() {
             commands::probe_target_latency_cmd,
             commands::run_deep_net_probes_cmd,
             commands::list_uwp_loopback_cmd,
+            commands::list_nic_metrics_cmd,
+            commands::set_nic_metric_cmd,
+            commands::swap_nic_metrics_cmd,
             commands::flush_fakeip_cache_cmd,
             commands::update_geo_databases_cmd,
             commands::open_data_dir_cmd,
@@ -680,6 +1195,9 @@ pub fn run() {
             commands::parse_easytier_import_cmd,
             commands::check_easytier_release_cmd,
             commands::install_easytier_release_cmd,
+            commands::install_easytier_virtual_nic_cmd,
+            commands::check_tailscale_installer_cmd,
+            commands::install_tailscale_virtual_nic_cmd,
             commands::tailscale_action_cmd,
             commands::get_pac_script_preview_cmd,
             commands::set_floating_widget_visible_cmd,
@@ -703,6 +1221,32 @@ pub fn run() {
             commands::set_url_scheme_enabled_cmd,
             commands::download_and_verify_mihomo_cmd,
             commands::check_app_release_cmd,
+            commands::list_custom_nodes_cmd,
+            commands::preview_parse_proxy_uris_cmd,
+            commands::import_custom_node_uris_cmd,
+            commands::save_custom_node_cmd,
+            commands::delete_custom_node_cmd,
+            commands::save_custom_app_proxy_sync_cmd,
+            commands::delete_custom_app_proxy_sync_cmd,
+            commands::import_custom_app_icon_cmd,
+            commands::reset_custom_app_icon_cmd,
+            commands::get_custom_app_icon_data_url_cmd,
+            commands::resize_floating_widget_cmd,
+            commands::set_floating_widget_mode_cmd,
+            commands::reset_floating_widget_position_cmd,
+            commands::list_log_archives_cmd,
+            commands::read_log_archive_cmd,
+            commands::clear_log_cache_cmd,
+            commands::list_local_backups_cmd,
+            commands::save_local_backup_to_dir_cmd,
+            commands::delete_local_backup_cmd,
+            commands::open_local_backup_dir_cmd,
+            commands::webdav_list_backup_entries_cmd,
+            commands::run_route_trace_cmd,
+            commands::run_bandwidth_speedtest_cmd,
+            commands::check_all_updates_cmd,
+            commands::test_github_mirrors_cmd,
+            commands::get_live_tray_metrics_cmd,
         ]);
 
     match builder.build(tauri::generate_context!()) {
@@ -717,6 +1261,7 @@ pub fn run() {
                     let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base_for_exit, &s, false);
                     pac_for_exit.stop();
                     let _ = traffic_for_exit.flush_if_dirty();
+                    overlay_for_exit.easytier_runtime.flush_history_if_due(&base_for_exit, true);
                     overlay_for_exit.stop();
                     mux_for_exit.stop();
                     rate_for_exit.stop_all();

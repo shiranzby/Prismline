@@ -19,6 +19,7 @@ import {
   Zap
 } from 'lucide-react'
 import { CSelect, type CSelectOption } from '../components/CSelect'
+import { useContextMenu } from '../components/ContextMenu'
 import { FlagIcon, FlagText } from '../components/FlagIcon'
 import { IpPureInspector } from '../components/IpPureInspector'
 import { ModuleCustomizerPopover } from '../components/ModuleCustomizerPopover'
@@ -28,6 +29,13 @@ import { ServiceBrandIcon } from '../components/ServiceBrandIcon'
 import { ServiceProbeCustomizerModal } from '../components/ServiceProbeCustomizerModal'
 import { ToggleSwitch } from '../components/ToggleSwitch'
 import { useDocumentVisible } from '../hooks/useDocumentVisible'
+import {
+  formatNodeDelayBadge,
+  getNodeDelayBadgeTone,
+  getNodeDelayTextClass,
+  isNodeDelayTestable,
+  useNodeDelayActions
+} from '../hooks/useNodeDelayActions'
 import { usePointerReorder } from '../hooks/usePointerReorder'
 import { api } from '../services/api'
 import { buildEgressProbeSignature } from '../services/exitMatrixCache'
@@ -42,6 +50,7 @@ import {
 } from '../services/runtimeWarmCache'
 import { useAppStore } from '../store/useAppStore'
 import {
+  formatBytes,
   formatMemoryMb,
   formatQuotaGigabytes,
   formatSpeed,
@@ -216,82 +225,310 @@ export function buildCatmullRomPaths(
   return { linePath: d, areaPath }
 }
 
+export interface DashboardSparklinePoint extends TelemetrySpeedPoint {
+  uploadBytes?: number
+  downloadBytes?: number
+  label?: string
+}
+
+function formatClockTime(tsMs: number): string {
+  if (!tsMs || !Number.isFinite(tsMs)) return '--:--:--'
+  const d = new Date(tsMs)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
+}
+
 function RealtimeSparkline({
   points,
-  pointCap = SPARKLINE_POINTS
+  pointCap = SPARKLINE_POINTS,
+  timeWindow = '30s'
 }: {
-  points: TelemetrySpeedPoint[]
+  points: DashboardSparklinePoint[]
   pointCap?: number
+  timeWindow?: LiveTimeWindow
 }) {
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '')
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const tooltipRef = useRef<HTMLDivElement>(null)
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+  const [hoverMeta, setHoverMeta] = useState<{ relX: number; relY: number; boxW: number; boxH: number }>({
+    relX: 0,
+    relY: 0,
+    boxW: 440,
+    boxH: 188
+  })
   const width = 440
   const height = 188
 
-  const { downCurve, upCurve } = useMemo(() => {
-    const d = points.map((p) => p.downBps)
-    const u = points.map((p) => p.upBps)
-    const m = Math.max(SPARKLINE_MIN_SCALE, ...d, ...u) * 1.15
+  const { downCurve, upCurve, samples, downCoords, upCoords, isBucketMode } = useMemo(() => {
+    const safeNum = (v?: number) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
+    const cap = Math.max(2, pointCap)
+    const slice = points.length >= cap ? points.slice(-cap) : points
+    const padCount = Math.max(0, cap - slice.length)
+    const padded: Array<{ pt: DashboardSparklinePoint | null }> = [
+      ...Array.from({ length: padCount }, () => ({ pt: null })),
+      ...slice.map((pt) => ({ pt }))
+    ]
+    const d = padded.map((x) => safeNum(x.pt?.downBps))
+    const u = padded.map((x) => safeNum(x.pt?.upBps))
+    const maxVal = Math.max(SPARKLINE_MIN_SCALE, ...d, ...u) * 1.15
+    const minY = 8
+    const maxY = height - 4
+    const plotH = Math.max(1, maxY - minY)
+    const safeMax = Math.max(SPARKLINE_MIN_SCALE, maxVal)
+
+    const bucketMode = slice.some(
+      (p) => typeof p.uploadBytes === 'number' || typeof p.downloadBytes === 'number'
+    )
+    let cumDown = 0
+    let cumUp = 0
+    let prevTs: number | null = null
+    const defaultDt = timeWindow === '1h' ? 60 : 1
+
+    const computedSamples = padded.map(({ pt }) => {
+      if (!pt) {
+        return {
+          tsMs: 0,
+          label: '等待采样',
+          upBps: 0,
+          downBps: 0,
+          sampleUpBytes: 0,
+          sampleDownBytes: 0,
+          cumUpBytes: cumUp,
+          cumDownBytes: cumDown,
+          isPadding: true
+        }
+      }
+      const cleanUpBps = safeNum(pt.upBps)
+      const cleanDownBps = safeNum(pt.downBps)
+      let sampleUp = 0
+      let sampleDown = 0
+      if (bucketMode) {
+        sampleUp = safeNum(pt.uploadBytes)
+        sampleDown = safeNum(pt.downloadBytes)
+      } else {
+        const dtSec =
+          prevTs !== null && pt.tsMs > prevTs
+            ? Math.max(0.5, Math.min(120, (pt.tsMs - prevTs) / 1000))
+            : defaultDt
+        sampleUp = Math.round(cleanUpBps * dtSec)
+        sampleDown = Math.round(cleanDownBps * dtSec)
+      }
+      prevTs = pt.tsMs > 0 ? pt.tsMs : prevTs
+      cumUp += sampleUp
+      cumDown += sampleDown
+      return {
+        tsMs: pt.tsMs,
+        label: pt.label ?? formatClockTime(pt.tsMs),
+        upBps: cleanUpBps,
+        downBps: cleanDownBps,
+        sampleUpBytes: sampleUp,
+        sampleDownBytes: sampleDown,
+        cumUpBytes: cumUp,
+        cumDownBytes: cumDown,
+        isPadding: false
+      }
+    })
+
+    const dCoords = d.map((val, idx) => ({
+      xPct: (idx / Math.max(1, d.length - 1)) * 100,
+      yPct: (clampY(maxY - Math.max(0, Math.min(1, val / safeMax)) * plotH, minY, maxY) / height) * 100
+    }))
+    const uCoords = u.map((val, idx) => ({
+      xPct: (idx / Math.max(1, u.length - 1)) * 100,
+      yPct: (clampY(maxY - Math.max(0, Math.min(1, val / safeMax)) * plotH, minY, maxY) / height) * 100
+    }))
+
     return {
-      downCurve: buildCatmullRomPaths(d, width, height, m, 8, 4, pointCap),
-      upCurve: buildCatmullRomPaths(u, width, height, m, 8, 4, pointCap)
+      downCurve: buildCatmullRomPaths(d, width, height, maxVal, 8, 4, cap),
+      upCurve: buildCatmullRomPaths(u, width, height, maxVal, 8, 4, cap),
+      samples: computedSamples,
+      downCoords: dCoords,
+      upCoords: uCoords,
+      isBucketMode: bucketMode
     }
-  }, [points, pointCap])
+  }, [points, pointCap, timeWindow])
+
+  const handleMove = useCallback(
+    (clientX: number, clientY: number) => {
+      if (samples.length === 0) return
+      const el = wrapRef.current
+      const rect = el?.getBoundingClientRect()
+      const boxW = rect && rect.width > 0 ? rect.width : width
+      const boxH = rect && rect.height > 0 ? rect.height : height
+      const relX = Math.max(0, Math.min(boxW, rect && rect.width > 0 ? clientX - rect.left : clientX))
+      const relY = Math.max(0, Math.min(boxH, rect && rect.height > 0 ? clientY - rect.top : clientY))
+      const ratio = Math.max(0, Math.min(1, relX / Math.max(1, boxW)))
+      const idx = Math.min(samples.length - 1, Math.max(0, Math.round(ratio * (samples.length - 1))))
+      setHoverIdx(idx)
+      setHoverMeta({ relX, relY, boxW, boxH })
+    },
+    [samples.length]
+  )
+
+  const hovered = hoverIdx !== null ? samples[hoverIdx] : null
+  const hoveredDown = hoverIdx !== null ? downCoords[hoverIdx] : null
+  const hoveredUp = hoverIdx !== null ? upCoords[hoverIdx] : null
+  const tooltipStyle = (() => {
+    if (!hovered) return undefined
+    const tipRect = tooltipRef.current?.getBoundingClientRect()
+    const tipW = tipRect && tipRect.width > 0 ? tipRect.width : 196
+    const tipH = tipRect && tipRect.height > 0 ? tipRect.height : 128
+    const rawLeft =
+      hoverMeta.relX + 14 + tipW <= hoverMeta.boxW - 6
+        ? hoverMeta.relX + 14
+        : hoverMeta.relX - tipW - 14
+    const clampedLeft = Math.max(6, Math.min(Math.max(6, hoverMeta.boxW - tipW - 6), rawLeft))
+    const clampedTop = Math.max(6, Math.min(Math.max(6, hoverMeta.boxH - tipH - 6), hoverMeta.relY - tipH / 2))
+    return {
+      background: 'color-mix(in srgb, var(--popover-surface) 85%, transparent)',
+      left: `${clampedLeft}px`,
+      top: `${clampedTop}px`
+    }
+  })()
 
   return (
-    <div data-testid="overview-live-chart" className="flex-1 min-h-[188px] flex flex-col rounded-xl border bg-[var(--surface-2)]/65 px-2.5 py-2 overflow-hidden">
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        preserveAspectRatio="none"
-        className="w-full flex-1 min-h-[172px] block"
-        aria-label="实时速率走势图"
-      >
-        <defs>
-          <linearGradient id={`grad-down-${uid}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--brand)" stopOpacity="0.28" />
-            <stop offset="100%" stopColor="var(--brand)" stopOpacity="0.02" />
-          </linearGradient>
-          <linearGradient id={`grad-up-${uid}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--amber)" stopOpacity="0.24" />
-            <stop offset="100%" stopColor="var(--amber)" stopOpacity="0.02" />
-          </linearGradient>
-        </defs>
+    <div
+      ref={wrapRef}
+      data-testid="overview-live-chart"
+      data-reorder-ignore="true"
+      onMouseMove={(e) => handleMove(e.clientX, e.clientY)}
+      onMouseLeave={() => setHoverIdx(null)}
+      className="relative flex-1 min-h-[188px] flex flex-col rounded-xl border bg-[var(--surface-2)]/65 px-2.5 py-2 overflow-hidden select-none cursor-crosshair"
+    >
+      <div className="relative flex-1 min-h-[172px] w-full">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          preserveAspectRatio="none"
+          className="w-full h-full min-h-[172px] block"
+          aria-label="实时速率走势图"
+        >
+          <defs>
+            <linearGradient id={`grad-down-${uid}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--brand)" stopOpacity="0.28" />
+              <stop offset="100%" stopColor="var(--brand)" stopOpacity="0.02" />
+            </linearGradient>
+            <linearGradient id={`grad-up-${uid}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--amber)" stopOpacity="0.24" />
+              <stop offset="100%" stopColor="var(--amber)" stopOpacity="0.02" />
+            </linearGradient>
+          </defs>
 
-        {[0.25, 0.5, 0.75].map((ratio) => {
-          const y = 8 + (height - 12) * ratio
-          return (
-            <line
-              key={ratio}
-              x1={0}
-              y1={y}
-              x2={width}
-              y2={y}
-              stroke="var(--line)"
-              strokeDasharray="3 3"
+          {[0.25, 0.5, 0.75].map((ratio) => {
+            const y = 8 + (height - 12) * ratio
+            return (
+              <line
+                key={ratio}
+                x1={0}
+                y1={y}
+                x2={width}
+                y2={y}
+                stroke="var(--line)"
+                strokeDasharray="3 3"
+              />
+            )
+          })}
+
+          {downCurve.areaPath && <path d={downCurve.areaPath} fill={`url(#grad-down-${uid})`} />}
+          {upCurve.areaPath && <path d={upCurve.areaPath} fill={`url(#grad-up-${uid})`} />}
+          {downCurve.linePath && (
+            <path
+              d={downCurve.linePath}
+              fill="none"
+              stroke="var(--brand)"
+              strokeWidth="2.2"
+              strokeLinecap="round"
             />
-          )
-        })}
+          )}
+          {upCurve.linePath && (
+            <path
+              d={upCurve.linePath}
+              fill="none"
+              stroke="var(--amber)"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+            />
+          )}
+        </svg>
 
-        {downCurve.areaPath && <path d={downCurve.areaPath} fill={`url(#grad-down-${uid})`} />}
-        {upCurve.areaPath && <path d={upCurve.areaPath} fill={`url(#grad-up-${uid})`} />}
-        {downCurve.linePath && (
-          <path
-            d={downCurve.linePath}
-            fill="none"
-            stroke="var(--brand)"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-          />
+        {hovered && hoveredDown && hoveredUp && (
+          <>
+            <div
+              className="pointer-events-none absolute inset-y-0 w-px border-l border-dashed border-[var(--line-strong)]"
+              style={{ left: `${hoveredDown.xPct}%` }}
+              aria-hidden="true"
+            />
+            <span
+              className="pointer-events-none absolute w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--brand)] border-2 border-white shadow-xs"
+              style={{ left: `${hoveredDown.xPct}%`, top: `${hoveredDown.yPct}%` }}
+              aria-hidden="true"
+            />
+            <span
+              className="pointer-events-none absolute w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--amber)] border-2 border-white shadow-xs"
+              style={{ left: `${hoveredUp.xPct}%`, top: `${hoveredUp.yPct}%` }}
+              aria-hidden="true"
+            />
+          </>
         )}
-        {upCurve.linePath && (
-          <path
-            d={upCurve.linePath}
-            fill="none"
-            stroke="var(--amber)"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-          />
-        )}
-      </svg>
+      </div>
+
+      {hovered && (
+        <div
+          ref={tooltipRef}
+          data-testid="overview-live-chart-tooltip"
+          style={tooltipStyle}
+          className="pointer-events-none absolute z-20 min-w-[172px] max-w-[232px] rounded-xl border border-[var(--line-strong)]/80 px-2.5 py-2 text-[11px] tabular-nums shadow-lg backdrop-blur-md space-y-1"
+        >
+          <div className="flex items-center justify-between gap-2 text-[10px]">
+            <span className="font-mono font-semibold text-[var(--ink)]">{hovered.label}</span>
+            <span className="text-[var(--muted)]">{isBucketMode ? '时段 / 累计' : '窗口累计'}</span>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[var(--muted)]">↓ 下载速率</span>
+            <span className="font-mono font-semibold text-[var(--brand-text)]">
+              {formatSpeed(hovered.downBps)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[var(--muted)]">↑ 上传速率</span>
+            <span className="font-mono font-semibold text-[var(--amber-ink)]">
+              {formatSpeed(hovered.upBps)}
+            </span>
+          </div>
+          <div className="pt-1 border-t border-[var(--line)]/70 space-y-0.5 text-[10px]">
+            {isBucketMode ? (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--muted)]">时段流量</span>
+                  <span className="font-mono text-[var(--ink-2)]">
+                    ↓ {formatBytes(hovered.sampleDownBytes)} · ↑ {formatBytes(hovered.sampleUpBytes)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--muted)]">累计流量</span>
+                  <span className="font-mono font-medium text-[var(--ink)]">
+                    {formatBytes(hovered.cumDownBytes + hovered.cumUpBytes)}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--muted)]">流量 ↓ / ↑</span>
+                  <span className="font-mono text-[var(--ink-2)]">
+                    {formatBytes(hovered.cumDownBytes)} / {formatBytes(hovered.cumUpBytes)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--muted)]">累计合计</span>
+                  <span className="font-mono font-medium text-[var(--ink)]">
+                    {formatBytes(hovered.cumDownBytes + hovered.cumUpBytes)}
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -299,18 +536,28 @@ function RealtimeSparkline({
 function aiChipTone(check: AiServiceCheck) {
   if (check.status === 'available') {
     return {
-      box: 'bg-[var(--green-bg)] border-[var(--green)]/35 text-[var(--green-ink)]',
+      box: 'bg-[var(--surface-2)]/75 border-[var(--green)]/35',
+      badge: 'bg-[var(--green-bg)] text-[var(--green-ink)] border-[var(--green)]/30',
       icon: '✓'
     }
   }
   if (check.status === 'restricted') {
     return {
-      box: 'bg-[var(--red-bg)] border-[var(--red)]/35 text-[var(--red-ink)]',
+      box: 'bg-[var(--surface-2)]/75 border-[var(--red)]/35',
+      badge: 'bg-[var(--red-bg)] text-[var(--red-ink)] border-[var(--red)]/30',
       icon: '✗'
     }
   }
+  if (check.status === 'error') {
+    return {
+      box: 'bg-[var(--surface-2)]/75 border-[var(--amber)]/35',
+      badge: 'bg-[var(--amber-bg)] text-[var(--amber-ink)] border-[var(--amber)]/30',
+      icon: '!'
+    }
+  }
   return {
-    box: 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--muted)]',
+    box: 'bg-[var(--surface-2)]/75 border-[var(--line)]',
+    badge: 'bg-[var(--surface)] text-[var(--muted)] border-[var(--line)]',
     icon: '?'
   }
 }
@@ -324,6 +571,7 @@ export function formatAiRegionLabel(check: AiServiceCheck): string {
 }
 
 export function DashboardPage() {
+  const { openContextMenu } = useContextMenu()
   const {
     settings,
     settingsSaving,
@@ -359,6 +607,7 @@ export function DashboardPage() {
     disabled: false,
     holdMs: layoutEditMode ? 0 : 240,
     slopPx: 6,
+    ignoreInteractiveChildren: true,
     onReorder: (next) => {
       const visibleOnly = next.filter((id) => widgetSet.has(id))
       void patchAdvanced({ dashboardWidgets: visibleOnly }).catch(() => undefined)
@@ -391,7 +640,7 @@ export function DashboardPage() {
     initialCoreRunning ? 'proxy' : 'all_physical'
   )
   const [telemetryWindow, setTelemetryWindow] = useState<LiveTimeWindow>('30s')
-  const [rangePoints, setRangePoints] = useState<TelemetrySpeedPoint[]>([])
+  const [rangePoints, setRangePoints] = useState<DashboardSparklinePoint[]>([])
   const [coreBusy, setCoreBusy] = useState(false)
   const [probePref, setProbePref] = useState<ProbeRoutePref>('auto')
   const [selectedQuickGroup, setSelectedQuickGroup] = useState<string>(
@@ -400,7 +649,7 @@ export function DashboardPage() {
   useEffect(() => {
     setSelectedQuickGroup(adv.dashboardQuickGroup)
   }, [adv.dashboardQuickGroup])
-  const [pingingNode, setPingingNode] = useState<string | null>(null)
+  const { testingNodes: inlineTestingNodes, testingGroups: inlineTestingGroups, delayOverrides: inlineDelayOverrides, testNode: inlineTestNode, testGroup: inlineTestGroup } = useNodeDelayActions()
   const [maskIp, setMaskIp] = useState(false)
   const [copiedIp, setCopiedIp] = useState(false)
   const [egressReport, setEgressReport] = useState<EgressAiProbeReport | null>(() =>
@@ -596,11 +845,21 @@ export function DashboardPage() {
     (nodeNames: string[]): CSelectOption[] =>
       nodeNames.map((n) => {
         const d = proxies.nodes[n]
-        const badge =
-          d?.delay && d.delay > 0 ? `${d.delay}ms` : d?.delay === 0 ? '超时' : d?.proxyType || undefined
-        return { value: n, label: n, badge }
+        const delay = inlineDelayOverrides[n] ?? d?.delay
+        const badge = formatNodeDelayBadge(delay, d?.proxyType)
+        const badgeTone = getNodeDelayBadgeTone(delay)
+        const testable = isNodeDelayTestable(n)
+        return {
+          value: n,
+          label: n,
+          badge,
+          badgeTone,
+          actionTitle: `测速 ${n}`,
+          actionBusy: Boolean(inlineTestingNodes[n]),
+          onAction: testable ? () => void inlineTestNode(n) : undefined
+        }
       }),
-    [proxies.nodes]
+    [inlineDelayOverrides, inlineTestNode, inlineTestingNodes, proxies.nodes]
   )
 
   const handleQuickSelectNode = async (
@@ -618,20 +877,6 @@ export function DashboardPage() {
       notify('ok', `${groupName} 已切换至 ${nodeName}`)
     } catch {
       // selectProxyNode already surfaces error toast and rolls back state
-    }
-  }
-
-  const handlePingNode = async (nodeName: string) => {
-    if (!nodeName) return
-    setPingingNode(nodeName)
-    try {
-      const ms = await api.testProxyDelay(nodeName)
-      await refreshProxies().catch(() => undefined)
-      notify(ms > 0 ? 'ok' : 'info', ms > 0 ? `${nodeName} 延迟 ${ms} ms` : `${nodeName} 测速超时`)
-    } catch (e) {
-      notify('err', String(e))
-    } finally {
-      setPingingNode(null)
     }
   }
 
@@ -788,7 +1033,10 @@ export function DashboardPage() {
             return {
               tsMs: b.startHourEpoch * 3_600_000,
               upBps: Math.round(b.uploadBytes / divisor),
-              downBps: Math.round(b.downloadBytes / divisor)
+              downBps: Math.round(b.downloadBytes / divisor),
+              uploadBytes: b.uploadBytes,
+              downloadBytes: b.downloadBytes,
+              label: b.label
             }
           })
         )
@@ -993,7 +1241,68 @@ export function DashboardPage() {
 
     if (id === 'route_entry') {
       return (
-        <section key={id} {...dragProps} className={`sx-card p-4 h-full flex flex-col justify-between gap-3 ${dragCls}`} data-testid="widget-route-entry">
+        <section
+          key={id}
+          {...dragProps}
+          className={`sx-card p-4 h-full flex flex-col justify-between gap-3 ${dragCls}`}
+          data-testid="widget-route-entry"
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              { kind: 'label', id: 'ctx-route-hdr', label: '卡片 · 路由与入口' },
+              {
+                id: 'ctx-route-ping',
+                label: '测速当前节点',
+                icon: <Zap className="w-3.5 h-3.5" />,
+                disabled: !activeQuickGroupObj?.now,
+                onSelect: () => {
+                  if (activeQuickGroupObj?.now) void inlineTestNode(activeQuickGroupObj.now)
+                }
+              },
+              {
+                id: 'ctx-route-ping-all',
+                label: '测速当前策略组全部节点',
+                disabled: !activeQuickGroupObj,
+                onSelect: () => {
+                  if (activeQuickGroupObj) {
+                    void inlineTestGroup(activeQuickGroupObj.name, activeQuickGroupObj.all)
+                  }
+                }
+              },
+              {
+                id: 'ctx-route-copy-node',
+                label: '复制当前节点名称',
+                icon: <Copy className="w-3.5 h-3.5" />,
+                disabled: !displayActiveNode,
+                onSelect: () => {
+                  if (displayActiveNode) {
+                    void copyTextWithFallback(displayActiveNode).then((ok) => {
+                      if (ok) notify('ok', '已复制当前节点名称')
+                    })
+                  }
+                }
+              },
+              { kind: 'separator', id: 'ctx-route-sep' },
+              ...(['rule', 'global', 'direct'] as const).map((m) => ({
+                id: `ctx-route-mode-${m}`,
+                label: m === 'rule' ? '切换为规则模式' : m === 'global' ? '切换为全局模式' : '切换为直连模式',
+                checked: settings.proxyMode === m,
+                onSelect: () => {
+                  void patchSettings({ proxyMode: m }).catch(() => undefined)
+                }
+              })),
+              { kind: 'separator', id: 'ctx-route-sep2' },
+              {
+                id: 'ctx-route-hide',
+                label: '隐藏此卡片',
+                onSelect: () => {
+                  void patchAdvanced({
+                    dashboardWidgets: widgetOrder.filter((w) => w !== 'route_entry')
+                  }).catch(() => undefined)
+                }
+              }
+            ])
+          }}
+        >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     <span className="w-8 h-8 rounded-xl bg-[var(--brand-soft)] text-[var(--brand)] flex items-center justify-center">
@@ -1036,54 +1345,116 @@ export function DashboardPage() {
                         <span>快速切换策略组与节点</span>
                         {(() => {
                           const delay = activeQuickGroupObj.now
-                            ? proxies.nodes[activeQuickGroupObj.now]?.delay
+                            ? (inlineDelayOverrides[activeQuickGroupObj.now] ??
+                              proxies.nodes[activeQuickGroupObj.now]?.delay)
                             : null
                           if (delay === 0) {
-                            return <span className="font-mono text-[var(--red-ink)] num">超时</span>
+                            return <span className={`font-mono num ${getNodeDelayTextClass(delay)}`}>超时</span>
                           }
                           if (delay && delay > 0) {
-                            const cls =
-                              delay <= 150
-                                ? 'text-[var(--green-ink)]'
-                                : delay <= 250
-                                  ? 'text-[var(--amber-ink)]'
-                                  : 'text-[var(--red-ink)]'
-                            return <span className={`font-mono num ${cls}`}>{delay} ms</span>
+                            return (
+                              <span className={`font-mono num ${getNodeDelayTextClass(delay)}`}>
+                                {delay} ms
+                              </span>
+                            )
                           }
                           return null
                         })()}
                       </div>
-                      <div className="flex items-center gap-2">
-                        <div className="w-[38%] min-w-[104px] max-w-[148px] shrink-0">
-                          <CSelect
-                            value={activeQuickGroupObj.name}
-                            options={quickGroupOptions}
-                            ariaLabel="概览策略组"
-                            testId="overview-group-select"
-                            onChange={handleSelectQuickGroup}
-                          />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <CSelect
-                            value={activeQuickGroupObj.now}
-                            options={buildNodeOptions(activeQuickGroupObj.all)}
-                            searchable
-                            ariaLabel="概览出站节点"
-                            testId="overview-node-select"
-                            onChange={(nextNode) =>
-                              void handleQuickSelectNode(activeQuickGroupObj.name, nextNode, true)
-                            }
-                          />
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 flex-1 min-w-0">
+                          <div className="min-w-0">
+                            <CSelect
+                              value={activeQuickGroupObj.name}
+                              options={quickGroupOptions}
+                              inferFlags
+                              wrapLabels
+                              minMenuWidth={240}
+                              ariaLabel="概览策略组"
+                              testId="overview-group-select"
+                              onChange={handleSelectQuickGroup}
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <CSelect
+                              value={activeQuickGroupObj.now}
+                              options={buildNodeOptions(activeQuickGroupObj.all)}
+                              searchable
+                              inferFlags
+                              mergeActionIntoBadge
+                              wrapLabels
+                              minMenuWidth={300}
+                              onOpenChange={(isOpen) => {
+                                if (isOpen) {
+                                  void inlineTestGroup(
+                                    activeQuickGroupObj.name,
+                                    activeQuickGroupObj.all,
+                                    { silent: true, autoOpenCooldownMs: 2500 }
+                                  )
+                                }
+                              }}
+                              headerAction={
+                                <button
+                                  type="button"
+                                  className="sx-btn-sm px-2"
+                                  data-testid="dashboard-node-dropdown-test-all"
+                                  aria-label="全部测速"
+                                  title={
+                                    inlineTestingGroups[activeQuickGroupObj.name]
+                                      ? '测速中...'
+                                      : '全部测速'
+                                  }
+                                  disabled={Boolean(inlineTestingGroups[activeQuickGroupObj.name])}
+                                  onMouseDown={(e) => e.preventDefault()}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    void inlineTestGroup(
+                                      activeQuickGroupObj.name,
+                                      activeQuickGroupObj.all
+                                    )
+                                  }}
+                                >
+                                  <Zap
+                                    className={`w-3.5 h-3.5 ${
+                                      inlineTestingGroups[activeQuickGroupObj.name]
+                                        ? 'animate-pulse text-[var(--brand-text)]'
+                                        : ''
+                                    }`}
+                                  />
+                                </button>
+                              }
+                              ariaLabel="概览出站节点"
+                              testId="overview-node-select"
+                              onChange={(nextNode) =>
+                                void handleQuickSelectNode(activeQuickGroupObj.name, nextNode, true)
+                              }
+                            />
+                          </div>
                         </div>
                         <button
                           type="button"
-                          disabled={!activeQuickGroupObj.now || pingingNode !== null}
-                          onClick={() => void handlePingNode(activeQuickGroupObj.now)}
+                          data-testid="dashboard-group-concurrent-test-btn"
+                          disabled={
+                            !activeQuickGroupObj ||
+                            Boolean(inlineTestingGroups[activeQuickGroupObj.name])
+                          }
+                          onClick={() =>
+                            void inlineTestGroup(
+                              activeQuickGroupObj.name,
+                              activeQuickGroupObj.all
+                            )
+                          }
                           className="sx-btn px-2.5 shrink-0"
-                          aria-label="测速当前节点"
-                          title="测速当前节点"
+                          aria-label="并发测速当前策略组"
+                          title="并发测速当前策略组全部节点"
                         >
-                          <Zap className={`w-3.5 h-3.5 ${pingingNode === activeQuickGroupObj.now ? 'animate-pulse text-[var(--brand-text)]' : ''}`} />
+                          <Zap
+                            className={`w-3.5 h-3.5 ${
+                              inlineTestingGroups[activeQuickGroupObj.name]
+                                ? 'animate-pulse text-[var(--brand-text)]'
+                                : ''
+                            }`}
+                          />
                         </button>
                       </div>
                     </div>
@@ -1093,6 +1464,7 @@ export function DashboardPage() {
                     <div
                       role="button"
                       tabIndex={0}
+                      data-testid="overview-current-profile-row"
                       onClick={() => setPage('profiles')}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
@@ -1100,33 +1472,35 @@ export function DashboardPage() {
                           setPage('profiles')
                         }
                       }}
-                      className="rounded-xl border bg-[var(--surface-2)]/70 hover:bg-[var(--surface-2)] px-3.5 py-2.5 flex items-start justify-between gap-3 cursor-pointer transition-colors"
+                      className="min-h-[42px] rounded-xl border bg-[var(--surface-2)]/70 hover:bg-[var(--surface-2)] px-3.5 py-2 flex items-center justify-between gap-3 cursor-pointer transition-colors text-xs min-w-0"
                     >
-                      <span className="text-xs font-medium text-[var(--ink-2)] shrink-0 pt-0.5">
+                      <span className="shrink-0 whitespace-nowrap text-[var(--ink-2)] font-medium">
                         当前配置
                       </span>
-                      <div className="flex flex-col items-end gap-1 text-xs min-w-0 flex-1 text-right">
-                        <div className="flex items-center justify-end gap-1.5 min-w-0 max-w-full">
-                          <span
-                            className="font-medium text-[var(--ink)] max-w-[160px] truncate"
-                            title={activeProfile?.name ?? '未激活订阅'}
-                          >
-                            <FlagText text={activeProfile?.name ?? '未激活订阅'} inferMissingFlag size="xs" />
+                      <div className="flex items-center justify-end gap-2 min-w-0 flex-1 overflow-hidden">
+                        <span
+                          className="font-semibold text-[var(--ink)] truncate max-w-[36%]"
+                          title={activeProfile?.name ?? '未激活订阅'}
+                        >
+                          <FlagText text={activeProfile?.name ?? '未激活订阅'} inferMissingFlag size="xs" />
+                        </span>
+                        {activeProfile && profileTotalBytes > 0 && (
+                          <span className="inline-flex items-center leading-none text-[10px] font-mono num px-1.5 py-0.5 rounded-md bg-[var(--green-bg)] text-[var(--green-ink)] shrink-0 whitespace-nowrap">
+                            剩余 {formatQuotaGigabytes(quotaRemainBytes)} /{' '}
+                            {formatQuotaGigabytes(profileTotalBytes)}
                           </span>
-                          {activeProfile && profileTotalBytes > 0 && (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--green-bg)] text-[var(--green-ink)] font-mono num text-[10px] shrink-0">
-                              剩余 {formatQuotaGigabytes(quotaRemainBytes)} /{' '}
-                              {formatQuotaGigabytes(profileTotalBytes)}
-                            </span>
-                          )}
-                        </div>
+                        )}
                         {displayActiveNode && (
-                          <span
-                            data-testid="overview-active-node-name"
-                            className="text-[var(--brand-text)] font-medium break-words max-w-full leading-snug"
-                          >
-                            <FlagText text={displayActiveNode} inferMissingFlag size="xs" />
-                          </span>
+                          <>
+                            <span className="text-[var(--line-strong)] shrink-0" aria-hidden="true">|</span>
+                            <span
+                              data-testid="overview-active-node-name"
+                              title={displayActiveNode}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-2)] truncate min-w-0"
+                            >
+                              <FlagText text={displayActiveNode} inferMissingFlag size="xs" />
+                            </span>
+                          </>
                         )}
                       </div>
                     </div>
@@ -1185,7 +1559,29 @@ export function DashboardPage() {
     if (id === 'proxy_quick_switch') {
       const topGroups = orderQuickSwitchGroups(selectorGroups, proxies.nodes).slice(0, 4)
       return (
-        <section key={id} {...dragProps} className={`sx-card p-4 h-full flex flex-col justify-between gap-3 ${dragCls}`} data-testid="widget-proxy-quick-switch">
+        <section
+          key={id}
+          {...dragProps}
+          className={`sx-card p-4 h-full flex flex-col justify-between gap-3 ${dragCls}`}
+          data-testid="widget-proxy-quick-switch"
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              { kind: 'label', id: 'ctx-pqs-hdr', label: '卡片 · 代理组速览' },
+              { id: 'ctx-pqs-proxies', label: '前往全部代理组', onSelect: () => setPage('proxies') },
+              { id: 'ctx-pqs-chains', label: '前往链式代理', onSelect: () => setPage('chains') },
+              { kind: 'separator', id: 'ctx-pqs-sep' },
+              {
+                id: 'ctx-pqs-hide',
+                label: '隐藏此卡片',
+                onSelect: () => {
+                  void patchAdvanced({
+                    dashboardWidgets: widgetOrder.filter((w) => w !== 'proxy_quick_switch')
+                  }).catch(() => undefined)
+                }
+              }
+            ])
+          }}
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <span className="w-8 h-8 rounded-xl bg-[var(--brand-soft)] text-[var(--brand)] flex items-center justify-center">
@@ -1211,19 +1607,11 @@ export function DashboardPage() {
                 return (
                   <div key={g.name} className="sx-card-subtle p-2.5 space-y-1.5">
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-semibold text-[var(--ink)] truncate">{g.name}</span>
+                      <span className="text-xs font-semibold text-[var(--ink)] truncate">
+                        <FlagText text={g.name} inferMissingFlag size="xs" />
+                      </span>
                       <span
-                        className={`text-[10px] font-mono num shrink-0 ${
-                          nowDelay === 0
-                            ? 'text-[var(--red-ink)]'
-                            : nowDelay && nowDelay > 250
-                              ? 'text-[var(--red-ink)]'
-                              : nowDelay && nowDelay > 150
-                                ? 'text-[var(--amber-ink)]'
-                                : nowDelay && nowDelay > 0
-                                  ? 'text-[var(--green-ink)]'
-                                  : 'text-[var(--muted)]'
-                        }`}
+                        className={`text-[10px] font-mono num shrink-0 ${getNodeDelayTextClass(nowDelay)}`}
                       >
                         {nowDelay === 0
                           ? '超时'
@@ -1236,6 +1624,40 @@ export function DashboardPage() {
                       value={g.now}
                       options={buildNodeOptions(g.all)}
                       searchable
+                      inferFlags
+                      mergeActionIntoBadge
+                      wrapLabels
+                      minMenuWidth={300}
+                      onOpenChange={(isOpen) => {
+                        if (isOpen) {
+                          void inlineTestGroup(g.name, g.all, {
+                            silent: true,
+                            autoOpenCooldownMs: 2500
+                          })
+                        }
+                      }}
+                      headerAction={
+                        <button
+                          type="button"
+                          className="sx-btn-sm px-2"
+                          aria-label="全部测速"
+                          title={inlineTestingGroups[g.name] ? '测速中...' : '全部测速'}
+                          disabled={Boolean(inlineTestingGroups[g.name])}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void inlineTestGroup(g.name, g.all)
+                          }}
+                        >
+                          <Zap
+                            className={`w-3.5 h-3.5 ${
+                              inlineTestingGroups[g.name]
+                                ? 'animate-pulse text-[var(--brand-text)]'
+                                : ''
+                            }`}
+                          />
+                        </button>
+                      }
                       ariaLabel={`切换 ${g.name} 节点`}
                       onChange={(next) => void handleQuickSelectNode(g.name, next)}
                     />
@@ -1251,7 +1673,40 @@ export function DashboardPage() {
     if (id === 'live_status') {
       const activeNicCount = (telemetry?.nics ?? []).filter((n) => n.connected).length
       return (
-        <section key={id} {...dragProps} className={`sx-card p-4 h-full flex flex-col gap-2.5 ${dragCls}`} data-testid="widget-live-status">
+        <section
+          key={id}
+          {...dragProps}
+          className={`sx-card p-4 h-full flex flex-col gap-2.5 ${dragCls}`}
+          data-testid="widget-live-status"
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              { kind: 'label', id: 'ctx-live-hdr', label: '卡片 · 实时状态' },
+              ...([
+                { value: '30s', label: '窗口：30秒' },
+                { value: '5m', label: '窗口：5分钟' },
+                { value: '1h', label: '窗口：1小时' },
+                { value: 'today', label: '窗口：今天' }
+              ] as const).map((opt) => ({
+                id: `ctx-live-win-${opt.value}`,
+                label: opt.label,
+                checked: telemetryWindow === opt.value,
+                onSelect: () => setTelemetryWindow(opt.value)
+              })),
+              { kind: 'separator', id: 'ctx-live-sep' },
+              { id: 'ctx-live-traffic', label: '前往流量统计', onSelect: () => setPage('traffic') },
+              { id: 'ctx-live-conn', label: '前往实时连接', onSelect: () => setPage('connections') },
+              {
+                id: 'ctx-live-hide',
+                label: '隐藏此卡片',
+                onSelect: () => {
+                  void patchAdvanced({
+                    dashboardWidgets: widgetOrder.filter((w) => w !== 'live_status')
+                  }).catch(() => undefined)
+                }
+              }
+            ])
+          }}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 shrink-0">
               <span className="w-8 h-8 rounded-xl bg-[var(--secondary-soft)] text-[var(--secondary)] flex items-center justify-center shrink-0">
@@ -1334,7 +1789,11 @@ export function DashboardPage() {
           </div>
 
           <div className="flex-1 flex flex-col min-h-[188px]">
-            <RealtimeSparkline points={activeChartPoints} pointCap={activePointCap} />
+            <RealtimeSparkline
+              points={activeChartPoints}
+              pointCap={activePointCap}
+              timeWindow={telemetryWindow}
+            />
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums text-[var(--muted)]" data-reorder-ignore="true">
@@ -1357,7 +1816,51 @@ export function DashboardPage() {
 
     if (id === 'core_guard') {
       return (
-        <section key={id} {...dragProps} className={`sx-card p-4 h-full flex flex-col justify-between gap-3 ${dragCls}`} data-testid="widget-core-guard">
+        <section
+          key={id}
+          {...dragProps}
+          className={`sx-card p-4 h-full flex flex-col justify-between gap-3 ${dragCls}`}
+          data-testid="widget-core-guard"
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              { kind: 'label', id: 'ctx-guard-hdr', label: '卡片 · 内核与防护' },
+              {
+                id: 'ctx-guard-core',
+                label: isCoreRunning ? '停止托管内核' : '启动托管内核',
+                icon: isCoreRunning ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />,
+                disabled: coreBusy,
+                onSelect: () => void handleToggleCore()
+              },
+              {
+                id: 'ctx-guard-dns',
+                label: settings.dnsEnhancedMode === 'fake-ip' ? '切换 DNS 为 Redir-Host' : '切换 DNS 为 Fake-IP',
+                onSelect: () => {
+                  void patchSettings({
+                    dnsEnhancedMode: settings.dnsEnhancedMode === 'fake-ip' ? 'redir-host' : 'fake-ip'
+                  }).catch(() => undefined)
+                }
+              },
+              {
+                id: 'ctx-guard-ipv6',
+                label: !adv.ipv6 ? '放行 IPv6' : '开启 IPv6 泄漏阻断',
+                onSelect: () => {
+                  void patchAdvanced({ ipv6: !adv.ipv6 }).catch(() => undefined)
+                }
+              },
+              { kind: 'separator', id: 'ctx-guard-sep' },
+              { id: 'ctx-guard-logs', label: '查看运行日志', onSelect: () => setPage('logs') },
+              {
+                id: 'ctx-guard-hide',
+                label: '隐藏此卡片',
+                onSelect: () => {
+                  void patchAdvanced({
+                    dashboardWidgets: widgetOrder.filter((w) => w !== 'core_guard')
+                  }).catch(() => undefined)
+                }
+              }
+            ])
+          }}
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <span className="w-8 h-8 rounded-xl bg-[var(--green-bg)] text-[var(--green-ink)] flex items-center justify-center">
@@ -1501,7 +2004,53 @@ export function DashboardPage() {
       const showPurityMap = subfieldSet.has('egress_purity_map')
       const showAiBadges = subfieldSet.has('egress_ai_badges')
       return (
-        <section key={id} {...dragProps} className={`sx-card p-4 h-full flex flex-col justify-between gap-3 ${dragCls}`} data-testid="widget-egress-ai">
+        <section
+          key={id}
+          {...dragProps}
+          className={`sx-card p-4 h-full flex flex-col justify-between gap-3 ${dragCls}`}
+          data-testid="widget-egress-ai"
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              { kind: 'label', id: 'ctx-egress-hdr', label: '卡片 · 出口与 AI 探测' },
+              {
+                id: 'ctx-egress-refresh',
+                label: '重新探测出口与 AI',
+                icon: <RefreshCw className="w-3.5 h-3.5" />,
+                disabled: probingEgress,
+                onSelect: () => void runEgressProbe(probePref, true)
+              },
+              {
+                id: 'ctx-egress-copy-ip',
+                label: '复制出口 IP',
+                icon: <Copy className="w-3.5 h-3.5" />,
+                disabled: !activeEgressReport?.ip,
+                onSelect: () => void handleCopyIp()
+              },
+              {
+                id: 'ctx-egress-mask',
+                label: maskIp ? '显示完整出口 IP' : '隐藏出口 IP',
+                icon: maskIp ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />,
+                onSelect: () => setMaskIp((v) => !v)
+              },
+              {
+                id: 'ctx-egress-custom',
+                label: '自定义检测目标',
+                icon: <Plus className="w-3.5 h-3.5" />,
+                onSelect: () => setProbeCustomizerOpen(true)
+              },
+              { kind: 'separator', id: 'ctx-egress-sep' },
+              {
+                id: 'ctx-egress-hide',
+                label: '隐藏此卡片',
+                onSelect: () => {
+                  void patchAdvanced({
+                    dashboardWidgets: widgetOrder.filter((w) => w !== 'egress_ai')
+                  }).catch(() => undefined)
+                }
+              }
+            ])
+          }}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 shrink-0">
               <span className="w-8 h-8 rounded-xl bg-[var(--green-bg)] text-[var(--green-ink)] flex items-center justify-center shrink-0">
@@ -1574,7 +2123,7 @@ export function DashboardPage() {
           )}
 
           {(showIpGeo || showRiskTags || showPurityMap) && (
-            <div className="flex-1 flex flex-col min-h-0" data-reorder-ignore="true">
+            <div className="flex-1 flex flex-col min-h-0">
               {showPurityMap && (activeEgressReport?.ip || (probingEgress && !showIpGeo && !showRiskTags)) ? (
                 <IpPureInspector
                   data={activeEgressReport}
@@ -1596,7 +2145,7 @@ export function DashboardPage() {
                     <div className="min-w-0 space-y-1">
                       <div className="flex items-center gap-2">
                         <span
-                          className="text-xl font-bold tracking-tight text-[var(--ink)] tabular-nums"
+                          className="text-[13px] font-medium font-mono text-[var(--ink)] tabular-nums break-all"
                           data-testid="egress-ip-text"
                         >
                           {probingEgress && !activeEgressReport
@@ -1623,7 +2172,7 @@ export function DashboardPage() {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5 text-xs text-[var(--ink-2)]">
+                      <div className="flex items-center gap-1.5 text-[13px] text-[var(--ink-2)]">
                         <FlagIcon code={activeEgressReport?.countryCode} size="sm" />
                         <span className="truncate">
                           {[
@@ -1725,10 +2274,10 @@ export function DashboardPage() {
                 : aiItems.length === 2
                   ? 'grid-cols-2'
                   : aiItems.length === 3
-                    ? 'grid-cols-2 @[390px]:grid-cols-3'
+                    ? 'grid-cols-2 @[480px]:grid-cols-3'
                     : aiItems.length === 4
-                      ? 'grid-cols-2 @[540px]:grid-cols-4'
-                      : 'grid-cols-2 @[400px]:grid-cols-3 @[540px]:grid-cols-4'
+                      ? 'grid-cols-2 @[560px]:grid-cols-4'
+                      : 'grid-cols-2 @[480px]:grid-cols-3 @[600px]:grid-cols-4'
             return (
               <div className="@container w-full pt-0.5" data-reorder-ignore="true">
                 <div
@@ -1743,18 +2292,49 @@ export function DashboardPage() {
                       <div
                         key={item.service}
                         title={`${item.label}：${item.status}${item.regionInferred ? ' (cdn-cgi 区域推断)' : ' (页面实测)'}${item.detail ? ` · ${item.detail}` : ''}`}
-                        className={`rounded-xl border px-2.5 py-2 flex items-center justify-between gap-1.5 text-xs font-medium min-w-0 ${tone.box}`}
+                        onContextMenu={(e) => {
+                          openContextMenu(e, [
+                            { kind: 'label', id: `ctx-ai-hdr-${item.service}`, label: `服务 · ${item.label}` },
+                            {
+                              id: `ctx-ai-copy-${item.service}`,
+                              label: '复制检测结果',
+                              icon: <Copy className="w-3.5 h-3.5" />,
+                              onSelect: () => {
+                                const text = `${item.label}: ${item.status} (${regionLabel})${item.detail ? ` · ${item.detail}` : ''}`
+                                void copyTextWithFallback(text).then((ok) => {
+                                  if (ok) notify('ok', `已复制 ${item.label} 检测结果`)
+                                })
+                              }
+                            },
+                            {
+                              id: `ctx-ai-reprobe-${item.service}`,
+                              label: '重新探测全部 AI 服务',
+                              icon: <RefreshCw className="w-3.5 h-3.5" />,
+                              disabled: probingEgress,
+                              onSelect: () => void runEgressProbe(probePref, true)
+                            },
+                            {
+                              id: `ctx-ai-custom-${item.service}`,
+                              label: '自定义检测目标',
+                              icon: <Plus className="w-3.5 h-3.5" />,
+                              onSelect: () => setProbeCustomizerOpen(true)
+                            }
+                          ])
+                        }}
+                        className={`rounded-xl border px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-xs min-w-0 ${tone.box}`}
                       >
                         <span className="flex items-center gap-1.5 min-w-0">
                           <ServiceBrandIcon
                             serviceId={item.service}
                             label={item.label}
                             iconUrl={item.iconUrl}
-                            size="xs"
+                            size="sm"
                           />
-                          <span className="truncate">{item.label}</span>
+                          <span className="truncate font-medium text-[var(--ink)]">{item.label}</span>
                         </span>
-                        <span className="shrink-0 font-mono text-[11px] inline-flex items-center gap-1">
+                        <span
+                          className={`shrink-0 font-mono text-[10px] font-medium inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 border leading-none ${tone.badge}`}
+                        >
                           <span>{tone.icon}</span>
                           {item.countryCode && <FlagIcon code={item.countryCode} size="xs" />}
                           <span>{regionLabel}</span>
@@ -1772,7 +2352,30 @@ export function DashboardPage() {
 
     if (id === 'quick_metrics') {
       return (
-        <div key={id} {...dragProps} className={`h-full grid grid-cols-3 gap-3 items-stretch rounded-2xl ${dragCls}`} data-testid="widget-quick-metrics">
+        <div
+          key={id}
+          {...dragProps}
+          className={`h-full grid grid-cols-3 gap-3 items-stretch rounded-2xl ${dragCls}`}
+          data-testid="widget-quick-metrics"
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              { kind: 'label', id: 'ctx-qm-hdr', label: '卡片 · 快捷计数' },
+              { id: 'ctx-qm-proxies', label: '前往代理组', onSelect: () => setPage('proxies') },
+              { id: 'ctx-qm-rules', label: '前往分流规则', onSelect: () => setPage('rules') },
+              { id: 'ctx-qm-profiles', label: '前往订阅配置', onSelect: () => setPage('profiles') },
+              { kind: 'separator', id: 'ctx-qm-sep' },
+              {
+                id: 'ctx-qm-hide',
+                label: '隐藏此卡片',
+                onSelect: () => {
+                  void patchAdvanced({
+                    dashboardWidgets: widgetOrder.filter((w) => w !== 'quick_metrics')
+                  }).catch(() => undefined)
+                }
+              }
+            ])
+          }}
+        >
           <div className="sx-card h-full p-3.5 flex flex-col justify-center gap-3">
             <div className="flex items-center justify-between">
               <span className="w-7 h-7 rounded-lg bg-[var(--brand-soft)] text-[var(--brand-text)] flex items-center justify-center">

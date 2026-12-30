@@ -1,6 +1,7 @@
 import { CornerDownLeft, Search } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { HighlightedText } from './TopbarSearchBox'
 
 export interface CommandPaletteAction {
   id: string
@@ -13,11 +14,12 @@ export interface CommandPaletteAction {
 
 interface CommandPaletteProps {
   open: boolean
+  initialQuery?: string
   actions: CommandPaletteAction[]
   onClose: () => void
 }
 
-export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) {
+export function CommandPalette({ open, initialQuery = '', actions, onClose }: CommandPaletteProps) {
   const listboxId = useId()
   const dialogRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -40,7 +42,7 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
   useEffect(() => {
     if (!open) return
     const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setQuery('')
+    setQuery(initialQuery)
     setActiveIdx(0)
     const timer = window.setTimeout(() => inputRef.current?.focus(), 0)
     return () => {
@@ -49,7 +51,7 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
         prevActive.focus()
       }
     }
-  }, [open])
+  }, [open, initialQuery])
 
   useEffect(() => {
     if (activeIdx >= filtered.length) {
@@ -201,9 +203,11 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
                 >
                   <div className="flex items-center gap-2 min-w-0 flex-1">
                     <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)] shrink-0">
-                      {item.group}
+                      <HighlightedText text={item.group} query={query} />
                     </span>
-                    <span className="truncate font-medium">{item.label}</span>
+                    <span className="truncate font-medium">
+                      <HighlightedText text={item.label} query={query} />
+                    </span>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {item.hint && (

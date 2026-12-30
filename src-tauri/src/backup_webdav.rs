@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -320,6 +320,8 @@ pub fn restore_backup_bundle_with_policy(
         }
     }
     bundle.settings.mihomo_path = existing_settings.mihomo_path;
+    bundle.settings.local_backup_dir = existing_settings.local_backup_dir;
+    bundle.settings.custom_app_icon_path = existing_settings.custom_app_icon_path;
     if force_disable_sysproxy {
         bundle.settings.system_proxy_enabled = false;
         bundle.settings.system_proxy_mode = "off".to_string();
@@ -329,6 +331,8 @@ pub fn restore_backup_bundle_with_policy(
     bundle.settings.advanced.normalize();
     bundle.settings.normalize_engine_mode();
     bundle.settings.normalize_pac_fields();
+    bundle.settings.normalize_r114_fields();
+    bundle.settings.sync_app_default_fields();
     crate::hotkeys::normalize_hotkey_config(&mut bundle.settings.hotkeys);
     bundle.settings.floating_widget_x = bundle
         .settings
@@ -696,26 +700,73 @@ pub fn normalize_webdav_dir_url(
         {
             return Err("WebDAV 备份目录仅允许安全子路径字符".to_string());
         }
-        let joined = format!("{}{}/", base_url.path(), rel_dir);
-        base_url.set_path(&joined);
+        // Avoid double-joining when the user already typed the subdirectory inside `cfg.url`
+        let already_suffix = base_url
+            .path()
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+            .ends_with(&format!("/{}", rel_dir.to_ascii_lowercase()));
+        if !already_suffix {
+            let joined = format!("{}{}/", base_url.path(), rel_dir);
+            base_url.set_path(&joined);
+        }
     }
     Ok(base_url)
 }
 
-fn webdav_client() -> Result<Client, String> {
-    Client::builder()
-        .no_proxy()
+fn webdav_client_for(origin: &Url, proxy_port: Option<u16>) -> Result<Client, String> {
+    let origin_host = origin.host_str().unwrap_or("").to_ascii_lowercase();
+    let origin_scheme = origin.scheme().to_ascii_lowercase();
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 3 {
+            return attempt.error("WebDAV 重定向次数过多");
+        }
+        let next = attempt.url();
+        let next_host = next.host_str().unwrap_or("").to_ascii_lowercase();
+        if next.scheme().eq_ignore_ascii_case(&origin_scheme) && next_host == origin_host {
+            attempt.follow()
+        } else {
+            attempt.error("已阻止跨源或降级 WebDAV 重定向")
+        }
+    });
+    let mut b = Client::builder()
         .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+        .redirect(policy);
+    if let Some(port) = proxy_port.filter(|&p| p >= 1024) {
+        let p = reqwest::Proxy::all(format!("http://127.0.0.1:{}", port))
+            .map_err(|_| "配置 WebDAV 代理失败".to_string())?;
+        b = b.proxy(p);
+    } else {
+        b = b.no_proxy();
+    }
+    b.build()
         .map_err(|_| "创建 WebDAV HTTP 客户端失败".to_string())
 }
 
-/// Parses WebDAV `PROPFIND` XML keeping only non-collection `<prop>` entries belonging to `200` `<propstat>` siblings.
-pub fn parse_propfind_json_files(xml: &str) -> Vec<String> {
+fn percent_decode_segment(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+pub fn parse_propfind_entries(xml: &str) -> Vec<crate::models::WebDavBackupEntry> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
-    let mut files = Vec::new();
+    let mut entries = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
     let mut in_response = false;
@@ -724,13 +775,19 @@ pub fn parse_propfind_json_files(xml: &str) -> Vec<String> {
     let mut in_status = false;
     let mut in_prop = false;
     let mut in_resourcetype = false;
+    let mut in_length = false;
+    let mut in_modified = false;
 
     let mut current_href = String::new();
     let mut current_status = String::new();
+    let mut current_length = String::new();
+    let mut current_modified = String::new();
     let mut current_propstat_ok = false;
     let mut current_propstat_collection = false;
     let mut response_has_ok_prop = false;
     let mut response_is_collection = false;
+    let mut response_length: Option<u64> = None;
+    let mut response_modified: Option<String> = None;
 
     let local_name = |name: &str| -> String {
         name.rsplit(':').next().unwrap_or("").to_ascii_lowercase()
@@ -746,6 +803,8 @@ pub fn parse_propfind_json_files(xml: &str) -> Vec<String> {
                         current_href.clear();
                         response_has_ok_prop = false;
                         response_is_collection = false;
+                        response_length = None;
+                        response_modified = None;
                     }
                     "href" if in_response && !in_propstat => {
                         in_href = true;
@@ -755,6 +814,8 @@ pub fn parse_propfind_json_files(xml: &str) -> Vec<String> {
                         in_propstat = true;
                         current_propstat_ok = false;
                         current_propstat_collection = false;
+                        current_length.clear();
+                        current_modified.clear();
                     }
                     "status" if in_propstat && !in_prop => {
                         in_status = true;
@@ -763,6 +824,14 @@ pub fn parse_propfind_json_files(xml: &str) -> Vec<String> {
                     "prop" if in_propstat => in_prop = true,
                     "resourcetype" if in_prop => in_resourcetype = true,
                     "collection" if in_resourcetype => current_propstat_collection = true,
+                    "getcontentlength" if in_prop => {
+                        in_length = true;
+                        current_length.clear();
+                    }
+                    "getlastmodified" if in_prop => {
+                        in_modified = true;
+                        current_modified.clear();
+                    }
                     _ => {}
                 }
             }
@@ -778,6 +847,10 @@ pub fn parse_propfind_json_files(xml: &str) -> Vec<String> {
                     current_href.push_str(&txt);
                 } else if in_status {
                     current_status.push_str(&txt);
+                } else if in_length {
+                    current_length.push_str(&txt);
+                } else if in_modified {
+                    current_modified.push_str(&txt);
                 }
             }
             Ok(Event::End(e)) => {
@@ -792,12 +865,23 @@ pub fn parse_propfind_json_files(xml: &str) -> Vec<String> {
                         current_status.clear();
                     }
                     "resourcetype" => in_resourcetype = false,
+                    "getcontentlength" => in_length = false,
+                    "getlastmodified" => in_modified = false,
                     "prop" => in_prop = false,
                     "propstat" => {
                         if current_propstat_ok {
                             response_has_ok_prop = true;
                             if current_propstat_collection {
                                 response_is_collection = true;
+                            }
+                            if response_length.is_none() {
+                                response_length = current_length.trim().parse::<u64>().ok();
+                            }
+                            if response_modified.is_none() {
+                                let m = current_modified.trim();
+                                if !m.is_empty() {
+                                    response_modified = Some(m.to_string());
+                                }
                             }
                         }
                         in_propstat = false;
@@ -811,11 +895,20 @@ pub fn parse_propfind_json_files(xml: &str) -> Vec<String> {
                             && !current_href.trim_end().ends_with('/')
                         {
                             if let Some(last) = current_href.rsplit('/').next() {
-                                let clean = last.trim();
-                                if validate_backup_filename(clean).is_ok()
+                                let decoded = percent_decode_segment(last.trim());
+                                let clean = decoded.trim();
+                                if clean.to_ascii_lowercase().ends_with(".json")
+                                    && !clean.contains("..")
+                                    && !clean.contains('/')
+                                    && !clean.contains('\\')
+                                    && !clean.chars().any(|c| c.is_control())
                                     && seen.insert(clean.to_string())
                                 {
-                                    files.push(clean.to_string());
+                                    entries.push(crate::models::WebDavBackupEntry {
+                                        file_name: clean.to_string(),
+                                        size_bytes: response_length,
+                                        modified_at: response_modified.clone(),
+                                    });
                                 }
                             }
                         }
@@ -829,8 +922,22 @@ pub fn parse_propfind_json_files(xml: &str) -> Vec<String> {
             _ => {}
         }
     }
-    files.sort_by(|a, b| backup_sort_key(b).cmp(&backup_sort_key(a)));
-    files
+    entries.sort_by(|a, b| {
+        b.modified_at
+            .as_deref()
+            .unwrap_or("")
+            .cmp(a.modified_at.as_deref().unwrap_or(""))
+            .then_with(|| backup_sort_key(&b.file_name).cmp(&backup_sort_key(&a.file_name)))
+    });
+    entries
+}
+
+/// Parses WebDAV `PROPFIND` XML keeping only non-collection `<prop>` entries belonging to `200` `<propstat>` siblings.
+pub fn parse_propfind_json_files(xml: &str) -> Vec<String> {
+    parse_propfind_entries(xml)
+        .into_iter()
+        .map(|e| e.file_name)
+        .collect()
 }
 
 fn backup_sort_key(name: &str) -> (&str, &str) {
@@ -869,7 +976,7 @@ pub async fn webdav_upload_backup(
     let mut target = dir_url.clone();
     target.set_path(&format!("{}{}", dir_url.path(), filename));
 
-    let client = webdav_client()?;
+    let client = webdav_client_for(&dir_url, None)?;
     ensure_remote_dir(&client, cfg, &dir_url).await?;
     let resp = client
         .put(target)
@@ -885,17 +992,21 @@ pub async fn webdav_upload_backup(
     Ok(filename)
 }
 
-pub async fn webdav_list_backups(
+pub async fn webdav_list_backup_entries(
     cfg: &WebDavConfig,
     allow_loopback_http: bool,
-) -> Result<Vec<String>, String> {
+    proxy_port: Option<u16>,
+) -> Result<Vec<crate::models::WebDavBackupEntry>, String> {
     let dir_url = normalize_webdav_dir_url(cfg, allow_loopback_http)?;
     let propfind = Method::from_bytes(b"PROPFIND").map_err(|_| "PROPFIND 方法无效".to_string())?;
-    let client = webdav_client()?;
+    let client = webdav_client_for(&dir_url, proxy_port)?;
+    let xml_body = r#"<?xml version="1.0" encoding="utf-8" ?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>"#;
     let resp = client
         .request(propfind, dir_url)
         .basic_auth(cfg.username.trim(), Some(cfg.password.as_str()))
         .header("Depth", "1")
+        .header("Content-Type", "application/xml; charset=utf-8")
+        .body(xml_body)
         .send()
         .await
         .map_err(|_| "读取 WebDAV 备份列表失败，请检查网络连接".to_string())?;
@@ -927,7 +1038,18 @@ pub async fn webdav_list_backups(
     }
     let xml = String::from_utf8(xml_bytes)
         .map_err(|_| "WebDAV XML 响应不是有效 UTF-8".to_string())?;
-    Ok(parse_propfind_json_files(&xml))
+    Ok(parse_propfind_entries(&xml))
+}
+
+pub async fn webdav_list_backups(
+    cfg: &WebDavConfig,
+    allow_loopback_http: bool,
+) -> Result<Vec<String>, String> {
+    Ok(webdav_list_backup_entries(cfg, allow_loopback_http, None)
+        .await?
+        .into_iter()
+        .map(|e| e.file_name)
+        .collect())
 }
 
 pub async fn webdav_download_backup_json(
@@ -935,11 +1057,25 @@ pub async fn webdav_download_backup_json(
     filename: &str,
     allow_loopback_http: bool,
 ) -> Result<String, String> {
-    let safe_name = validate_backup_filename(filename)?;
+    let clean_name = filename.trim();
+    if clean_name.is_empty()
+        || !clean_name.to_ascii_lowercase().ends_with(".json")
+        || clean_name.contains("..")
+        || clean_name.contains('/')
+        || clean_name.contains('\\')
+        || clean_name.chars().any(|c| c.is_control())
+    {
+        return Err("备份文件名非法".to_string());
+    }
     let dir_url = normalize_webdav_dir_url(cfg, allow_loopback_http)?;
     let mut target = dir_url.clone();
-    target.set_path(&format!("{}{}", dir_url.path(), safe_name));
-    let client = webdav_client()?;
+    {
+        let mut segs = target
+            .path_segments_mut()
+            .map_err(|_| "构造 WebDAV 下载路径失败".to_string())?;
+        segs.push(clean_name);
+    }
+    let client = webdav_client_for(&dir_url, None)?;
     let mut resp = client
         .get(target)
         .basic_auth(cfg.username.trim(), Some(cfg.password.as_str()))
@@ -966,6 +1102,166 @@ pub async fn webdav_download_backup_json(
         bytes.extend_from_slice(&chunk);
     }
     String::from_utf8(bytes).map_err(|_| "WebDAV 备份不是有效 UTF-8 JSON".to_string())
+}
+
+pub fn resolve_local_backup_dir(base: &Path, custom_dir: Option<&str>) -> PathBuf {
+    let raw = custom_dir.map(str::trim).filter(|s| !s.is_empty());
+    match raw {
+        Some(p) => PathBuf::from(p),
+        None => base.join("backups"),
+    }
+}
+
+pub fn validate_safe_local_backup_dir(dir: &Path) -> Result<(), String> {
+    let raw = dir.to_string_lossy();
+    if raw.trim().is_empty() || raw.chars().any(|c| c.is_control()) {
+        return Err("备份目录路径无效".to_string());
+    }
+    if raw.starts_with("\\\\") || raw.starts_with("//") {
+        return Err("出于安全考虑，拒绝使用网络共享 (UNC) 路径作为本地备份目录".to_string());
+    }
+    for comp in dir.components() {
+        match comp {
+            std::path::Component::ParentDir => {
+                return Err("备份目录路径不允许包含 '..'".to_string());
+            }
+            std::path::Component::Prefix(pfx) => {
+                if matches!(
+                    pfx.kind(),
+                    std::path::Prefix::UNC(_, _) | std::path::Prefix::VerbatimUNC(_, _)
+                ) {
+                    return Err("出于安全考虑，拒绝使用网络共享 (UNC) 路径作为本地备份目录".to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    if dir.parent().is_none() {
+        return Err("不允许直接将磁盘根目录用作备份目录".to_string());
+    }
+    let norm = raw.to_ascii_lowercase().replace('/', "\\");
+    for blocked in [
+        "c:\\windows",
+        "c:\\program files\\",
+        "c:\\program files (x86)\\",
+        "c:\\program files",
+        "c:\\program files (x86)",
+        "\\system32",
+    ] {
+        if norm == blocked || norm.starts_with(&format!("{}\\", blocked.trim_end_matches('\\'))) {
+            return Err("出于安全考虑，拒绝将系统目录用作备份目录".to_string());
+        }
+    }
+    // Check nearest existing ancestor for reparse points/symlinks before any create_dir_all
+    let mut anc = dir;
+    while !anc.exists() {
+        match anc.parent() {
+            Some(p) => anc = p,
+            None => break,
+        }
+    }
+    if anc.exists() && crate::service_ipc::has_reparse_point_in_ancestry(anc) {
+        return Err("拒绝使用包含符号链接或联接点的备份目录".to_string());
+    }
+    Ok(())
+}
+
+pub fn list_local_backups(
+    base: &Path,
+    custom_dir: Option<&str>,
+) -> Result<Vec<crate::models::LocalBackupEntry>, String> {
+    let dir = resolve_local_backup_dir(base, custom_dir);
+    validate_safe_local_backup_dir(&dir)?;
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    if crate::service_ipc::has_reparse_point_in_ancestry(&dir) {
+        return Err("拒绝读取包含符号链接的备份目录".to_string());
+    }
+    let entries = fs::read_dir(&dir).map_err(|e| format!("读取本地备份目录失败: {}", e))?;
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.to_ascii_lowercase().ends_with(".json") {
+            continue;
+        }
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
+            }
+            let modified_at = meta
+                .modified()
+                .ok()
+                .map(|t| chrono::DateTime::<Utc>::from(t).to_rfc3339())
+                .unwrap_or_default();
+            out.push(crate::models::LocalBackupEntry {
+                file_name: name,
+                path: path.display().to_string(),
+                size_bytes: meta.len(),
+                modified_at,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.modified_at.cmp(&a.modified_at).then_with(|| b.file_name.cmp(&a.file_name)));
+    Ok(out)
+}
+
+pub fn save_local_backup_to_dir(
+    base: &Path,
+    custom_dir: Option<&str>,
+    include_webdav_password: bool,
+) -> Result<crate::models::LocalBackupEntry, String> {
+    let dir = resolve_local_backup_dir(base, custom_dir);
+    validate_safe_local_backup_dir(&dir)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("创建本地备份目录失败: {}", e))?;
+    if crate::service_ipc::has_reparse_point_in_ancestry(&dir) {
+        return Err("拒绝写入包含符号链接的备份目录".to_string());
+    }
+    let body = build_backup_bundle(base, include_webdav_password)?;
+    let filename = format!("prismline-backup-{}.json", Utc::now().format("%Y%m%d-%H%M%S"));
+    let target = dir.join(&filename);
+    atomic_write_str(&target, &body)?;
+    let meta = fs::symlink_metadata(&target).map_err(|e| format!("读取备份文件信息失败: {}", e))?;
+    Ok(crate::models::LocalBackupEntry {
+        file_name: filename,
+        path: target.display().to_string(),
+        size_bytes: meta.len(),
+        modified_at: Utc::now().to_rfc3339(),
+    })
+}
+
+pub fn delete_local_backup(
+    base: &Path,
+    custom_dir: Option<&str>,
+    file_name: &str,
+) -> Result<(), String> {
+    let clean = file_name.trim();
+    if clean.is_empty()
+        || !clean.to_ascii_lowercase().ends_with(".json")
+        || clean.contains("..")
+        || clean.contains('/')
+        || clean.contains('\\')
+        || clean.contains(':')
+    {
+        return Err("无效的备份文件名".to_string());
+    }
+    let dir = resolve_local_backup_dir(base, custom_dir);
+    validate_safe_local_backup_dir(&dir)?;
+    if crate::service_ipc::has_reparse_point_in_ancestry(&dir) {
+        return Err("拒绝删除包含符号链接的备份目录中的文件".to_string());
+    }
+    let target = dir.join(clean);
+    if target.parent() != Some(dir.as_path()) {
+        return Err("拒绝删除备份目录之外的文件".to_string());
+    }
+    if let Ok(meta) = fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err("拒绝删除符号链接或非普通文件".to_string());
+        }
+        fs::remove_file(&target).map_err(|e| format!("删除备份文件失败: {}", e))?;
+    }
+    Ok(())
 }
 
 pub async fn webdav_restore_backup(

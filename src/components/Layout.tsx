@@ -37,13 +37,34 @@ import {
   type ReactNode
 } from 'react'
 import { usePointerReorder } from '../hooks/usePointerReorder'
+import { useTopbarPageSearch } from '../hooks/useTopbarPageSearch'
 import { api, isTauriEnv } from '../services/api'
+import {
+  buildGlobalSearchEntries,
+  searchGlobalEntries,
+  type GlobalSearchEntry
+} from '../services/globalSearchIndex'
 import { applyVisualCustomizationToDocument, useAppStore } from '../store/useAppStore'
 import {
+  DEFAULT_SIDEBAR_STATUS_FIELDS,
   normalizeAdvancedCustomization,
+  type LiveTrayMetrics,
+  type ModuleToggleItem,
   type NavPage
 } from '../types/sparklex'
+import { formatBytes, formatSpeed } from '../utils/format'
+
+function getDelayToneClass(delay: number | null | undefined): string {
+  if (delay == null || delay <= 0) return 'text-[var(--muted)]'
+  if (delay < 180) return 'text-[var(--green-ink)]'
+  if (delay < 400) return 'text-[var(--amber-ink)]'
+  return 'text-[var(--red-ink)]'
+}
+import { FlagText } from './FlagIcon'
+import { ModuleCustomizerPopover } from './ModuleCustomizerPopover'
 import { CommandPalette, type CommandPaletteAction } from './CommandPalette'
+import { TopbarSearchBox } from './TopbarSearchBox'
+import { useContextMenu } from './ContextMenu'
 import { copyTextWithFallback } from '../utils/clipboard'
 import { initThemeToggle, type ShiranThemeController } from '../vendor/shiran-theme-v5.js'
 
@@ -89,7 +110,18 @@ export function Layout({ children }: { children: ReactNode }) {
     layoutEditMode,
     toggleLayoutEditMode,
     setLayoutEditMode,
+    customAppIconUrl,
     settings,
+    profiles,
+    proxies,
+    chains,
+    appRules,
+    userRules,
+    topbarSearchQuery,
+    setTopbarSearchQuery,
+    searchFocusTarget,
+    jumpToSearchTarget,
+    clearSearchFocusTarget,
     patchAdvanced,
     coreStatus,
     toast,
@@ -97,9 +129,30 @@ export function Layout({ children }: { children: ReactNode }) {
     notify
   } = useAppStore()
 
+  const { openContextMenu } = useContextMenu()
   const [sidebarEditOpen, setSidebarEditOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [paletteInitialQuery, setPaletteInitialQuery] = useState('')
+  const [trayMetrics, setTrayMetrics] = useState<LiveTrayMetrics | null>(null)
   const navEditActive = sidebarEditOpen || layoutEditMode
+
+  useEffect(() => {
+    let active = true
+    const pull = () => {
+      void api
+        .getLiveTrayMetrics()
+        .then((m) => {
+          if (active) setTrayMetrics(m)
+        })
+        .catch(() => undefined)
+    }
+    pull()
+    const timer = window.setInterval(pull, 3000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [coreStatus?.running, settings?.proxyMode])
 
   const exitNavEdit = useCallback(() => {
     setSidebarEditOpen(false)
@@ -236,11 +289,12 @@ export function Layout({ children }: { children: ReactNode }) {
       const key = e.key.toLowerCase()
       if (key === 'k') {
         e.preventDefault()
+        setPaletteInitialQuery(useAppStore.getState().topbarSearchQuery)
         setPaletteOpen(true)
       } else if (key === 'f') {
-        const input = document.querySelector<HTMLInputElement>(
-          'input[data-page-search="true"]:not([disabled])'
-        )
+        const input =
+          document.querySelector<HTMLInputElement>('input[data-page-search="true"]:not([disabled])') ??
+          document.querySelector<HTMLInputElement>('input[data-testid="topbar-search-input"]:not([disabled])')
         if (input) {
           e.preventDefault()
           input.focus()
@@ -349,8 +403,14 @@ export function Layout({ children }: { children: ReactNode }) {
       }
     }
     window.addEventListener('prismline:set-theme', handleExternalTheme)
+    const handleOpenPalette = () => {
+      setPaletteInitialQuery(useAppStore.getState().topbarSearchQuery)
+      setPaletteOpen(true)
+    }
+    window.addEventListener('prismline:open-palette', handleOpenPalette)
     return () => {
       window.removeEventListener('prismline:set-theme', handleExternalTheme)
+      window.removeEventListener('prismline:open-palette', handleOpenPalette)
       observer?.disconnect()
       ctrl.destroy()
       themeCtrlRef.current = null
@@ -385,6 +445,44 @@ export function Layout({ children }: { children: ReactNode }) {
     return () => observer.disconnect()
   }, [page, visibleItems, syncNavSlider])
 
+  const globalSearchEntries = useMemo<GlobalSearchEntry[]>(
+    () =>
+      buildGlobalSearchEntries({
+        profiles,
+        proxies,
+        chains,
+        appRules,
+        userRules
+      }),
+    [appRules, chains, profiles, proxies, userRules]
+  )
+
+  const pageSearchStats = useTopbarPageSearch(
+    mainEl,
+    page,
+    topbarSearchQuery,
+    searchFocusTarget,
+    clearSearchFocusTarget
+  )
+
+  const handleSelectGlobalEntry = useCallback(
+    (entry: GlobalSearchEntry) => {
+      jumpToSearchTarget({
+        page: entry.page,
+        settingsTab: entry.settingsTab,
+        sectionId: entry.sectionId,
+        filterQuery: entry.filterQuery,
+        highlightQuery: entry.highlightQuery ?? topbarSearchQuery.trim()
+      })
+    },
+    [jumpToSearchTarget, topbarSearchQuery]
+  )
+
+  const emptyBannerSuggestions = useMemo(() => {
+    if (!topbarSearchQuery.trim() || pageSearchStats.matchCount > 0) return []
+    return searchGlobalEntries(globalSearchEntries, topbarSearchQuery, 4)
+  }, [globalSearchEntries, pageSearchStats.matchCount, topbarSearchQuery])
+
   const paletteActions = useMemo<CommandPaletteAction[]>(() => {
     const navActions: CommandPaletteAction[] = NAV_ITEMS.map((item) => ({
       id: `nav-${item.id}`,
@@ -393,6 +491,13 @@ export function Layout({ children }: { children: ReactNode }) {
       keywords: item.id,
       hint: item.id === 'settings' ? 'Ctrl+,' : undefined,
       run: () => setPage(item.id)
+    }))
+    const featureActions: CommandPaletteAction[] = globalSearchEntries.map((entry) => ({
+      id: `gs-${entry.id}`,
+      group: entry.group,
+      label: entry.label,
+      keywords: `${entry.keywords} ${entry.description ?? ''}`,
+      run: () => handleSelectGlobalEntry(entry)
     }))
     const mixedPort = settings?.mixedPort ?? 17890
     const curMode = settings?.proxyMode ?? 'rule'
@@ -479,8 +584,8 @@ export function Layout({ children }: { children: ReactNode }) {
         }
       }
     ]
-    return [...modeActions, ...utilActions, ...navActions]
-  }, [coreStatus?.running, notify, setPage, settings?.mixedPort])
+    return [...modeActions, ...utilActions, ...navActions, ...featureActions]
+  }, [coreStatus?.running, globalSearchEntries, handleSelectGlobalEntry, notify, setPage, settings?.mixedPort, settings?.proxyMode])
 
   return (
     <>
@@ -515,10 +620,10 @@ export function Layout({ children }: { children: ReactNode }) {
           title="点击展开 / 收起侧边栏"
         >
           <img
-            src="/prismline-logo.png"
+            src={customAppIconUrl || '/prismline-logo.png'}
             alt=""
             aria-hidden="true"
-            className="w-[calc(32px*var(--ui-scale,1))] h-[calc(32px*var(--ui-scale,1))] shrink-0 object-contain drop-shadow-xs"
+            className="w-[calc(32px*var(--ui-scale,1))] h-[calc(32px*var(--ui-scale,1))] shrink-0 object-contain drop-shadow-xs rounded-md"
           />
           <div className="sb-hide min-w-0">
             <div className="text-sm font-semibold text-[var(--ink)] truncate leading-tight">
@@ -545,16 +650,80 @@ export function Layout({ children }: { children: ReactNode }) {
 
         <nav ref={navListRef} className="sx-nav-list flex-1 overflow-y-auto" aria-label="主导航">
           <div ref={sliderRef} className="nav-slider" data-testid="nav-slider" />
-          {visibleItems.map((item) => {
+          {visibleItems.map((item, idx) => {
             const Icon = item.icon
             const active = page === item.id
             const isHidden = hiddenSet.has(item.id)
             const dragProps = navReorder.bindDragSource(item.id)
+            const fullIdx = orderedNavIds.indexOf(item.id)
             return (
               <div
                 key={item.id}
                 {...dragProps}
                 data-nav={item.id}
+                onContextMenu={(e) => {
+                  openContextMenu(e, [
+                    { kind: 'label', id: `nav-hdr-${item.id}`, label: `导航 · ${item.label}` },
+                    {
+                      id: `nav-open-${item.id}`,
+                      label: `打开「${item.label}」`,
+                      onSelect: () => setPage(item.id)
+                    },
+                    { kind: 'separator', id: `nav-sep1-${item.id}` },
+                    {
+                      id: `nav-pin-${item.id}`,
+                      label: '置顶此导航项',
+                      disabled: fullIdx <= 0,
+                      onSelect: () => {
+                        const rest = orderedNavIds.filter((x) => x !== item.id)
+                        void patchAdvanced({ navOrder: [item.id, ...rest] }).catch(() => undefined)
+                      }
+                    },
+                    {
+                      id: `nav-up-${item.id}`,
+                      label: '上移一项',
+                      disabled: fullIdx <= 0,
+                      onSelect: () => {
+                        if (fullIdx <= 0) return
+                        const next = [...orderedNavIds]
+                        ;[next[fullIdx - 1], next[fullIdx]] = [next[fullIdx], next[fullIdx - 1]]
+                        void patchAdvanced({ navOrder: next }).catch(() => undefined)
+                      }
+                    },
+                    {
+                      id: `nav-down-${item.id}`,
+                      label: '下移一项',
+                      disabled: fullIdx < 0 || fullIdx >= orderedNavIds.length - 1,
+                      onSelect: () => {
+                        if (fullIdx < 0 || fullIdx >= orderedNavIds.length - 1) return
+                        const next = [...orderedNavIds]
+                        ;[next[fullIdx], next[fullIdx + 1]] = [next[fullIdx + 1], next[fullIdx]]
+                        void patchAdvanced({ navOrder: next }).catch(() => undefined)
+                      }
+                    },
+                    ...(item.id !== 'settings'
+                      ? [
+                          {
+                            id: `nav-toggle-${item.id}`,
+                            label: isHidden ? '显示此导航项' : '隐藏此导航项',
+                            onSelect: () => void toggleNavItemVisibility(item.id)
+                          }
+                        ]
+                      : []),
+                    { kind: 'separator', id: `nav-sep2-${item.id}` },
+                    {
+                      id: `nav-reset-${item.id}`,
+                      label: '重置导航顺序',
+                      disabled: idx < 0,
+                      onSelect: () => {
+                        void patchAdvanced({
+                          navOrder: NAV_ITEMS.map((x) => x.id),
+                          hiddenNavItems: []
+                        }).catch(() => undefined)
+                      }
+                    }
+                  ])
+                }}
                 className={`sx-nav-item group ${active ? 'active' : ''} ${
                   isHidden ? 'opacity-45' : ''
                 }`}
@@ -602,31 +771,167 @@ export function Layout({ children }: { children: ReactNode }) {
 
         {adv.showSidebarStatusCard && (
           <div className="p-3 border-t sb-hide space-y-2">
-            <div className="sx-card-subtle p-2.5 text-[11px] text-[var(--muted)] space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span>系统代理</span>
-                {settings?.systemProxyEnabled && coreStatus?.running ? (
-                  <span className="text-[var(--green-ink)] font-medium">
-                    {settings.systemProxyMode === 'pac' ? 'PAC 接管' : '已接管'}
-                  </span>
-                ) : settings?.systemProxyEnabled ? (
-                  <span
-                    className="text-[var(--amber-ink)] font-medium"
-                    title="已开启系统代理，等待托管内核启动后自动接管"
-                  >
-                    {settings.systemProxyMode === 'pac' ? '待启动 (PAC)' : '待内核启动'}
-                  </span>
-                ) : (
-                  <span className="text-[var(--muted)] font-medium">未开启</span>
-                )}
-              </div>
-              <div className="flex items-center justify-between">
-                <span>DNS 模式</span>
-                <span className="font-mono text-[var(--ink-2)]">
-                  {settings?.dnsEnhancedMode || 'redir-host'}
-                </span>
-              </div>
-            </div>
+            {(() => {
+              const fields: ModuleToggleItem[] =
+                adv.sidebarStatusFields?.length ? adv.sidebarStatusFields : DEFAULT_SIDEBAR_STATUS_FIELDS
+              const FIELD_LABELS: Record<string, string> = {
+                sys_proxy: '系统代理',
+                dns_mode: 'DNS 模式',
+                active_group: '当前策略组',
+                active_node: '当前节点',
+                active_delay: '当前延迟',
+                mesh_status: '异地组网在线',
+                live_speed: '实时速率',
+                session_traffic: '累计流量',
+                connections: '活跃连接'
+              }
+              const visibleFieldIds = fields.filter((f) => f.visible).map((f) => f.id)
+              const orderIds = fields.map((f) => f.id)
+              const defs = DEFAULT_SIDEBAR_STATUS_FIELDS.map((d) => ({
+                id: d.id,
+                label: FIELD_LABELS[d.id] ?? d.id
+              }))
+              return (
+                <div className="sx-card-subtle p-2.5 text-[11px] text-[var(--muted)] space-y-1.5 relative group">
+                  <div className="flex items-center justify-between -mt-0.5 mb-0.5">
+                    <span className="text-[10px] font-medium text-[var(--muted)]/80">状态摘要</span>
+                    <ModuleCustomizerPopover
+                      buttonLabel="字段"
+                      title="左下角状态栏字段"
+                      size="sm"
+                      align="left"
+                      items={defs}
+                      orderedIds={orderIds}
+                      visibleIds={visibleFieldIds}
+                      onChangeVisible={(nextVisible) => {
+                        const visSet = new Set(nextVisible)
+                        const next = fields.map((f) => ({ ...f, visible: visSet.has(f.id) }))
+                        void patchAdvanced({ sidebarStatusFields: next }).catch(() => undefined)
+                      }}
+                      onChangeOrder={(nextOrder) => {
+                        const fMap = new Map(fields.map((f) => [f.id, f]))
+                        const next = nextOrder.map((id) => fMap.get(id) ?? { id, visible: false })
+                        void patchAdvanced({ sidebarStatusFields: next }).catch(() => undefined)
+                      }}
+                      onReset={() => {
+                        void patchAdvanced({
+                          sidebarStatusFields: DEFAULT_SIDEBAR_STATUS_FIELDS.map((x) => ({ ...x }))
+                        }).catch(() => undefined)
+                      }}
+                    />
+                  </div>
+                  {visibleFieldIds.map((fid) => {
+                    if (fid === 'sys_proxy') {
+                      return (
+                        <div key={fid} className="flex items-center justify-between gap-2">
+                          <span>系统代理</span>
+                          {settings?.systemProxyEnabled && coreStatus?.running ? (
+                            <span className="text-[var(--green-ink)] font-medium">
+                              {settings.systemProxyMode === 'pac' ? 'PAC 接管' : '已接管'}
+                            </span>
+                          ) : settings?.systemProxyEnabled ? (
+                            <span className="text-[var(--amber-ink)] font-medium">
+                              {settings.systemProxyMode === 'pac' ? '待启动 (PAC)' : '待内核启动'}
+                            </span>
+                          ) : (
+                            <span className="text-[var(--muted)] font-medium">未开启</span>
+                          )}
+                        </div>
+                      )
+                    }
+                    if (fid === 'dns_mode') {
+                      return (
+                        <div key={fid} className="flex items-center justify-between gap-2">
+                          <span>DNS 模式</span>
+                          <span className="font-mono text-[var(--ink-2)]">
+                            {settings?.dnsEnhancedMode || 'redir-host'}
+                          </span>
+                        </div>
+                      )
+                    }
+                    if (fid === 'active_group') {
+                      return (
+                        <div key={fid} className="flex items-center justify-between gap-2 min-w-0">
+                          <span className="shrink-0">策略组</span>
+                          <span className="truncate text-[var(--ink-2)] font-medium">
+                            {trayMetrics?.activeGroup ? (
+                              <FlagText text={trayMetrics.activeGroup} inferMissingFlag size="xs" />
+                            ) : (
+                              '—'
+                            )}
+                          </span>
+                        </div>
+                      )
+                    }
+                    if (fid === 'active_node') {
+                      return (
+                        <div key={fid} className="flex items-center justify-between gap-2 min-w-0">
+                          <span className="shrink-0">当前节点</span>
+                          <span className="truncate text-[var(--ink-2)] font-medium">
+                            {trayMetrics?.activeNode ? (
+                              <FlagText text={trayMetrics.activeNode} inferMissingFlag size="xs" />
+                            ) : (
+                              '—'
+                            )}
+                          </span>
+                        </div>
+                      )
+                    }
+                    if (fid === 'active_delay') {
+                      const d = trayMetrics?.activeDelayMs
+                      return (
+                        <div key={fid} className="flex items-center justify-between gap-2">
+                          <span>延迟</span>
+                          <span className={`font-mono font-medium num ${getDelayToneClass(d)}`}>
+                            {d != null && d > 0 ? `${d}ms` : d === 0 ? '超时' : '—'}
+                          </span>
+                        </div>
+                      )
+                    }
+                    if (fid === 'mesh_status') {
+                      const peers = trayMetrics?.meshPeersOnline ?? 0
+                      return (
+                        <div key={fid} className="flex items-center justify-between gap-2">
+                          <span>组网节点</span>
+                          <span className={peers > 0 ? 'text-[var(--green-ink)] font-medium num' : 'text-[var(--muted)] num'}>
+                            {peers > 0 ? `${peers} 在线` : '离线'}
+                          </span>
+                        </div>
+                      )
+                    }
+                    if (fid === 'live_speed') {
+                      return (
+                        <div key={fid} className="flex items-center justify-between gap-2 font-mono text-[10px] num">
+                          <span className="text-[var(--amber-ink)]">↑ {formatSpeed(trayMetrics?.upBps ?? 0)}</span>
+                          <span className="text-[var(--brand-text)]">↓ {formatSpeed(trayMetrics?.downBps ?? 0)}</span>
+                        </div>
+                      )
+                    }
+                    if (fid === 'session_traffic') {
+                      return (
+                        <div key={fid} className="flex items-center justify-between gap-2">
+                          <span>速率均值</span>
+                          <span className="font-mono text-[var(--ink-2)] num">
+                            {formatBytes((trayMetrics?.upBps ?? 0) + (trayMetrics?.downBps ?? 0))}/s
+                          </span>
+                        </div>
+                      )
+                    }
+                    if (fid === 'connections') {
+                      return (
+                        <div key={fid} className="flex items-center justify-between gap-2">
+                          <span>活跃连接</span>
+                          <span className="font-mono text-[var(--ink-2)] font-medium num">
+                            {trayMetrics?.activeConnections ?? 0}
+                          </span>
+                        </div>
+                      )
+                    }
+                    return null
+                  })}
+                </div>
+              )
+            })()}
             <button
               type="button"
               onClick={() => {
@@ -677,6 +982,22 @@ export function Layout({ children }: { children: ReactNode }) {
               </span>
             )}
           </div>
+
+          <TopbarSearchBox
+            query={topbarSearchQuery}
+            onQueryChange={setTopbarSearchQuery}
+            globalEntries={globalSearchEntries}
+            matchCount={pageSearchStats.matchCount}
+            fieldHitCount={pageSearchStats.fieldHitCount}
+            activeMatchIndex={pageSearchStats.activeMatchIndex}
+            onJumpNext={pageSearchStats.jumpNext}
+            onJumpPrev={pageSearchStats.jumpPrev}
+            onSelectGlobalEntry={handleSelectGlobalEntry}
+            onOpenGlobalPalette={(q) => {
+              setPaletteInitialQuery(q)
+              setPaletteOpen(true)
+            }}
+          />
 
           <div className="flex items-center gap-2 shrink-0 h-full" data-no-drag="true">
             <button
@@ -747,7 +1068,42 @@ export function Layout({ children }: { children: ReactNode }) {
 
         <main ref={setMainEl} className="flex-1 overflow-y-auto p-5">
           <ScrollParentContext.Provider value={mainEl}>
-            <div key={page} className="sx-page-enter mx-auto w-full max-w-[2048px]">
+            <div key={page} className="sx-page-enter mx-auto w-full max-w-[2048px] space-y-3">
+              {topbarSearchQuery.trim() && pageSearchStats.totalUnits > 0 && pageSearchStats.matchCount === 0 && (
+                <div
+                  data-testid="topbar-search-empty-banner"
+                  className="sx-card px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 border-[var(--amber)]/35 bg-[var(--amber-bg)]/50 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="font-medium text-[var(--ink)]">
+                      当前页未找到「{topbarSearchQuery.trim()}」
+                    </span>
+                    {emptyBannerSuggestions.length > 0 && (
+                      <span className="text-[var(--muted)]">
+                        全局找到 {emptyBannerSuggestions.length} 个相关项：
+                      </span>
+                    )}
+                    {emptyBannerSuggestions.map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        onClick={() => handleSelectGlobalEntry(entry)}
+                        className="sx-btn-sm text-[11px]"
+                      >
+                        <span className="text-[var(--muted)]">{entry.group} ·</span>
+                        <span>{entry.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="sx-btn-sm text-[11px] shrink-0"
+                    onClick={() => setTopbarSearchQuery('')}
+                  >
+                    清空筛选
+                  </button>
+                </div>
+              )}
               {children}
             </div>
           </ScrollParentContext.Provider>
@@ -757,6 +1113,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
       <CommandPalette
         open={paletteOpen}
+        initialQuery={paletteInitialQuery}
         actions={paletteActions}
         onClose={() => setPaletteOpen(false)}
       />

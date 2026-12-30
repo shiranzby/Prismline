@@ -155,8 +155,22 @@ export function OnboardingModal({
               <span className="font-mono num">{controllerPort}</span>），不会抢占常见的 7890 / 7897 端口。
             </li>
             <li>默认不自动改写 Windows 系统代理或开启 TUN，您可在概览页按需开启。</li>
-            <li>当前桌面版以普通用户权限运行以保留文件拖拽能力；启用 TUN 虚拟网卡需要管理员权限，无感提权服务模式正在规划中。</li>
+            <li>
+              支持通过计划任务 <span className="font-mono">PrismlineAutorun</span> 开启免 UAC 管理员高权限开机自启与静默启动，也可安装可选的 <span className="font-mono">PrismlineService</span> 系统服务以辅助 TUN / EasyTier Wintun 虚拟网卡创建。
+            </li>
           </ul>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              className="sx-btn text-xs"
+              onClick={() => {
+                onClose()
+                window.dispatchEvent(new CustomEvent('prismline:open-privilege-prompt'))
+              }}
+            >
+              配置权限与开机自启
+            </button>
+          </div>
         </div>
       </div>
     </Modal>

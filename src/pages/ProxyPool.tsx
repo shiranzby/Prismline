@@ -11,12 +11,17 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Trash2
+  Trash2,
+  Zap
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CSelect } from '../components/CSelect'
+import { CustomNodesManager } from '../components/CustomNodesManager'
+import { FlagIcon } from '../components/FlagIcon'
+import { formatNodeDelayBadge, getNodeDelayBadgeTone, isNodeDelayTestable, useNodeDelayActions } from '../hooks/useNodeDelayActions'
 import { getIpPureRiskMeta, IpPureInspector } from '../components/IpPureInspector'
 import { Modal } from '../components/Modal'
+import { PageSectionHost } from '../components/PageSectionHost'
 import { RangeSlider } from '../components/RangeSlider'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ToggleSwitch } from '../components/ToggleSwitch'
@@ -62,8 +67,14 @@ function formatExportText(cfg: ProxyPoolConfig, format: ExportFormat): string {
     .join('\n')
 }
 
+const PROXY_POOL_SECTION_DEFS = [
+  { id: 'pool_controls', label: '代理池配置与批量操作' },
+  { id: 'pool_entries', label: '端口映射列表' }
+]
+
 export function ProxyPoolPage() {
   const { settings, proxies, coreStatus, refreshCore, notify } = useAppStore()
+  const { testingNodes, testingGroups, delayOverrides, testNode, testGroup } = useNodeDelayActions()
   const [cfg, setCfg] = useState<ProxyPoolConfig>(
     () =>
       getCachedProxyPool() ?? {
@@ -216,8 +227,22 @@ export function ProxyPoolPage() {
   )
 
   const nodeOptions = useMemo(
-    () => selectableNodes.map((n) => ({ value: n, label: n })),
-    [selectableNodes]
+    () =>
+      selectableNodes.map((n) => {
+        const detail = proxies.nodes[n]
+        const delay = delayOverrides[n] ?? detail?.delay
+        const testable = isNodeDelayTestable(n)
+        return {
+          value: n,
+          label: n,
+          badge: formatNodeDelayBadge(delay, detail?.proxyType),
+          badgeTone: getNodeDelayBadgeTone(delay),
+          actionTitle: `测速 ${n}`,
+          actionBusy: Boolean(testingNodes[n]),
+          onAction: testable ? () => void testNode(n) : undefined
+        }
+      }),
+    [delayOverrides, proxies.nodes, selectableNodes, testNode, testingNodes]
   )
 
   const persist = (next: ProxyPoolConfig, successMsg?: string) => {
@@ -225,9 +250,10 @@ export function ProxyPoolPage() {
       clearTimeout(riskTimerRef.current)
       riskTimerRef.current = null
     }
+    // Optimistically apply immediately so protocol/threshold/toggle edits never block start/test buttons
+    applyCfg(next)
     const seq = ++persistSeqRef.current
     activeSavesRef.current += 1
-    setBusy((cur) => cur ?? 'save')
     const run = persistChainRef.current.then(async () => {
       try {
         const saved = await api.saveProxyPool(next)
@@ -244,9 +270,6 @@ export function ProxyPoolPage() {
         notify('err', String(e))
       } finally {
         activeSavesRef.current = Math.max(0, activeSavesRef.current - 1)
-        if (mountedRef.current && activeSavesRef.current === 0) {
-          setBusy((cur) => (cur === 'save' ? null : cur))
-        }
       }
     })
     persistChainRef.current = run
@@ -580,7 +603,13 @@ export function ProxyPoolPage() {
 
   return (
     <div className="space-y-4">
-      {/* Pool Config & Batch Controls */}
+      <PageSectionHost
+        pageKey="proxy_pool"
+        defs={PROXY_POOL_SECTION_DEFS}
+        toolbarTitle="多端口代理池页布局"
+        renderSection={(sectionId) => {
+          if (sectionId === 'pool_controls') {
+            return (
       <section className="sx-card p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -806,8 +835,11 @@ export function ProxyPoolPage() {
           </div>
         </div>
       </section>
+            )
+          }
 
-      {/* Pool Entries List */}
+          if (sectionId === 'pool_entries') {
+            return (
       <section className="sx-card overflow-hidden">
         {cfg.entries.length > 0 && (
           <div className="px-3.5 py-2 border-b border-[var(--line)] flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -891,6 +923,31 @@ export function ProxyPoolPage() {
                       <div className="w-56 max-w-full min-w-[160px] shrink-0">
                         <CSelect
                           searchable
+                          wrapLabels
+                          minMenuWidth={300}
+                          onOpenChange={(isOpen) => {
+                            if (isOpen) {
+                              void testGroup('__all__', selectableNodes, {
+                                silent: true,
+                                autoOpenCooldownMs: 2500
+                              })
+                            }
+                          }}
+                          headerAction={
+                            <button
+                              type="button"
+                              className="sx-btn-sm text-[11px] whitespace-nowrap"
+                              disabled={Boolean(testingGroups['__all__'])}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void testGroup('__all__', selectableNodes)
+                              }}
+                            >
+                              <Zap className={`w-3 h-3 ${testingGroups['__all__'] ? 'animate-pulse text-[var(--brand-text)]' : ''}`} />
+                              <span>{testingGroups['__all__'] ? '测速中...' : '全部测速'}</span>
+                            </button>
+                          }
                           value={entry.proxyName}
                           ariaLabel={`端口 ${entry.port} 绑定节点`}
                           options={
@@ -998,9 +1055,12 @@ export function ProxyPoolPage() {
                       )}
 
                       {info?.ip && (
-                        <span className="text-xs font-mono text-[var(--ink-2)] num">
-                          {info.ip}
-                          {info.countryCode ? ` · ${info.countryCode}` : ''}
+                        <span className="text-xs font-mono text-[var(--ink-2)] num inline-flex items-center gap-1">
+                          {info.countryCode && <FlagIcon code={info.countryCode} size="xs" />}
+                          <span>
+                            {info.ip}
+                            {info.countryCode ? ` · ${info.countryCode}` : ''}
+                          </span>
                         </span>
                       )}
                       {riskMeta && (
@@ -1032,6 +1092,12 @@ export function ProxyPoolPage() {
           </div>
         )}
       </section>
+            )
+          }
+
+          return null
+        }}
+      />
 
       <Modal
         open={exportOpen}
@@ -1074,6 +1140,26 @@ export function ProxyPoolPage() {
           />
         </div>
       </Modal>
+
+      <CustomNodesManager
+        mode="pool"
+        onAddToPool={(nodeName) => {
+          const usedPorts = new Set(cfgRef.current.entries.map((e) => e.port))
+          let nextPort = cfgRef.current.startPort
+          while (usedPorts.has(nextPort) && nextPort < 65535) nextPort += 1
+          const newEntry: ProxyPoolEntry = {
+            id: `pe-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            port: nextPort,
+            proxyName: nodeName,
+            remark: '自定义节点',
+            enabled: true
+          }
+          void persist(
+            { ...cfgRef.current, entries: [...cfgRef.current.entries, newEntry] },
+            `已将「${nodeName}」加入代理池（端口 ${nextPort}）`
+          )
+        }}
+      />
 
       <Modal
         open={clearAllOpen}

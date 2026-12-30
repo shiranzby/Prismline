@@ -21,11 +21,13 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { CodeEditor } from '../components/CodeEditor'
+import { useContextMenu } from '../components/ContextMenu'
 import { CSelect, type CSelectOption } from '../components/CSelect'
 import { FlagText } from '../components/FlagIcon'
 import { Modal } from '../components/Modal'
 import { ModuleCustomizerPopover } from '../components/ModuleCustomizerPopover'
 import { OverridesManagerPanel } from '../components/OverridesManagerPanel'
+import { PageSectionHost } from '../components/PageSectionHost'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ToggleSwitch } from '../components/ToggleSwitch'
 import { usePointerReorder } from '../hooks/usePointerReorder'
@@ -47,6 +49,12 @@ import {
 import { copyTextWithFallback } from '../utils/clipboard'
 import { openExternalUrl } from '../utils/openExternalUrl'
 import { encodeQrSvgMatrix } from '../utils/qrSvg'
+
+const PROFILE_PAGE_SECTION_DEFS = [
+  { id: 'import_bar', label: '订阅导入与操作栏' },
+  { id: 'profile_cards', label: '订阅配置卡片' },
+  { id: 'overrides_panel', label: '配置覆写 (YAML / JS)' }
+]
 
 const UPDATE_INTERVAL_OPTIONS: CSelectOption[] = [
   { value: '6', label: '6 小时' },
@@ -219,6 +227,7 @@ function SparkleProfileMeter({
 }
 
 export function ProfilesPage() {
+  const { openContextMenu } = useContextMenu()
   const { settings, profiles, patchAdvanced, refreshProfiles, refreshProxies, refreshCore, notify } = useAppStore()
   const adv = useMemo(
     () => normalizeAdvancedCustomization(settings?.advanced),
@@ -233,6 +242,7 @@ export function ProfilesPage() {
   const [useProxyFetch, setUseProxyFetch] = useState(false)
   const [quickAutoUpdate, setQuickAutoUpdate] = useState(true)
   const [quickIntervalHours, setQuickIntervalHours] = useState('24')
+  const [customIntervalDraft, setCustomIntervalDraft] = useState('')
 
   // Modal import state
   const [importOpen, setImportOpen] = useState(false)
@@ -780,8 +790,14 @@ export function ProfilesPage() {
 
   return (
     <div className="space-y-4">
-      {/* Sticky Top Quick-Import Header */}
-      <div className="sticky top-0 z-10 sx-card !bg-[var(--popover-surface)] p-3.5 space-y-3">
+      <PageSectionHost
+        pageKey="profiles"
+        defs={PROFILE_PAGE_SECTION_DEFS}
+        toolbarTitle="订阅配置页布局"
+        renderSection={(sectionId) => {
+          if (sectionId === 'import_bar') {
+            return (
+      <div className="sx-card p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-sm font-semibold text-[var(--ink)]">订阅配置管理</div>
@@ -886,7 +902,7 @@ export function ProfilesPage() {
             }}
           />
 
-          <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border bg-[var(--surface-2)] text-xs text-[var(--ink-2)] shrink-0">
+          <div className="sx-ctrl-pill">
             <ToggleSwitch
               checked={quickAutoUpdate}
               onChange={setQuickAutoUpdate}
@@ -900,13 +916,69 @@ export function ProfilesPage() {
             <CSelect
               value={quickIntervalHours}
               ariaLabel="更新间隔"
-              options={UPDATE_INTERVAL_OPTIONS}
+              matchTriggerWidth
+              centerTriggerText
+              options={
+                UPDATE_INTERVAL_OPTIONS.some((o) => o.value === quickIntervalHours)
+                  ? UPDATE_INTERVAL_OPTIONS
+                  : [
+                      ...UPDATE_INTERVAL_OPTIONS,
+                      { value: quickIntervalHours, label: `${quickIntervalHours} 小时` }
+                    ]
+              }
               onChange={setQuickIntervalHours}
               disabled={!quickAutoUpdate}
+              footer={
+                <div className="space-y-1">
+                  <div className="text-[10px] text-[var(--muted)] text-center">自定义(1–720h)</div>
+                  <div className="flex flex-col gap-1">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      aria-label="自定义更新间隔小时数"
+                      placeholder="小时数"
+                      value={customIntervalDraft}
+                      onChange={(e) =>
+                        setCustomIntervalDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 3))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                        if (e.key === 'Enter') {
+                          const h = Number(customIntervalDraft)
+                          if (Number.isInteger(h) && h >= 1 && h <= 720) {
+                            setQuickIntervalHours(String(h))
+                            setCustomIntervalDraft('')
+                          } else {
+                            notify('err', '更新间隔须为 1–720 小时整数')
+                          }
+                        }
+                      }}
+                      className="sx-input text-xs px-1.5 py-0.5 min-h-[26px] w-full text-center num"
+                    />
+                    <button
+                      type="button"
+                      className="sx-btn-sm text-[10px] py-1 w-full justify-center"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        const h = Number(customIntervalDraft)
+                        if (Number.isInteger(h) && h >= 1 && h <= 720) {
+                          setQuickIntervalHours(String(h))
+                          setCustomIntervalDraft('')
+                        } else {
+                          notify('err', '更新间隔须为 1–720 小时整数')
+                        }
+                      }}
+                    >
+                      应用
+                    </button>
+                  </div>
+                </div>
+              }
             />
           </div>
 
-          <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border bg-[var(--surface-2)] text-xs text-[var(--ink-2)] shrink-0">
+          <div className="sx-ctrl-pill">
             <ToggleSwitch
               checked={useProxyFetch}
               onChange={setUseProxyFetch}
@@ -927,8 +999,11 @@ export function ProfilesPage() {
           </button>
         </div>
       </div>
+            )
+          }
 
-      {/* ProfileItem Cards Grid */}
+          if (sectionId === 'profile_cards') {
+            return (
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
         {renderedProfiles.map((p, idx) => {
           const active = profiles.activeId === p.id
@@ -944,6 +1019,58 @@ export function ProfilesPage() {
               onClick={() => {
                 if (profileReorder.shouldSuppressClick(p.id)) return
                 void handleActivate(p.id)
+              }}
+              onContextMenu={(e) => {
+                openContextMenu(e, [
+                  { kind: 'label', id: `pf-hdr-${p.id}`, label: `订阅 · ${p.name}` },
+                  {
+                    id: `pf-act-${p.id}`,
+                    label: active ? '当前已激活' : '激活此订阅',
+                    checked: active,
+                    disabled: active || busy,
+                    onSelect: () => void handleActivate(p.id)
+                  },
+                  ...(p.url
+                    ? [
+                        {
+                          id: `pf-upd-${p.id}`,
+                          label: '立即更新订阅',
+                          icon: <RefreshCw className="w-3.5 h-3.5" />,
+                          disabled: busy,
+                          onSelect: () => void handleUpdateUrl(p.id)
+                        }
+                      ]
+                    : []),
+                  {
+                    id: `pf-edit-${p.id}`,
+                    label: '编辑 YAML 源码',
+                    icon: <FileCode2 className="w-3.5 h-3.5" />,
+                    onSelect: () => void openEditor(p.id)
+                  },
+                  ...(p.url
+                    ? [
+                        {
+                          id: `pf-copy-${p.id}`,
+                          label: '复制订阅链接',
+                          icon: <Copy className="w-3.5 h-3.5" />,
+                          onSelect: () => {
+                            void copyTextWithFallback(p.url!).then((ok) => {
+                              if (ok) notify('ok', '已复制订阅链接')
+                            })
+                          }
+                        }
+                      ]
+                    : []),
+                  { kind: 'separator', id: `pf-sep-${p.id}` },
+                  {
+                    id: `pf-del-${p.id}`,
+                    label: '删除订阅',
+                    icon: <Trash2 className="w-3.5 h-3.5" />,
+                    tone: 'danger',
+                    disabled: busy,
+                    onSelect: () => setDeleteTarget(p)
+                  }
+                ])
               }}
               className={`sx-pressable relative h-full flex flex-col justify-between rounded-[var(--radius-lg)] border p-4 space-y-3 transition-colors cursor-pointer ${
                 active
@@ -1383,12 +1510,21 @@ export function ProfilesPage() {
           )
         })}
       </div>
+            )
+          }
 
-      {/* Runtime Overrides Manager (YAML Merge / Sandboxed JS) */}
+          if (sectionId === 'overrides_panel') {
+            return (
       <OverridesManagerPanel
         activeProfileId={profiles.activeId}
         profiles={profiles.profiles}
         onApplied={syncAfterProfileMutation}
+      />
+            )
+          }
+
+          return null
+        }}
       />
 
       {/* YAML / URL Import Modal */}

@@ -1,6 +1,8 @@
-import { AlertTriangle, ArrowRight, Ban, Globe, Link2, RotateCcw, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, ArrowRight, Ban, Globe, Link2, RotateCcw, ShieldCheck, Zap } from 'lucide-react'
 import { useMemo } from 'react'
+import { formatNodeDelayBadge, getNodeDelayBadgeTone, isNodeDelayTestable, useNodeDelayActions } from '../hooks/useNodeDelayActions'
 import type { ChainedProxyRule, ProxiesSnapshot, RouteTarget } from '../types/sparklex'
+import { findAmbiguousOutboundNames } from '../utils/appRouting'
 import { CSelect, type CSelectOption } from './CSelect'
 
 interface CascadeRoutePickerProps {
@@ -59,6 +61,8 @@ export function inspectRouteTargetHealth(
     return { valid: true }
   }
 
+  const ambiguousNames = findAmbiguousOutboundNames(proxies)
+
   if (value.kind === 'proxyGroup') {
     if (proxies.groups.length === 0) return { valid: true }
     const g = proxies.groups.find((x) => x.name === value.group)
@@ -66,6 +70,14 @@ export function inspectRouteTargetHealth(
       return {
         valid: false,
         reason: `代理组「${value.group}」在当前订阅中不存在`,
+        fallback: defaultFallback,
+        fallbackLabel: defaultFallbackLabel
+      }
+    }
+    if (ambiguousNames.has(value.group)) {
+      return {
+        valid: false,
+        reason: `代理组「${value.group}」与节点同名存在歧义，将回退至默认策略组`,
         fallback: defaultFallback,
         fallbackLabel: defaultFallbackLabel
       }
@@ -85,6 +97,14 @@ export function inspectRouteTargetHealth(
       }
     }
     const inGroup = g.all.includes(value.node)
+    if (ambiguousNames.has(value.node)) {
+      return {
+        valid: false,
+        reason: `锁定节点「${value.node}」与策略组同名存在歧义，将回退至默认策略组`,
+        fallback: defaultFallback,
+        fallbackLabel: defaultFallbackLabel
+      }
+    }
     if (!inGroup) {
       return {
         valid: false,
@@ -119,10 +139,12 @@ export function formatRouteTargetSummary(target: RouteTarget, chains: ChainedPro
 }
 
 export function CascadeRoutePicker({ value, onChange, proxies, chains }: CascadeRoutePickerProps) {
+  const { testingNodes, testingGroups, delayOverrides, testNode, testGroup } = useNodeDelayActions()
   const health = useMemo(
     () => inspectRouteTargetHealth(value, proxies, chains),
     [value, proxies, chains]
   )
+  const ambiguousNames = findAmbiguousOutboundNames(proxies)
 
   const stage1Value = useMemo(() => {
     switch (value.kind) {
@@ -209,19 +231,22 @@ export function CascadeRoutePicker({ value, onChange, proxies, chains }: Cascade
     ]
     for (const nodeName of selectedGroupObj.all) {
       const detail = proxies.nodes[nodeName]
-      const delayBadge =
-        detail?.delay && detail.delay > 0
-          ? `${detail.delay} ms`
-          : detail?.delay === 0
-            ? '超时'
-            : detail?.proxyType || '节点'
+      const delay = delayOverrides[nodeName] ?? detail?.delay
+      const delayBadge = formatNodeDelayBadge(delay, detail?.proxyType || '节点') ?? '节点'
+      const testable = isNodeDelayTestable(nodeName)
       opts.push({
         value: nodeName,
         label: detail?.dialerProxy ? `⛓ ${nodeName}` : nodeName,
-        badge: delayBadge,
+        badge: ambiguousNames.has(nodeName) ? '歧义' : delayBadge,
+        badgeTone: ambiguousNames.has(nodeName) ? 'amber' : getNodeDelayBadgeTone(delay),
         hint: detail?.dialerProxy
           ? `锁定节点 · 前跳: ${detail.dialerProxy}`
-          : `锁定节点 · ${detail?.proxyType || '固定直出'}`
+          : ambiguousNames.has(nodeName)
+            ? '与策略组同名存在歧义'
+            : `锁定节点 · ${detail?.proxyType || '固定直出'}`,
+        actionTitle: `测速 ${nodeName}`,
+        actionBusy: Boolean(testingNodes[nodeName]),
+        onAction: testable ? () => void testNode(nodeName) : undefined
       })
     }
     if (value.kind === 'proxyNode' && !opts.some((o) => o.value === value.node)) {
@@ -232,7 +257,7 @@ export function CascadeRoutePicker({ value, onChange, proxies, chains }: Cascade
       })
     }
     return opts
-  }, [selectedGroupObj, proxies.nodes, value])
+  }, [ambiguousNames, delayOverrides, proxies.nodes, selectedGroupObj, testNode, testingNodes, value])
 
   const stage2Value =
     value.kind === 'proxyNode' ? value.node : value.kind === 'proxyGroup' ? GROUP_FOLLOW_CURRENT : ''
@@ -269,6 +294,11 @@ export function CascadeRoutePicker({ value, onChange, proxies, chains }: Cascade
             options={stage1Options}
             onChange={handleStage1Change}
             searchable
+            inferFlags
+            autoFitWidth
+            wrapLabels
+            maxTriggerWidth={280}
+            matchTriggerWidth
             ariaLabel="第一步选择代理组或直连策略"
             testId="cascade-stage1"
           />
@@ -285,6 +315,37 @@ export function CascadeRoutePicker({ value, onChange, proxies, chains }: Cascade
               options={stage2Options}
               onChange={handleStage2Change}
               searchable
+              inferFlags
+              mergeActionIntoBadge
+              wrapLabels
+              minMenuWidth={300}
+              onOpenChange={(isOpen) => {
+                if (isOpen) {
+                  void testGroup(selectedGroupObj.name, selectedGroupObj.all, {
+                    silent: true,
+                    autoOpenCooldownMs: 2500
+                  })
+                }
+              }}
+              headerAction={
+                <button
+                  type="button"
+                  className="sx-btn-sm text-[11px] whitespace-nowrap"
+                  disabled={Boolean(testingGroups[selectedGroupObj.name])}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void testGroup(selectedGroupObj.name, selectedGroupObj.all)
+                  }}
+                >
+                  <Zap
+                    className={`w-3 h-3 ${
+                      testingGroups[selectedGroupObj.name] ? 'animate-pulse text-[var(--brand-text)]' : ''
+                    }`}
+                  />
+                  <span>{testingGroups[selectedGroupObj.name] ? '测速中...' : '全部测速'}</span>
+                </button>
+              }
               ariaLabel="第二步选择组内具体节点或跟随组"
               testId="cascade-stage2"
             />
@@ -309,7 +370,7 @@ export function CascadeRoutePicker({ value, onChange, proxies, chains }: Cascade
       {selectedGroupObj && (value.kind === 'proxyGroup' || value.kind === 'proxyNode') && (
         <div
           data-testid="cascade-lock-indicator"
-          className={`px-3 py-1.5 rounded-[var(--radius)] border text-[11px] leading-relaxed ${
+          className={`px-3 py-1.5 rounded-[var(--radius)] border text-[11px] leading-relaxed break-words ${
             value.kind === 'proxyNode'
               ? 'bg-[var(--brand-soft)]/70 text-[var(--brand-text)] border-[var(--brand-line)]'
               : 'bg-[var(--surface)] text-[var(--muted)] border-[var(--line)]'

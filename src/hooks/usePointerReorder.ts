@@ -7,6 +7,9 @@ import {
   type PointerEvent as ReactPointerEvent
 } from 'react'
 
+const INTERACTIVE_DESCENDANT_SELECTOR =
+  'button, input, textarea, select, a, label, summary, [role="button"], [role="switch"], [role="slider"], [role="tab"], [role="combobox"], [role="listbox"], [role="option"], [role="menuitem"], [contenteditable="true"], .cselect, .sx-code-editor'
+
 export interface UsePointerReorderOptions<T extends string> {
   groupId: string
   items: readonly T[]
@@ -14,6 +17,7 @@ export interface UsePointerReorderOptions<T extends string> {
   holdMs?: number
   slopPx?: number
   disabled?: boolean
+  ignoreInteractiveChildren?: boolean
 }
 
 export interface ReorderDragState<T extends string> {
@@ -100,7 +104,8 @@ export function usePointerReorder<T extends string>({
   onReorder,
   holdMs = 0,
   slopPx = 5,
-  disabled = false
+  disabled = false,
+  ignoreInteractiveChildren = false
 }: UsePointerReorderOptions<T>): ReorderDragState<T> {
   const [draggingId, setDraggingId] = useState<T | null>(null)
   const [overId, setOverId] = useState<T | null>(null)
@@ -656,8 +661,23 @@ export function usePointerReorder<T extends string>({
         if (disabled || e.isPrimary === false || e.button !== 0) return
         const s = stateRef.current
         s.suppressClickForId = null
-        const target = e.target as HTMLElement | null
-        if (target?.closest('[data-reorder-ignore="true"]')) return
+        const rawTarget = e.target
+        const target =
+          rawTarget instanceof Element
+            ? rawTarget
+            : rawTarget instanceof Node
+              ? rawTarget.parentElement
+              : null
+        if (!target || typeof target.closest !== 'function') return
+        if (target.closest('[data-reorder-ignore="true"]')) return
+        const handleEl = target.closest('[data-reorder-handle="true"]')
+        const inLocalHandle = Boolean(handleEl && e.currentTarget.contains(handleEl))
+        if (ignoreInteractiveChildren && !inLocalHandle) {
+          const interactive = target.closest(INTERACTIVE_DESCENDANT_SELECTOR)
+          if (interactive && interactive !== e.currentTarget && e.currentTarget.contains(interactive)) {
+            return
+          }
+        }
 
         clearHoldTimer()
         s.pointerId = e.pointerId
@@ -697,7 +717,7 @@ export function usePointerReorder<T extends string>({
         // Intentionally ignored because we no longer capture on reorderable elements
       }
     }),
-    [activateDrag, clearHoldTimer, disabled, draggingId, finishDrag, groupId, holdMs]
+    [activateDrag, clearHoldTimer, disabled, draggingId, finishDrag, groupId, holdMs, ignoreInteractiveChildren]
   )
 
   return {

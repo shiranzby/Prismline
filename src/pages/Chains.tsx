@@ -12,11 +12,14 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CSelect, type CSelectOption } from '../components/CSelect'
+import { CustomNodesManager } from '../components/CustomNodesManager'
+import { PageSectionHost } from '../components/PageSectionHost'
 import { IpPureInspector } from '../components/IpPureInspector'
 import { FlagText } from '../components/FlagIcon'
 import { Modal } from '../components/Modal'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ToggleSwitch } from '../components/ToggleSwitch'
+import { getNodeDelayBadgeTone, isNodeDelayTestable, useNodeDelayActions } from '../hooks/useNodeDelayActions'
 import { api } from '../services/api'
 import { invalidateExitMatrixCache } from '../services/exitMatrixCache'
 import { invalidateAllNodeProbeEntries } from '../services/nodeProbeCache'
@@ -61,6 +64,13 @@ function formatDelayPill(delay?: number | null): { text: string; cls: string } {
   return { text: `${delay} ms`, cls: 'bg-[var(--red-bg)] text-[var(--red-ink)]' }
 }
 
+const CHAINS_SECTION_DEFS = [
+  { id: 'presets_header', label: '代理链视图与搜索栏' },
+  { id: 'builder_card', label: '双跳链式编排器' },
+  { id: 'chains_list', label: '代理链列表卡片' },
+  { id: 'custom_nodes', label: '自建节点管理' }
+]
+
 export function ChainsPage() {
   const {
     proxies,
@@ -102,6 +112,7 @@ export function ChainsPage() {
   }, [editingId, chainName, chainNote, dialerGroup, dialerNode, landingGroup, landingNode])
   const [hopDelays, setHopDelays] = useState<Record<string, number | null>>({})
   const [testingKeys, setTestingKeys] = useState<Record<string, boolean>>({})
+  const { testingNodes: inlineTestingNodes, testingGroups: inlineTestingGroups, delayOverrides: inlineDelayOverrides, testNode: inlineTestNode, testGroup: inlineTestGroup } = useNodeDelayActions()
   const [probingChainKey, setProbingChainKey] = useState<string | null>(null)
   const [chainProbeModal, setChainProbeModal] = useState<{
     title: string
@@ -217,23 +228,31 @@ export function ChainsPage() {
     }
     return unique.map((name) => {
       const detail = proxies.nodes[name]
-      const delay = hopDelays[name] ?? detail?.delay ?? null
-      const badge =
-        delay !== null && delay > 0 ? `${delay}ms` : delay === 0 ? '超时' : detail?.proxyType || ''
-      return { value: name, label: name, badge: badge || undefined }
+      const delay = inlineDelayOverrides[name] ?? hopDelays[name] ?? detail?.delay ?? null
+      const testable = isNodeDelayTestable(name)
+      return {
+        value: name,
+        label: name,
+        secondaryBadge: detail?.proxyType || undefined,
+        badge: delay !== null && delay > 0 ? `${delay}ms` : delay === 0 ? '超时' : undefined,
+        badgeTone: delay !== null ? getNodeDelayBadgeTone(delay) : 'neutral',
+        actionTitle: `测速 ${name}`,
+        actionBusy: Boolean(inlineTestingNodes[name]),
+        onAction: testable ? () => void inlineTestNode(name) : undefined
+      }
     })
   }
 
   const dialerOptions = useMemo(
     () => resolveNodesForGroup(dialerGroup, landingNode),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [dialerGroup, landingNode, allConcreteNodes, proxies, hopDelays]
+    [dialerGroup, landingNode, allConcreteNodes, proxies, hopDelays, inlineDelayOverrides, inlineTestingNodes]
   )
 
   const landingOptions = useMemo(
     () => resolveNodesForGroup(landingGroup, dialerNode, synthesizedNames),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [landingGroup, dialerNode, allConcreteNodes, proxies, hopDelays, synthesizedNames]
+    [landingGroup, dialerNode, allConcreteNodes, proxies, hopDelays, synthesizedNames, inlineDelayOverrides, inlineTestingNodes]
   )
 
   const subscriptionChains = useMemo(() => {
@@ -433,7 +452,13 @@ export function ChainsPage() {
 
   return (
     <div className="space-y-4">
-      {/* Top Toolbar */}
+      <PageSectionHost
+        pageKey="chains"
+        defs={CHAINS_SECTION_DEFS}
+        toolbarTitle="链式代理页布局"
+        renderSection={(sectionId) => {
+          if (sectionId === 'presets_header') {
+            return (
       <div className="sx-card p-3.5 flex flex-wrap items-center justify-between gap-3">
         <SegmentedTabs<'custom' | 'subscription'>
           value={tab}
@@ -479,9 +504,11 @@ export function ChainsPage() {
           )}
         </div>
       </div>
+            )
+          }
 
-      {/* Visual Two-Stage Chain Composer */}
-      {tab === 'custom' && showComposer && (
+          if (sectionId === 'builder_card') {
+            return tab === 'custom' && showComposer ? (
         <section className="sx-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -510,10 +537,12 @@ export function ChainsPage() {
                   {dialerPill.text}
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,0.78fr)_minmax(0,1.22fr)] gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
                 <CSelect
                   value={dialerGroup}
                   options={groupOptions}
+                  wrapLabels
+                  minMenuWidth={240}
                   onChange={(nextGroup) => {
                     setDialerGroup(nextGroup)
                     setDialerNode('')
@@ -522,13 +551,52 @@ export function ChainsPage() {
                   ariaLabel="前置跳板代理组"
                   testId="chain-dialer-group-select"
                 />
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <div className="flex-1 min-w-0">
                     <CSelect
                       value={dialerNode}
                       options={dialerOptions}
                       searchable
+                      inferFlags
+                      mergeActionIntoBadge
+                      wrapLabels
+                      minMenuWidth={300}
                       placeholder="选择前置节点"
+                      onOpenChange={(isOpen) => {
+                        if (isOpen) {
+                          void inlineTestGroup(
+                            dialerGroup || '__all__',
+                            dialerOptions.map((o) => o.value),
+                            { silent: true, autoOpenCooldownMs: 2500 }
+                          )
+                        }
+                      }}
+                      headerAction={
+                        <button
+                          type="button"
+                          className="sx-btn-sm text-[11px] whitespace-nowrap"
+                          disabled={Boolean(inlineTestingGroups[dialerGroup || '__all__'])}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void inlineTestGroup(
+                              dialerGroup || '__all__',
+                              dialerOptions.map((o) => o.value)
+                            )
+                          }}
+                        >
+                          <Zap
+                            className={`w-3 h-3 ${
+                              inlineTestingGroups[dialerGroup || '__all__']
+                                ? 'animate-pulse text-[var(--brand-text)]'
+                                : ''
+                            }`}
+                          />
+                          <span>
+                            {inlineTestingGroups[dialerGroup || '__all__'] ? '测速中...' : '全部测速'}
+                          </span>
+                        </button>
+                      }
                       onChange={(next) => {
                         setDialerNode(next)
                         invalidateFirstHop()
@@ -563,10 +631,13 @@ export function ChainsPage() {
                   {landingPill.text}
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,0.78fr)_minmax(0,1.22fr)] gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
                 <CSelect
                   value={landingGroup}
                   options={groupOptions}
+                  inferFlags
+                  wrapLabels
+                  minMenuWidth={240}
                   onChange={(nextGroup) => {
                     setLandingGroup(nextGroup)
                     setLandingNode('')
@@ -574,13 +645,52 @@ export function ChainsPage() {
                   ariaLabel="落地出口代理组"
                   testId="chain-landing-group-select"
                 />
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <div className="flex-1 min-w-0">
                     <CSelect
                       value={landingNode}
                       options={landingOptions}
                       searchable
+                      inferFlags
+                      mergeActionIntoBadge
+                      wrapLabels
+                      minMenuWidth={300}
                       placeholder="选择落地节点"
+                      onOpenChange={(isOpen) => {
+                        if (isOpen) {
+                          void inlineTestGroup(
+                            landingGroup || '__all__',
+                            landingOptions.map((o) => o.value),
+                            { silent: true, autoOpenCooldownMs: 2500 }
+                          )
+                        }
+                      }}
+                      headerAction={
+                        <button
+                          type="button"
+                          className="sx-btn-sm text-[11px] whitespace-nowrap"
+                          disabled={Boolean(inlineTestingGroups[landingGroup || '__all__'])}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void inlineTestGroup(
+                              landingGroup || '__all__',
+                              landingOptions.map((o) => o.value)
+                            )
+                          }}
+                        >
+                          <Zap
+                            className={`w-3 h-3 ${
+                              inlineTestingGroups[landingGroup || '__all__']
+                                ? 'animate-pulse text-[var(--brand-text)]'
+                                : ''
+                            }`}
+                          />
+                          <span>
+                            {inlineTestingGroups[landingGroup || '__all__'] ? '测速中...' : '全部测速'}
+                          </span>
+                        </button>
+                      }
                       onChange={setLandingNode}
                       ariaLabel="落地出口节点"
                       testId="chain-landing-select"
@@ -643,9 +753,12 @@ export function ChainsPage() {
             </button>
           </div>
         </section>
-      )}
+      ) : null
+          }
 
-      {/* Custom Chains Grid */}
+          if (sectionId === 'chains_list') {
+            return (
+              <>
       {tab === 'custom' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {filteredCustomChains.length === 0 ? (
@@ -840,6 +953,34 @@ export function ChainsPage() {
           )}
         </div>
       )}
+              </>
+            )
+          }
+
+          if (sectionId === 'custom_nodes') {
+            return (
+      <CustomNodesManager
+        mode="chains"
+        onSetDialer={(nodeName) => {
+          setDialerGroup('')
+          setDialerNode(nodeName)
+          invalidateFirstHop()
+          setShowComposer(true)
+          notify('ok', `已将「${nodeName}」设为前置跳板`)
+        }}
+        onSetLanding={(nodeName) => {
+          setLandingGroup('')
+          setLandingNode(nodeName)
+          setShowComposer(true)
+          notify('ok', `已将「${nodeName}」设为落地出口`)
+        }}
+      />
+            )
+          }
+
+          return null
+        }}
+      />
 
       <Modal
         open={chainProbeModal !== null}

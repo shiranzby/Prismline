@@ -566,13 +566,28 @@ pub fn is_info_only_proxy_group_view(
     })
 }
 
-fn collect_declared_outbounds(
-    proxies: &[Value],
-    groups: &[Value],
-    custom_default_group: &str,
-) -> (HashSet<String>, String) {
-    let mut valid = HashSet::new();
-    let mut non_builtin_targets = HashSet::new();
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedDefaultOutbound {
+    pub outbound: String,
+    pub target_kind: String,
+    pub warning: Option<String>,
+    pub used_fallback: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct OutboundTopology {
+    pub valid_outbounds: HashSet<String>,
+    pub declared_groups: HashSet<String>,
+    pub declared_nodes: HashSet<String>,
+    pub group_members: HashMap<String, HashSet<String>>,
+    pub fallback_group: String,
+}
+
+pub fn collect_outbound_topology(proxies: &[Value], groups: &[Value]) -> OutboundTopology {
+    let mut valid_outbounds = HashSet::new();
+    let mut declared_groups = HashSet::new();
+    let mut declared_nodes = HashSet::new();
+    let mut group_members: HashMap<String, HashSet<String>> = HashMap::new();
     let mut proxy_types: HashMap<String, String> = HashMap::new();
     for builtin in [
         "DIRECT",
@@ -582,13 +597,13 @@ fn collect_declared_outbounds(
         "REJECT-DROP",
         "GLOBAL",
     ] {
-        valid.insert(builtin.to_string());
+        valid_outbounds.insert(builtin.to_string());
     }
     for p in proxies {
         if let Some(m) = p.as_mapping() {
             if let Some(name) = m.get(&s("name")).and_then(|v| v.as_str()) {
-                valid.insert(name.to_string());
-                non_builtin_targets.insert(name.to_string());
+                valid_outbounds.insert(name.to_string());
+                declared_nodes.insert(name.to_string());
                 let ptype = m
                     .get(&s("type"))
                     .and_then(|v| v.as_str())
@@ -609,9 +624,18 @@ fn collect_declared_outbounds(
     for g in groups {
         if let Some(gm) = g.as_mapping() {
             if let Some(name) = gm.get(&s("name")).and_then(|v| v.as_str()) {
-                valid.insert(name.to_string());
+                valid_outbounds.insert(name.to_string());
                 if name != "GLOBAL" {
-                    non_builtin_targets.insert(name.to_string());
+                    declared_groups.insert(name.to_string());
+                    let mut members = HashSet::new();
+                    if let Some(seq) = gm.get(&s("proxies")).and_then(|v| v.as_sequence()) {
+                        for item in seq {
+                            if let Some(member) = item.as_str() {
+                                members.insert(member.to_string());
+                            }
+                        }
+                    }
+                    group_members.insert(name.to_string(), members);
                     let is_info = is_info_only_group_mapping(gm, &proxy_types);
                     if first_group.is_none() {
                         first_group = Some(name.to_string());
@@ -651,19 +675,265 @@ fn collect_declared_outbounds(
             }
         }
     }
-    let trimmed_custom = custom_default_group.trim();
-    let resolved_default =
-        if !trimmed_custom.is_empty() && non_builtin_targets.contains(trimmed_custom) {
-            trimmed_custom.to_string()
+    let fallback_group = preferred_named_select
+        .or(routable_select_group)
+        .or(first_routable_group)
+        .or(any_select_group)
+        .or(first_group)
+        .unwrap_or_else(|| "PROXY".to_string());
+    OutboundTopology {
+        valid_outbounds,
+        declared_groups,
+        declared_nodes,
+        group_members,
+        fallback_group,
+    }
+}
+
+pub fn resolve_app_default_from_topology(
+    settings: &AppSettings,
+    topo: &OutboundTopology,
+    has_profile_topology: bool,
+) -> ResolvedDefaultOutbound {
+    match settings.effective_app_default_target() {
+        Some(RouteTarget::ProxyNode { group, node }) => {
+            if !has_profile_topology {
+                return ResolvedDefaultOutbound {
+                    outbound: node,
+                    target_kind: "proxyNode".to_string(),
+                    warning: None,
+                    used_fallback: false,
+                };
+            }
+            if topo.declared_groups.contains(&node) && topo.declared_nodes.contains(&node) {
+                return ResolvedDefaultOutbound {
+                    outbound: topo.fallback_group.clone(),
+                    target_kind: "proxyGroup".to_string(),
+                    warning: Some(format!(
+                        "锁定的默认节点「{}」与策略组同名存在歧义，已回退到「{}」",
+                        node, topo.fallback_group
+                    )),
+                    used_fallback: true,
+                };
+            }
+            if topo.declared_nodes.contains(&node) {
+                let warning = if !group.is_empty() {
+                    let in_group = topo
+                        .group_members
+                        .get(&group)
+                        .is_some_and(|members| members.contains(&node));
+                    if !in_group {
+                        Some(format!(
+                            "默认节点「{}」已不在原策略组「{}」中，仍按该节点直接分流",
+                            node, group
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                return ResolvedDefaultOutbound {
+                    outbound: node,
+                    target_kind: "proxyNode".to_string(),
+                    warning,
+                    used_fallback: false,
+                };
+            }
+            ResolvedDefaultOutbound {
+                outbound: topo.fallback_group.clone(),
+                target_kind: "proxyGroup".to_string(),
+                warning: Some(format!(
+                    "锁定的默认节点「{}」不存在或已下线，已回退到「{}」",
+                    node, topo.fallback_group
+                )),
+                used_fallback: true,
+            }
+        }
+        Some(RouteTarget::ProxyGroup { group }) => {
+            if !has_profile_topology {
+                return ResolvedDefaultOutbound {
+                    outbound: group,
+                    target_kind: "proxyGroup".to_string(),
+                    warning: None,
+                    used_fallback: false,
+                };
+            }
+            if topo.declared_groups.contains(&group) && topo.declared_nodes.contains(&group) {
+                return ResolvedDefaultOutbound {
+                    outbound: topo.fallback_group.clone(),
+                    target_kind: "proxyGroup".to_string(),
+                    warning: Some(format!(
+                        "默认策略组「{}」与节点同名存在歧义，已回退到「{}」",
+                        group, topo.fallback_group
+                    )),
+                    used_fallback: true,
+                };
+            }
+            if topo.declared_groups.contains(&group) {
+                return ResolvedDefaultOutbound {
+                    outbound: group,
+                    target_kind: "proxyGroup".to_string(),
+                    warning: None,
+                    used_fallback: false,
+                };
+            }
+            if topo.declared_nodes.contains(&group) {
+                return ResolvedDefaultOutbound {
+                    outbound: group.clone(),
+                    target_kind: "proxyNode".to_string(),
+                    warning: Some(format!(
+                        "默认出站「{}」来自旧字段，实际匹配为具体节点",
+                        group
+                    )),
+                    used_fallback: false,
+                };
+            }
+            ResolvedDefaultOutbound {
+                outbound: topo.fallback_group.clone(),
+                target_kind: "proxyGroup".to_string(),
+                warning: Some(format!(
+                    "默认策略组「{}」不存在，已回退到「{}」",
+                    group, topo.fallback_group
+                )),
+                used_fallback: true,
+            }
+        }
+        _ => ResolvedDefaultOutbound {
+            outbound: topo.fallback_group.clone(),
+            target_kind: "proxyGroup".to_string(),
+            warning: None,
+            used_fallback: false,
+        },
+    }
+}
+
+pub fn resolve_rule_node_outbound(
+    group: &str,
+    node: &str,
+    topo: &OutboundTopology,
+    default_outbound: &str,
+    has_profile_topology: bool,
+) -> (String, Option<String>) {
+    let trimmed_node = node.trim();
+    if !has_profile_topology {
+        return (trimmed_node.to_string(), None);
+    }
+    if topo.declared_groups.contains(trimmed_node) && topo.declared_nodes.contains(trimmed_node) {
+        return (
+            default_outbound.to_string(),
+            Some(format!(
+                "节点「{}」与策略组同名存在歧义，已回退到「{}」",
+                trimmed_node, default_outbound
+            )),
+        );
+    }
+    if topo.declared_nodes.contains(trimmed_node) {
+        let trimmed_group = group.trim();
+        let warning = if !trimmed_group.is_empty()
+            && !topo
+                .group_members
+                .get(trimmed_group)
+                .is_some_and(|m| m.contains(trimmed_node))
+        {
+            Some(format!(
+                "节点「{}」已不在策略组「{}」中，仍按该节点分流",
+                trimmed_node, trimmed_group
+            ))
         } else {
-            preferred_named_select
-                .or(routable_select_group)
-                .or(first_routable_group)
-                .or(any_select_group)
-                .or(first_group)
-                .unwrap_or_else(|| "PROXY".to_string())
+            None
         };
-    (valid, resolved_default)
+        return (trimmed_node.to_string(), warning);
+    }
+    (
+        default_outbound.to_string(),
+        Some(format!(
+            "节点「{}」不存在，已回退到「{}」",
+            trimmed_node, default_outbound
+        )),
+    )
+}
+
+pub fn resolve_rule_group_outbound(
+    group: &str,
+    topo: &OutboundTopology,
+    default_outbound: &str,
+    has_profile_topology: bool,
+) -> (String, Option<String>) {
+    let trimmed_group = group.trim();
+    if !has_profile_topology {
+        return (trimmed_group.to_string(), None);
+    }
+    if topo.declared_groups.contains(trimmed_group) && topo.declared_nodes.contains(trimmed_group) {
+        return (
+            default_outbound.to_string(),
+            Some(format!(
+                "策略组「{}」与节点同名存在歧义，已回退到「{}」",
+                trimmed_group, default_outbound
+            )),
+        );
+    }
+    if topo.declared_groups.contains(trimmed_group) || topo.declared_nodes.contains(trimmed_group) {
+        return (trimmed_group.to_string(), None);
+    }
+    (
+        default_outbound.to_string(),
+        Some(format!(
+            "策略组「{}」不存在，已回退到「{}」",
+            trimmed_group, default_outbound
+        )),
+    )
+}
+
+pub fn resolve_app_default_outbound(
+    raw_yaml: Option<&str>,
+    settings: &AppSettings,
+    chains: &[ChainedProxyRule],
+) -> ResolvedDefaultOutbound {
+    let root: Mapping = match raw_yaml {
+        Some(text) if !text.trim().is_empty() => serde_yaml::from_str::<Value>(text)
+            .ok()
+            .and_then(|v| v.as_mapping().cloned())
+            .unwrap_or_default(),
+        _ => Mapping::new(),
+    };
+    let mut proxies = get_seq_or_empty(&root, "proxies");
+    let mut proxy_by_name: HashMap<String, Mapping> = HashMap::new();
+    let mut existing_names: HashSet<String> = HashSet::new();
+    for p in &proxies {
+        if let Some(m) = p.as_mapping() {
+            if let Some(name) = m.get(&s("name")).and_then(|v| v.as_str()) {
+                proxy_by_name.insert(name.to_string(), m.clone());
+                existing_names.insert(name.to_string());
+            }
+        }
+    }
+    for chain in chains.iter().filter(|c| c.enabled) {
+        if let Some(base_node) = proxy_by_name.get(&chain.landing_node) {
+            let mut cloned = base_node.clone();
+            let final_name = resolve_synthesized_chain_name(&chain.name, &existing_names);
+            cloned.insert(s("name"), s(&final_name));
+            existing_names.insert(final_name);
+            proxies.push(Value::Mapping(cloned));
+        }
+    }
+    let groups = get_seq_or_empty(&root, "proxy-groups");
+    let has_profile_topology = !proxies.is_empty() || !groups.is_empty();
+    let topo = collect_outbound_topology(&proxies, &groups);
+    resolve_app_default_from_topology(settings, &topo, has_profile_topology)
+}
+
+#[allow(dead_code)]
+fn collect_declared_outbounds(
+    proxies: &[Value],
+    groups: &[Value],
+    custom_default_group: &str,
+) -> (HashSet<String>, String) {
+    let topo = collect_outbound_topology(proxies, groups);
+    let mut tmp = AppSettings::default();
+    tmp.app_default_proxy_group = custom_default_group.trim().to_string();
+    let resolved = resolve_app_default_from_topology(&tmp, &topo, !proxies.is_empty() || !groups.is_empty());
+    (topo.valid_outbounds, resolved.outbound)
 }
 
 fn remap_target_outbound(
@@ -754,15 +1024,17 @@ pub fn resolve_app_rule_outbounds(
     }
     let groups = get_seq_or_empty(&root, "proxy-groups");
     let has_profile_topology = !proxies.is_empty() || !groups.is_empty();
-    let (valid_outbounds, default_group_name) =
-        collect_declared_outbounds(&proxies, &groups, &settings.app_default_proxy_group);
+    let topo = collect_outbound_topology(&proxies, &groups);
+    let resolved_default =
+        resolve_app_default_from_topology(settings, &topo, has_profile_topology);
+    let default_group_name = resolved_default.outbound;
     let app_mode = match settings.app_split_mode.trim().to_ascii_lowercase().as_str() {
         "whitelist" => "whitelist",
         "blacklist" => "blacklist",
         _ => "auto",
     };
     for rule in app_rules.iter().filter(|r| r.enabled) {
-        let raw_outbound = if app_mode == "blacklist" {
+        let mapped_opt = if app_mode == "blacklist" {
             Some("DIRECT".to_string())
         } else {
             match &rule.target {
@@ -775,16 +1047,40 @@ pub fn resolve_app_rule_outbounds(
                         None
                     }
                 }
-                RouteTarget::ProxyGroup { group } => Some(group.clone()),
-                RouteTarget::ProxyNode { group: _, node } => Some(node.clone()),
-                RouteTarget::ChainedProxy { chain_id } => chain_name_by_id
-                    .get(chain_id)
-                    .cloned()
-                    .or_else(|| Some(default_group_name.clone())),
+                RouteTarget::ProxyGroup { group } => Some(
+                    resolve_rule_group_outbound(
+                        group,
+                        &topo,
+                        &default_group_name,
+                        has_profile_topology,
+                    )
+                    .0,
+                ),
+                RouteTarget::ProxyNode { group, node } => Some(
+                    resolve_rule_node_outbound(
+                        group,
+                        node,
+                        &topo,
+                        &default_group_name,
+                        has_profile_topology,
+                    )
+                    .0,
+                ),
+                RouteTarget::ChainedProxy { chain_id } => {
+                    let tok = chain_name_by_id
+                        .get(chain_id)
+                        .cloned()
+                        .unwrap_or_else(|| default_group_name.clone());
+                    Some(remap_target_outbound(
+                        &tok,
+                        &topo.valid_outbounds,
+                        &default_group_name,
+                        has_profile_topology,
+                    ))
+                }
             }
         };
-        if let Some(tok) = raw_outbound {
-            let mapped = remap_target_outbound(&tok, &valid_outbounds, &default_group_name, has_profile_topology);
+        if let Some(mapped) = mapped_opt {
             out.insert(rule.id.clone(), mapped);
         }
     }
@@ -811,6 +1107,138 @@ pub fn build_runtime_yaml_full(
         None,
         None,
     )
+}
+
+pub const CUSTOM_NODES_GROUP_NAME: &str = "✨ 自定义节点";
+
+pub fn inject_custom_nodes_into_yaml(
+    raw_yaml: Option<&str>,
+    custom_nodes: &[crate::models::CustomProxyNode],
+) -> Result<Option<String>, String> {
+    let enabled_nodes: Vec<&crate::models::CustomProxyNode> =
+        custom_nodes.iter().filter(|n| n.enabled).collect();
+    if enabled_nodes.is_empty() {
+        return Ok(raw_yaml.map(|s| s.to_string()));
+    }
+
+    let mut root: Mapping = match raw_yaml {
+        Some(text) if !text.trim().is_empty() => {
+            let val: Value =
+                serde_yaml::from_str(text).map_err(|e| format!("订阅 YAML 解析失败: {}", e))?;
+            val.as_mapping()
+                .cloned()
+                .ok_or_else(|| "订阅 YAML 根节点必须是对象".to_string())?
+        }
+        _ => Mapping::new(),
+    };
+
+    let mut proxies = get_seq_or_empty(&root, "proxies");
+    let mut existing_names: HashSet<String> = HashSet::new();
+    for builtin in [
+        "DIRECT",
+        "REJECT",
+        "REJECT-DROP",
+        "PASS",
+        "COMPATIBLE",
+        "GLOBAL",
+        CUSTOM_NODES_GROUP_NAME,
+    ] {
+        existing_names.insert(builtin.to_string());
+    }
+    for p in &proxies {
+        if let Some(n) = p
+            .as_mapping()
+            .and_then(|m| m.get(&s("name")))
+            .and_then(|v| v.as_str())
+        {
+            existing_names.insert(n.to_string());
+        }
+    }
+    for g in get_seq_or_empty(&root, "proxy-groups") {
+        if let Some(n) = g
+            .as_mapping()
+            .and_then(|m| m.get(&s("name")))
+            .and_then(|v| v.as_str())
+        {
+            existing_names.insert(n.to_string());
+        }
+    }
+
+    let mut injected_names: Vec<String> = Vec::new();
+    for node in enabled_nodes {
+        let Ok(parsed) = crate::proxy_uri::parse_proxy_uri(&node.raw_uri) else {
+            continue;
+        };
+        let mut target_name: String = node
+            .name
+            .chars()
+            .filter(|c| !c.is_control() && *c != ',')
+            .collect::<String>()
+            .trim()
+            .to_string();
+        if target_name.is_empty()
+            || target_name.starts_with("_sx_")
+            || target_name.starts_with("__SX_")
+        {
+            target_name = parsed.name.clone();
+        }
+        let base_name = target_name.clone();
+        let mut suffix = 2usize;
+        while existing_names.contains(&target_name) {
+            target_name = format!("{} #{}", base_name, suffix);
+            suffix += 1;
+        }
+        let Ok(mut yaml_val) = serde_yaml::to_value(&parsed.mihomo_proxy) else {
+            continue;
+        };
+        if let Some(m) = yaml_val.as_mapping_mut() {
+            m.insert(s("name"), s(&target_name));
+            existing_names.insert(target_name.clone());
+            injected_names.push(target_name);
+            proxies.push(yaml_val);
+        }
+    }
+
+    if injected_names.is_empty() {
+        return Ok(raw_yaml.map(|s| s.to_string()));
+    }
+
+    root.insert(s("proxies"), Value::Sequence(proxies));
+    let mut groups = get_seq_or_empty(&root, "proxy-groups");
+    let mut updated = false;
+    for g in &mut groups {
+        if let Some(gm) = g.as_mapping_mut() {
+            if gm.get(&s("name")).and_then(|v| v.as_str()) == Some(CUSTOM_NODES_GROUP_NAME) {
+                let mut seq = gm
+                    .get(&s("proxies"))
+                    .and_then(|v| v.as_sequence())
+                    .cloned()
+                    .unwrap_or_default();
+                for name in &injected_names {
+                    if !seq.iter().any(|x| x.as_str() == Some(name.as_str())) {
+                        seq.push(s(name));
+                    }
+                }
+                gm.insert(s("proxies"), Value::Sequence(seq));
+                updated = true;
+            }
+        }
+    }
+    if !updated {
+        let mut gmap = Mapping::new();
+        gmap.insert(s("name"), s(CUSTOM_NODES_GROUP_NAME));
+        gmap.insert(s("type"), s("select"));
+        gmap.insert(
+            s("proxies"),
+            Value::Sequence(injected_names.iter().map(|n| s(n)).collect()),
+        );
+        groups.push(Value::Mapping(gmap));
+    }
+    root.insert(s("proxy-groups"), Value::Sequence(groups));
+
+    let out = serde_yaml::to_string(&Value::Mapping(root))
+        .map_err(|e| format!("序列化自定义节点 YAML 失败: {}", e))?;
+    Ok(Some(out))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1520,10 +1948,13 @@ pub fn build_runtime_yaml_with_extensions(
         root.insert(s("proxies"), Value::Sequence(proxies.clone()));
     }
 
-    // Resolve declared outbounds & default proxy group for listeners / app rules / overrides
+    // Resolve declared outbounds & default proxy target for listeners / app rules / overrides
     let has_profile_topology = !proxies.is_empty() || !groups.is_empty();
-    let (valid_outbounds, default_group_name) =
-        collect_declared_outbounds(&proxies, &groups, &settings.app_default_proxy_group);
+    let topo = collect_outbound_topology(&proxies, &groups);
+    let valid_outbounds = topo.valid_outbounds.clone();
+    let resolved_default =
+        resolve_app_default_from_topology(settings, &topo, has_profile_topology);
+    let default_group_name = resolved_default.outbound.clone();
 
     let app_mode = match settings.app_split_mode.trim().to_ascii_lowercase().as_str() {
         "whitelist" => "whitelist",
@@ -1704,7 +2135,7 @@ pub fn build_runtime_yaml_with_extensions(
 
     if settings.app_split_enabled {
         for rule in app_rules.iter().filter(|r| r.enabled) {
-            let raw_outbound: Option<String> = if app_mode == "blacklist" {
+            let mapped_outbound: Option<String> = if app_mode == "blacklist" {
                 Some("DIRECT".to_string())
             } else {
                 match &rule.target {
@@ -1717,23 +2148,48 @@ pub fn build_runtime_yaml_with_extensions(
                             None
                         }
                     }
-                    RouteTarget::ProxyGroup { group } => Some(group.clone()),
-                    RouteTarget::ProxyNode { group: _, node } => Some(node.clone()),
-                    RouteTarget::ChainedProxy { chain_id } => chain_name_by_id
-                        .get(chain_id)
-                        .cloned()
-                        .or_else(|| Some(default_group_name.clone())),
+                    RouteTarget::ProxyGroup { group } => {
+                        let clean_group = validate_rule_token("分流出口", group)?;
+                        Some(
+                            resolve_rule_group_outbound(
+                                &clean_group,
+                                &topo,
+                                &default_group_name,
+                                has_profile_topology,
+                            )
+                            .0,
+                        )
+                    }
+                    RouteTarget::ProxyNode { group, node } => {
+                        let clean_node = validate_rule_token("分流出口", node)?;
+                        Some(
+                            resolve_rule_node_outbound(
+                                group,
+                                &clean_node,
+                                &topo,
+                                &default_group_name,
+                                has_profile_topology,
+                            )
+                            .0,
+                        )
+                    }
+                    RouteTarget::ChainedProxy { chain_id } => {
+                        let outbound_raw = chain_name_by_id
+                            .get(chain_id)
+                            .cloned()
+                            .unwrap_or_else(|| default_group_name.clone());
+                        let outbound_token = validate_rule_token("分流出口", &outbound_raw)?;
+                        Some(remap_target_outbound(
+                            &outbound_token,
+                            &valid_outbounds,
+                            &default_group_name,
+                            has_profile_topology,
+                        ))
+                    }
                 }
             };
 
-            if let Some(outbound_raw) = raw_outbound {
-                let outbound_token = validate_rule_token("分流出口", &outbound_raw)?;
-                let outbound = remap_target_outbound(
-                    &outbound_token,
-                    &valid_outbounds,
-                    &default_group_name,
-                    has_profile_topology,
-                );
+            if let Some(outbound) = mapped_outbound {
                 let (matcher_kind, matcher_val) = match rule.match_kind {
                     MatchKind::ProcessName => {
                         let proc_name = validate_rule_token("进程名称", &rule.match_value)?;
@@ -4434,5 +4890,221 @@ rules:
         assert!(parsed.get("geox-url").is_none());
         assert!(parsed["proxy-providers"]["p1"].get("proxy").is_none());
         assert!(parsed["rule-providers"]["r1"].get("proxy").is_none());
+    }
+
+    #[test]
+    fn app_default_proxy_node_lock_preserves_independent_rules_and_does_not_mutate_group() {
+        let raw = r#"
+proxies:
+  - name: NodeA
+    type: direct
+  - name: NodeB
+    type: direct
+  - name: NodeC
+    type: direct
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - NodeA
+      - NodeB
+  - name: ALT
+    type: select
+    proxies:
+      - NodeC
+rules:
+  - MATCH,PROXY
+"#;
+        let mut settings = AppSettings::default();
+        settings.app_split_enabled = true;
+        settings.app_split_mode = "whitelist".to_string();
+        settings.app_default_proxy_target = Some(RouteTarget::ProxyNode {
+            group: "PROXY".to_string(),
+            node: "NodeB".to_string(),
+        });
+        settings.sync_app_default_fields();
+
+        let rules = vec![
+            AppProxyRule {
+                id: "r_follow".to_string(),
+                name: "Follow".to_string(),
+                enabled: true,
+                match_kind: MatchKind::ProcessName,
+                match_value: "alpha.exe".to_string(),
+                target: RouteTarget::FollowRules,
+                ..Default::default()
+            },
+            AppProxyRule {
+                id: "r_custom".to_string(),
+                name: "Custom".to_string(),
+                enabled: true,
+                match_kind: MatchKind::ProcessName,
+                match_value: "beta.exe".to_string(),
+                target: RouteTarget::ProxyNode {
+                    group: "ALT".to_string(),
+                    node: "NodeC".to_string(),
+                },
+                ..Default::default()
+            },
+        ];
+
+        let resolved = resolve_app_default_outbound(Some(raw), &settings, &[]);
+        assert_eq!(resolved.outbound, "NodeB");
+        assert_eq!(resolved.target_kind, "proxyNode");
+        assert!(!resolved.used_fallback);
+        assert!(resolved.warning.is_none());
+
+        let mapped = resolve_app_rule_outbounds(Some(raw), &settings, &[], &rules);
+        assert_eq!(mapped.get("r_follow").map(String::as_str), Some("NodeB"));
+        assert_eq!(mapped.get("r_custom").map(String::as_str), Some("NodeC"));
+
+        let out = build_runtime_yaml(Some(raw), &settings, &[], &rules).unwrap();
+        let parsed: Value = serde_yaml::from_str(&out.yaml_text).unwrap();
+        let yaml_rules: Vec<&str> = parsed["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(yaml_rules.contains(&"PROCESS-NAME,alpha.exe,NodeB"));
+        assert!(yaml_rules.contains(&"PROCESS-NAME,beta.exe,NodeC"));
+        // Group membership order is unchanged and no `now` field is injected.
+        let group_proxies: Vec<&str> = parsed["proxy-groups"][0]["proxies"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(group_proxies, vec!["NodeA", "NodeB"]);
+        assert!(parsed["proxy-groups"][0].get("now").is_none());
+    }
+
+    #[test]
+    fn app_default_proxy_target_handles_missing_moved_ambiguous_and_legacy_fields() {
+        let raw = r#"
+proxies:
+  - name: NodeA
+    type: direct
+  - name: NodeB
+    type: direct
+  - name: SharedName
+    type: direct
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - NodeA
+  - name: ALT
+    type: select
+    proxies:
+      - NodeB
+  - name: SharedName
+    type: select
+    proxies:
+      - NodeA
+rules:
+  - MATCH,PROXY
+"#;
+        // 1. Missing node -> fallback + warning
+        let mut s_missing = AppSettings::default();
+        s_missing.app_default_proxy_target = Some(RouteTarget::ProxyNode {
+            group: "PROXY".to_string(),
+            node: "GhostNode".to_string(),
+        });
+        let r_missing = resolve_app_default_outbound(Some(raw), &s_missing, &[]);
+        assert_eq!(r_missing.outbound, "PROXY");
+        assert!(r_missing.used_fallback);
+        assert!(r_missing.warning.as_deref().unwrap_or("").contains("GhostNode"));
+
+        // 2. Moved node -> still routes to NodeB + moved-group warning
+        let mut s_moved = AppSettings::default();
+        s_moved.app_default_proxy_target = Some(RouteTarget::ProxyNode {
+            group: "PROXY".to_string(),
+            node: "NodeB".to_string(),
+        });
+        let r_moved = resolve_app_default_outbound(Some(raw), &s_moved, &[]);
+        assert_eq!(r_moved.outbound, "NodeB");
+        assert!(!r_moved.used_fallback);
+        assert!(r_moved.warning.as_deref().unwrap_or("").contains("PROXY"));
+
+        // 3. Duplicate group/node name ambiguity -> fallback + warning (both default and rule)
+        let mut s_amb = AppSettings::default();
+        s_amb.app_default_proxy_target = Some(RouteTarget::ProxyNode {
+            group: "SharedName".to_string(),
+            node: "SharedName".to_string(),
+        });
+        let r_amb = resolve_app_default_outbound(Some(raw), &s_amb, &[]);
+        assert_eq!(r_amb.outbound, "PROXY");
+        assert!(r_amb.used_fallback);
+        assert!(r_amb.warning.as_deref().unwrap_or("").contains("歧义"));
+
+        let amb_rules = vec![AppProxyRule {
+            id: "r_amb".to_string(),
+            name: "Amb".to_string(),
+            enabled: true,
+            match_kind: MatchKind::ProcessName,
+            match_value: "amb.exe".to_string(),
+            target: RouteTarget::ProxyGroup {
+                group: "SharedName".to_string(),
+            },
+            ..Default::default()
+        }];
+        let mapped = resolve_app_rule_outbounds(Some(raw), &AppSettings::default(), &[], &amb_rules);
+        assert_eq!(mapped.get("r_amb").map(String::as_str), Some("PROXY"));
+
+        // 4. Legacy app_default_proxy_group compatibility
+        let mut s_legacy = AppSettings::default();
+        s_legacy.app_default_proxy_group = "ALT".to_string();
+        s_legacy.app_default_proxy_target = None;
+        let r_legacy = resolve_app_default_outbound(Some(raw), &s_legacy, &[]);
+        assert_eq!(r_legacy.outbound, "ALT");
+        assert_eq!(r_legacy.target_kind, "proxyGroup");
+        assert!(!r_legacy.used_fallback);
+        assert!(r_legacy.warning.is_none());
+
+        // 5. Legacy string pointing directly to a node name returns warning with exact node name
+        let mut s_legacy_node = AppSettings::default();
+        s_legacy_node.app_default_proxy_group = "NodeB".to_string();
+        let r_legacy_node = resolve_app_default_outbound(Some(raw), &s_legacy_node, &[]);
+        assert_eq!(r_legacy_node.outbound, "NodeB");
+        assert_eq!(r_legacy_node.target_kind, "proxyNode");
+        assert!(!r_legacy_node.used_fallback);
+    }
+
+    #[test]
+    fn inject_custom_nodes_appends_group_and_avoids_name_collisions() {
+        let base_yaml = "proxies:\n  - name: SG-Demo\n    type: ss\n    server: 203.0.113.1\n    port: 443\n    cipher: aes-256-gcm\n    password: demo\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [SG-Demo]\nrules:\n  - MATCH,PROXY\n";
+        let nodes = vec![
+            crate::models::CustomProxyNode {
+                id: "cn-1".to_string(),
+                name: "SG-Demo".to_string(),
+                protocol: "socks5".to_string(),
+                server: "203.0.113.10".to_string(),
+                port: 1080,
+                raw_uri: "socks5://demo-user:demo-pass@203.0.113.10:1080#SG-Demo".to_string(),
+                redacted_uri: "socks5://***@203.0.113.10:1080#SG-Demo".to_string(),
+                enabled: true,
+                remark: String::new(),
+                created_at_ms: 1,
+            },
+            crate::models::CustomProxyNode {
+                id: "cn-2".to_string(),
+                name: "Disabled-Node".to_string(),
+                protocol: "http".to_string(),
+                server: "203.0.113.20".to_string(),
+                port: 8080,
+                raw_uri: "http://203.0.113.20:8080#Disabled-Node".to_string(),
+                redacted_uri: "http://203.0.113.20:8080#Disabled-Node".to_string(),
+                enabled: false,
+                remark: String::new(),
+                created_at_ms: 2,
+            },
+        ];
+        let out = inject_custom_nodes_into_yaml(Some(base_yaml), &nodes)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("SG-Demo #2"));
+        assert!(out.contains(CUSTOM_NODES_GROUP_NAME));
+        assert!(!out.contains("Disabled-Node"));
     }
 }

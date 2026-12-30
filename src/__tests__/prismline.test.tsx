@@ -10,7 +10,12 @@ import { Layout } from '../components/Layout'
 import { Modal } from '../components/Modal'
 import { OutboundTargetPicker } from '../components/OutboundTargetPicker'
 import { buildFontFamilyStack, applyFontSettingsToDocument } from '../services/fontManager'
-import { api, resetMockNodeIppureCacheForTests, resetMockTrafficStatsForTests } from '../services/api'
+import {
+  api,
+  resetMockAppProxySyncForTests,
+  resetMockNodeIppureCacheForTests,
+  resetMockTrafficStatsForTests
+} from '../services/api'
 import { App } from '../App'
 import { AppProxyPage } from '../pages/AppProxy'
 import { ChainsPage } from '../pages/Chains'
@@ -277,7 +282,7 @@ describe('Prismline core UI & interactions', () => {
 
     // Switch to "代理与内核" tab where port inputs live
     saveSpy.mockClear()
-    fireEvent.click(screen.getByRole('tab', { name: /代理与内核/ }))
+    fireEvent.click(screen.getByRole('tab', { name: /代理与网络/ }))
     const mixedInput = screen.getByLabelText(/Mixed 代理端口/) as HTMLInputElement
 
     // 2. Rejects out-of-range port (< 1024) and does not call saveSettings
@@ -381,7 +386,7 @@ describe('Prismline core UI & interactions', () => {
       .mockRejectedValueOnce(new Error('端口已被占用'))
 
     render(<SettingsPage />)
-    fireEvent.click(screen.getByRole('tab', { name: /代理与内核/ }))
+    fireEvent.click(screen.getByRole('tab', { name: /代理与网络/ }))
     const mixedInput = screen.getByLabelText(/Mixed 代理端口/) as HTMLInputElement
     const ctrlInput = screen.getByLabelText(/外部控制器端口/) as HTMLInputElement
     const secretInput = screen.getByLabelText(/控制器密钥/) as HTMLInputElement
@@ -623,7 +628,14 @@ describe('Prismline core UI & interactions', () => {
       target: { kind: 'proxyNode', group: 'SG-VPS', node: 'SG|SG-HY2' }
     })
     expect(kickSpy).toHaveBeenCalledWith('微信.exe', null)
-    expect(await screen.findByText(/已配规则：锁定节点 · SG\|SG-HY2（SG-VPS）/)).toBeInTheDocument()
+    expect(
+      await screen.findByText((_content, node) =>
+        Boolean(
+          node?.tagName === 'SPAN' &&
+            node.textContent?.match(/已配规则：锁定节点 · SG\|SG-HY2（SG-VPS）/)
+        )
+      )
+    ).toBeInTheDocument()
 
     // Simulate accumulated hit on the saved rule, refresh store, then switch 微信.exe to Direct -> reuses same rule ID & preserves hits
     savedRules[0] = { ...savedRules[0], verifiedHits: 7 }
@@ -1234,8 +1246,9 @@ describe('Prismline core UI & interactions', () => {
     expect(document.querySelector('aside.sx-sidebar')?.getAttribute('data-sidebar-style')).toBe('soft')
     // Also verify sidebar edit toggle hides a nav item while keeping Settings protected
     fireEvent.click(screen.getByTestId('sidebar-edit-toggle'))
-    expect(screen.queryByLabelText('隐藏 设置')).toBeNull()
-    expect(screen.getByLabelText('隐藏 链式代理')).toBeInTheDocument()
+    const sidebar = document.querySelector('aside.sx-sidebar') as HTMLElement
+    expect(within(sidebar).queryByLabelText('隐藏 设置')).toBeNull()
+    expect(within(sidebar).getByLabelText('隐藏 链式代理')).toBeInTheDocument()
   })
 
   it('TrafficStatsPage switches ranges, sorts/filters tabs, clears stats via Modal, and computes exact windows/scale', async () => {
@@ -1272,7 +1285,7 @@ describe('Prismline core UI & interactions', () => {
       fireEvent.click(screen.getByRole('tab', { name: /代理节点/ }))
       expect(await screen.findByText('SG|SG-HY2 · 自有新加坡')).toBeInTheDocument()
 
-      fireEvent.change(screen.getByPlaceholderText('搜索网卡 / 规则 / 节点 / 进程名...'), {
+      fireEvent.change(screen.getByPlaceholderText('搜索网卡 / 规则 / 节点 / 进程名 / 应用名...'), {
         target: { value: 'HK-HY2' }
       })
       expect(screen.queryByText('SG|SG-HY2 · 自有新加坡')).not.toBeInTheDocument()
@@ -2142,11 +2155,14 @@ describe('Prismline core UI & interactions', () => {
       proxyGroupOrder: ['PROXY', 'PROXY'],
       hiddenProxyNodes: { PROXY: ['A', 'A', 'B'] }
     })
-    expect(migrated.layoutSchemaVersion).toBe(4)
+    expect(migrated.layoutSchemaVersion).toBe(6)
     expect(migrated.toolboxWidgets).toEqual([
       'env_audit',
+      'nic_metric',
       'terminal_proxy',
-      'kernel_maintenance'
+      'kernel_maintenance',
+      'route_trace',
+      'bandwidth_speedtest'
     ])
     expect(migrated.proxyGroupOrder).toEqual(['PROXY'])
     expect(migrated.hiddenProxyNodes).toEqual({ PROXY: ['A', 'B'] })
@@ -2192,7 +2208,7 @@ describe('Prismline core UI & interactions', () => {
       layoutSchemaVersion: 3,
       navOrder: ['dashboard', 'proxies', 'chains', 'apps', 'settings']
     })
-    expect(migrated.layoutSchemaVersion).toBe(4)
+    expect(migrated.layoutSchemaVersion).toBe(6)
     expect(migrated.navOrder.indexOf('proxy_pool')).toBe(migrated.navOrder.indexOf('chains') + 1)
 
     await act(async () => {
@@ -2215,9 +2231,10 @@ describe('Prismline core UI & interactions', () => {
     // SettingsPage renders wallpaper card, lifecycle switches & WebDAV defaults
     const settingsView = render(<SettingsPage />)
     expect(screen.getByTestId('settings-wallpaper-card')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: /代理与内核/ }))
+    fireEvent.click(screen.getByRole('tab', { name: /托盘与悬浮窗/ }))
     expect(await screen.findByTestId('settings-lifecycle-card')).toBeInTheDocument()
-    expect(screen.getByTestId('settings-backup-webdav-card')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: /备份与同步/ }))
+    expect(await screen.findByTestId('settings-backup-webdav-card')).toBeInTheDocument()
     expect(screen.getByLabelText('WebDAV 服务器地址')).toHaveValue('https://dav.jianguoyun.com/dav/')
     expect(screen.getByLabelText('WebDAV 备份目录')).toHaveValue('Prismline')
     // focusedFieldRef guards active WebDAV input against background settings updates
@@ -4693,10 +4710,10 @@ describe('Prismline core UI & interactions', () => {
       longitude: 103.79
     }
     const splitView = render(<IpPureInspector data={sampleGeo} showMap />)
-    expect(splitView.getByTestId('ippure-split-layout').className).toContain('@[420px]:grid-cols-[minmax(216px,1.12fr)_minmax(180px,0.88fr)]')
+    expect(splitView.getByTestId('ippure-split-layout').className).toContain('@[540px]:grid-cols-[minmax(256px,1.02fr)_minmax(216px,0.98fr)]')
     expect(splitView.getByTestId('ippure-split-layout').parentElement?.className).toContain('@container')
-    expect(splitView.getByTestId('ippure-map').className).toContain('@[420px]:min-h-[228px]')
-    expect(splitView.getByTestId('ippure-ip-value').className).toContain('text-[16px]')
+    expect(splitView.getByTestId('ippure-map').className).toContain('@[540px]:min-h-[212px]')
+    expect(splitView.getByTestId('ippure-ip-value').className).toContain('text-[13px]')
     splitView.unmount()
 
     const compactView = render(<IpPureInspector data={sampleGeo} compact showMap />)
@@ -4724,7 +4741,7 @@ describe('Prismline core UI & interactions', () => {
         expect(dashView.getByTestId('ippure-split-layout')).toBeInTheDocument()
       })
       const pillGrid = dashView.getByTestId('dashboard-ai-pills-grid')
-      expect(pillGrid.className).toContain('@[390px]:grid-cols-3')
+      expect(pillGrid.className).toContain('@[480px]:grid-cols-3')
       expect(pillGrid.getAttribute('data-probe-count')).toBe('3')
       expect(dashView.getByTestId('dashboard-custom-probes-btn').closest('.flex-wrap')).not.toBeNull()
 
@@ -4758,7 +4775,7 @@ describe('Prismline core UI & interactions', () => {
       await waitFor(() => {
         const updatedGrid = dashView.getByTestId('dashboard-ai-pills-grid')
         expect(updatedGrid.getAttribute('data-probe-count')).toBe('4')
-        expect(updatedGrid.className).toContain('@[540px]:grid-cols-4')
+        expect(updatedGrid.className).toContain('@[560px]:grid-cols-4')
       })
       const updatedState = useAppStore.getState()
       expect(
@@ -4934,7 +4951,7 @@ describe('Prismline core UI & interactions', () => {
       layoutSchemaVersion: 4,
       navOrder: ['dashboard', 'proxies', 'chains', 'proxy_pool', 'settings']
     })
-    expect(migrated.layoutSchemaVersion).toBe(4)
+    expect(migrated.layoutSchemaVersion).toBe(6)
     expect(migrated.navOrder.indexOf('node_monitor')).toBe(migrated.navOrder.indexOf('proxies') + 1)
     expect(migrated.navOrder.indexOf('proxy_pool')).toBe(migrated.navOrder.indexOf('chains') + 1)
 
@@ -5059,7 +5076,7 @@ describe('Prismline core UI & interactions', () => {
       layoutSchemaVersion: 4,
       navOrder: ['dashboard', 'proxies', 'chains', 'proxy_pool', 'apps', 'settings']
     })
-    expect(migrated.layoutSchemaVersion).toBe(4)
+    expect(migrated.layoutSchemaVersion).toBe(6)
     expect(migrated.navOrder.indexOf('link_aggregation')).toBe(
       migrated.navOrder.indexOf('proxy_pool') + 1
     )
@@ -5134,7 +5151,7 @@ describe('Prismline core UI & interactions', () => {
       layoutSchemaVersion: 4,
       navOrder: ['dashboard', 'proxies', 'chains', 'proxy_pool', 'link_aggregation', 'apps', 'settings']
     })
-    expect(migrated.layoutSchemaVersion).toBe(4)
+    expect(migrated.layoutSchemaVersion).toBe(6)
     expect(migrated.navOrder.indexOf('overlay_mesh')).toBe(
       migrated.navOrder.indexOf('link_aggregation') + 1
     )
@@ -5626,10 +5643,21 @@ describe('Prismline core UI & interactions', () => {
 
     try {
       const view = render(<DashboardPage />)
+      const profileRow = screen.getByTestId('overview-current-profile-row')
+      expect(profileRow.className).toContain('flex')
+      expect(profileRow.className).toContain('items-center')
       const activeNodeEl = screen.getByTestId('overview-active-node-name')
       expect(activeNodeEl.textContent).toContain('|HK-VPS · 剩余 853.3G / 1000G 超长节点完整展示')
+      expect(activeNodeEl.getAttribute('title')).toContain('超长节点完整展示')
       expect(activeNodeEl.className).not.toContain('max-w-[120px]')
-      expect(activeNodeEl.className).not.toContain('truncate')
+
+      // Node dropdown headerAction must be icon-only with aria-label="全部测速"
+      const nodeWrap = screen.getByTestId('overview-node-select')
+      fireEvent.click(within(nodeWrap).getByRole('button'))
+      const testAllBtn = screen.getByTestId('dashboard-node-dropdown-test-all')
+      expect(testAllBtn.getAttribute('aria-label')).toBe('全部测速')
+      expect(testAllBtn.textContent?.trim()).toBe('')
+      fireEvent.keyDown(document, { key: 'Escape' })
 
       // Group dropdown defaults to PROXY, not 账号信息
       const groupWrap = screen.getByTestId('overview-group-select')
@@ -5955,9 +5983,9 @@ describe('Prismline core UI & interactions', () => {
     expect(infoCard.contains(purityMeter)).toBe(true)
     expect(splitLayout.className).toContain('flex-1')
     expect(splitLayout.className).toContain('h-full')
-    expect(mapEl.className).toContain('min-h-[180px]')
-    expect(mapEl.className).toContain('@[420px]:flex-1')
-    expect(mapEl.className).toContain('@[420px]:h-full')
+    expect(mapEl.className).toContain('min-h-[136px]')
+    expect(mapEl.className).toContain('@[540px]:flex-1')
+    expect(mapEl.className).toContain('@[540px]:h-full')
     view.unmount()
   })
 
@@ -6025,6 +6053,7 @@ describe('Prismline core UI & interactions', () => {
       expect(useAppStore.getState().settingsTabIntent).toBe('proxy_core')
       const { SettingsPage } = await import('../pages/Settings')
       const settingsView = render(<SettingsPage />)
+      fireEvent.click(await settingsView.findByRole('tab', { name: '内核与更新' }))
       expect(await settingsView.findByTestId('settings-core-update-box')).toBeInTheDocument()
       settingsView.unmount()
 
@@ -6176,7 +6205,7 @@ describe('Prismline core UI & interactions', () => {
       // 2. Settings PAC card: mode toggle, port validation, bypass add/remove, copy URL, script preview
       const { SettingsPage } = await import('../pages/Settings')
       const sv = render(<SettingsPage />)
-      fireEvent.click(sv.getByRole('tab', { name: '代理与内核' }))
+      fireEvent.click(sv.getByRole('tab', { name: '代理与网络' }))
       expect(await sv.findByTestId('settings-pac-card')).toBeInTheDocument()
 
       fireEvent.click(within(sv.getByTestId('settings-sysproxy-mode')).getByRole('button', { name: 'PAC 自动脚本' }))
@@ -6269,7 +6298,7 @@ describe('Prismline core UI & interactions', () => {
       const { FloatingWidget } = await import('../components/FloatingWidget')
 
       const sv = render(<SettingsPage />)
-      fireEvent.click(sv.getByRole('tab', { name: '代理与内核' }))
+      fireEvent.click(sv.getByRole('tab', { name: '托盘与悬浮窗' }))
       expect(await sv.findByTestId('settings-hotkeys-card')).toBeInTheDocument()
 
       // Record toggleWindow -> bare key & Shift-only rejected -> Ctrl+Shift+1 (code: Digit1) accepted -> duplicate rejected
@@ -6287,8 +6316,8 @@ describe('Prismline core UI & interactions', () => {
       fireEvent.click(sv.getByTestId('settings-hotkey-record-toggleTun'))
       fireEvent.keyDown(window, { key: '!', ctrlKey: true, shiftKey: true, code: 'Digit1' })
       expect(sv.getByRole('alert')).toHaveTextContent('已被')
-      fireEvent.click(sv.getByRole('tab', { name: '外观与字体' }))
-      fireEvent.click(sv.getByRole('tab', { name: '代理与内核' }))
+      fireEvent.click(sv.getByRole('tab', { name: '常规与外观' }))
+      fireEvent.click(sv.getByRole('tab', { name: '托盘与悬浮窗' }))
       expect(sv.getByTestId('settings-hotkey-record-toggleTun')).toHaveAttribute('aria-pressed', 'false')
 
       // Floating widget toggle persists through Zustand queue and survives subsequent patchSettings
@@ -6365,7 +6394,7 @@ describe('Prismline core UI & interactions', () => {
       // 2. Settings service error state keeps install disabled
       const errSpy = vi.spyOn(api, 'getServiceStatus').mockRejectedValueOnce(new Error('IPC down'))
       const svErr = render(<SettingsPage />)
-      fireEvent.click(svErr.getByRole('tab', { name: '代理与内核' }))
+      fireEvent.click(svErr.getByRole('tab', { name: '代理与网络' }))
       expect(await svErr.findByTestId('settings-service-error')).toHaveTextContent('IPC down')
       expect(svErr.getByTestId('settings-service-install-btn')).toBeDisabled()
       svErr.unmount()
@@ -6382,7 +6411,7 @@ describe('Prismline core UI & interactions', () => {
         canManage: false
       })
       const svIso = render(<SettingsPage />)
-      fireEvent.click(svIso.getByRole('tab', { name: '代理与内核' }))
+      fireEvent.click(svIso.getByRole('tab', { name: '代理与网络' }))
       await waitFor(() => {
         expect(svIso.getByTestId('settings-service-installed-pill')).toHaveTextContent('未安装')
       })
@@ -6430,15 +6459,15 @@ describe('Prismline core UI & interactions', () => {
       })
       try {
         const sv = render(<SettingsPage />)
-        fireEvent.click(sv.getByRole('tab', { name: '代理与内核' }))
+        fireEvent.click(sv.getByRole('tab', { name: '代理与网络' }))
         expect(sv.queryByText(/WinDivert/i)).not.toBeInTheDocument()
         expect(await sv.findByTestId('settings-service-card')).toBeInTheDocument()
         // While initial request is pending, install button MUST stay disabled
         expect(sv.getByTestId('settings-service-install-btn')).toBeDisabled()
 
         // Switch away and back (triggers call #2 which resolves immediately, superseding stale call #1)
-        fireEvent.click(sv.getByRole('tab', { name: '外观与字体' }))
-        fireEvent.click(sv.getByRole('tab', { name: '代理与内核' }))
+        fireEvent.click(sv.getByRole('tab', { name: '常规与外观' }))
+        fireEvent.click(sv.getByRole('tab', { name: '代理与网络' }))
         await waitFor(() => {
           expect(sv.getByTestId('settings-service-install-btn')).not.toBeDisabled()
         })
@@ -6452,9 +6481,9 @@ describe('Prismline core UI & interactions', () => {
         // Switching tab closes service confirm modal cleanly
         fireEvent.click(sv.getByTestId('settings-service-install-btn'))
         expect(await screen.findByTestId('settings-service-confirm-modal')).toBeInTheDocument()
-        fireEvent.click(sv.getByRole('tab', { name: '外观与字体' }))
+        fireEvent.click(sv.getByRole('tab', { name: '常规与外观' }))
         expect(screen.queryByTestId('settings-service-confirm-modal')).not.toBeInTheDocument()
-        fireEvent.click(sv.getByRole('tab', { name: '代理与内核' }))
+        fireEvent.click(sv.getByRole('tab', { name: '代理与网络' }))
 
         await waitFor(() => {
           expect(sv.getByTestId('settings-service-install-btn')).not.toBeDisabled()
@@ -6542,7 +6571,7 @@ describe('Prismline core UI & interactions', () => {
           canManage: false
         })
         const svUnIso = render(<SettingsPage />)
-        fireEvent.click(svUnIso.getByRole('tab', { name: '代理与内核' }))
+        fireEvent.click(svUnIso.getByRole('tab', { name: '代理与网络' }))
         expect(await svUnIso.findByTestId('settings-service-uninstall-btn')).toBeDisabled()
         svUnIso.unmount()
         busySvcSpy.mockRestore()
@@ -6564,14 +6593,14 @@ describe('Prismline core UI & interactions', () => {
             })
         )
         const svSlow = render(<SettingsPage />)
-        fireEvent.click(svSlow.getByRole('tab', { name: '代理与内核' }))
+        fireEvent.click(svSlow.getByRole('tab', { name: '代理与网络' }))
         await waitFor(() => expect(svSlow.getByTestId('settings-service-install-btn')).not.toBeDisabled())
         fireEvent.click(svSlow.getByTestId('settings-service-install-btn'))
         fireEvent.click(await screen.findByTestId('settings-service-confirm-submit'))
         // Switch away and back while install is in-flight — must NOT overwrite with getServiceStatus
         getSvcInFlightSpy.mockClear()
-        fireEvent.click(svSlow.getByRole('tab', { name: '外观与字体' }))
-        fireEvent.click(svSlow.getByRole('tab', { name: '代理与内核' }))
+        fireEvent.click(svSlow.getByRole('tab', { name: '常规与外观' }))
+        fireEvent.click(svSlow.getByRole('tab', { name: '代理与网络' }))
         expect(getSvcInFlightSpy).not.toHaveBeenCalled()
         resolveInstall({
           installed: true,
@@ -6784,7 +6813,7 @@ describe('Prismline core UI & interactions', () => {
     try {
       await useAppStore.getState().bootstrap()
       const sv = render(<SettingsPage />)
-      fireEvent.click(await sv.findByRole('tab', { name: '界面与模块定制' }))
+      fireEvent.click(await sv.findByRole('tab', { name: '常规与外观' }))
       expect(await sv.findByTestId('settings-custom-css-editor')).toBeInTheDocument()
       sv.unmount()
 
@@ -7036,7 +7065,7 @@ describe('Prismline core UI & interactions', () => {
       await useAppStore.getState().bootstrap()
       const { SettingsPage } = await import('../pages/Settings')
       const sv = render(<SettingsPage />)
-      fireEvent.click(await sv.findByRole('tab', { name: '代理与内核' }))
+      fireEvent.click(await sv.findByRole('tab', { name: '代理与网络' }))
       expect(await sv.findByTestId('settings-portable-scheme-card')).toBeInTheDocument()
       expect(sv.getByTestId('settings-portable-badge')).toHaveTextContent('标准模式')
       const sw = sv.getByRole('switch', { name: '注册 prismline、clash 与 mihomo 协议关联' })
@@ -7049,6 +7078,403 @@ describe('Prismline core UI & interactions', () => {
       sv.unmount()
     } finally {
       useAppStore.setState({ settings: prevSettings })
+    }
+  })
+
+  it('AppProxy default outbound picker locks concrete node without calling selectProxy and recovers stale or ambiguous targets', async () => {
+    const prevSettings = useAppStore.getState().settings
+    const prevProxies = useAppStore.getState().proxies
+    const prevRules = useAppStore.getState().appRules
+    const selectSpy = vi.spyOn(api, 'selectProxy').mockResolvedValue(undefined)
+    const saveRuleSpy = vi.spyOn(api, 'saveAppRule')
+    const scanAppsSpy = vi.spyOn(api, 'scanInstalledApps').mockResolvedValue([
+      {
+        id: 'app-alpha',
+        name: 'AlphaClient',
+        exePath: 'C:\\Apps\\AlphaClient.exe',
+        source: 'Registry',
+        publisher: 'Example',
+        iconDataUrl: null
+      }
+    ])
+    const scanProcsSpy = vi.spyOn(api, 'scanRunningProcesses').mockResolvedValue([])
+    const syncSnapSpy = vi.spyOn(api, 'getAppProxySyncSnapshot').mockResolvedValue({
+      effectivePort: 17890,
+      autoSyncOnPortChange: true,
+      startupDriftDetected: false,
+      startupDriftSummary: null,
+      apps: [],
+      lastError: null
+    })
+
+    const independentRule = {
+      id: 'rule-keep-independent',
+      name: 'IndependentApp',
+      enabled: true,
+      matchKind: 'processName' as const,
+      matchValue: 'independent.exe',
+      exePath: null,
+      iconDataUrl: null,
+      includeChildren: true,
+      cmdlinePattern: null,
+      target: { kind: 'proxyGroup' as const, group: 'ALT' },
+      verifiedHits: 0,
+      lastExitIp: null,
+      killSwitch: false,
+      allowQuic: true,
+      bypassTailscale: false,
+      bypassLanDirect: false
+    }
+
+    const testProxies = {
+      coreRunning: true,
+      groups: [
+        { name: 'PROXY', groupType: 'Selector', now: 'NodeA', all: ['NodeA'], hidden: false, icon: null },
+        { name: 'ALT', groupType: 'Selector', now: 'NodeB', all: ['NodeB', 'SharedName'], hidden: false, icon: null },
+        { name: 'SharedName', groupType: 'Selector', now: 'NodeA', all: ['NodeA'], hidden: false, icon: null }
+      ],
+      nodes: {
+        PROXY: { name: 'PROXY', proxyType: 'Selector', now: 'NodeA', all: ['NodeA'], delay: null, dialerProxy: null, udp: true },
+        ALT: { name: 'ALT', proxyType: 'Selector', now: 'NodeB', all: ['NodeB', 'SharedName'], delay: null, dialerProxy: null, udp: true },
+        SharedName: { name: 'SharedName', proxyType: 'Selector', now: null, all: [], delay: 99, dialerProxy: null, udp: true },
+        NodeA: { name: 'NodeA', proxyType: 'Hysteria2', now: null, all: [], delay: 42, dialerProxy: null, udp: true },
+        NodeB: { name: 'NodeB', proxyType: 'Vless', now: null, all: [], delay: 88, dialerProxy: null, udp: true }
+      }
+    }
+
+    try {
+      await useAppStore.getState().bootstrap()
+      const baseSettings = useAppStore.getState().settings!
+      useAppStore.setState({
+        settings: {
+          ...baseSettings,
+          appSplitEnabled: true,
+          appSplitMode: 'auto',
+          appDefaultProxyGroup: 'PROXY',
+          appDefaultProxyTarget: { kind: 'proxyGroup', group: 'PROXY' }
+        },
+        proxies: testProxies,
+        appRules: [independentRule]
+      })
+
+      const view = render(<AppProxyPage />)
+      const picker = await view.findByTestId('app-default-target-picker')
+      const groupWrap = within(picker).getByTestId('app-default-group-select')
+      const nodeWrap = within(picker).getByTestId('app-default-node-select')
+      expect(groupWrap.textContent).toContain('PROXY')
+      expect(nodeWrap.textContent).toContain('跟随组当前节点')
+
+      // Switch group to ALT, then lock NodeB directly in the second independent dropdown
+      fireEvent.click(within(groupWrap).getByRole('button'))
+      fireEvent.click(await screen.findByRole('option', { name: /ALT/ }))
+      await waitFor(() => expect(groupWrap.textContent).toContain('ALT'))
+      fireEvent.click(within(nodeWrap).getByRole('button'))
+      const optNodeB = await screen.findByRole('option', { name: /^NodeB\b/ })
+      fireEvent.click(optNodeB)
+
+      await waitFor(() => {
+        const s = useAppStore.getState().settings
+        expect(s?.appDefaultProxyTarget).toEqual({
+          kind: 'proxyNode',
+          group: 'ALT',
+          node: 'NodeB'
+        })
+      })
+      // Locking default node MUST NEVER mutate the group's global `now` or call selectProxy
+      expect(selectSpy).not.toHaveBeenCalled()
+      expect(useAppStore.getState().proxies.groups.find((g) => g.name === 'ALT')?.now).toBe('NodeB')
+      expect(useAppStore.getState().proxies.groups.find((g) => g.name === 'PROXY')?.now).toBe('NodeA')
+      // Existing independent rule stays untouched
+      expect(useAppStore.getState().appRules.find((r) => r.id === independentRule.id)?.target).toEqual({
+        kind: 'proxyGroup',
+        group: 'ALT'
+      })
+
+      // Quick "强制代理" inherits the locked node directly
+      const alphaPolicyGroup = await view.findByRole('group', { name: 'AlphaClient 分流策略' })
+      fireEvent.click(within(alphaPolicyGroup).getByRole('button', { name: '强制代理' }))
+      await waitFor(() => {
+        expect(saveRuleSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: 'AlphaClient',
+            target: { kind: 'proxyNode', group: 'ALT', node: 'NodeB' }
+          })
+        )
+      })
+
+      // Create modal inherits the locked node too
+      fireEvent.click(view.getByRole('button', { name: '新建应用规则' }))
+      expect(await screen.findByTestId('cascade-lock-indicator')).toHaveTextContent('NodeB')
+      fireEvent.keyDown(window, { key: 'Escape' })
+
+      // Ambiguous duplicate group/node name triggers warning banner with 1-click fix
+      act(() => {
+        useAppStore.setState({
+          settings: {
+            ...useAppStore.getState().settings!,
+            appDefaultProxyGroup: 'SharedName',
+            appDefaultProxyTarget: { kind: 'proxyNode', group: 'ALT', node: 'SharedName' }
+          }
+        })
+      })
+      const banner = await view.findByTestId('default-target-health-banner')
+      expect(banner).toHaveTextContent('歧义')
+      fireEvent.click(view.getByTestId('default-target-fix-btn'))
+      await waitFor(() => {
+        expect(useAppStore.getState().settings?.appDefaultProxyTarget).toEqual({
+          kind: 'proxyGroup',
+          group: 'PROXY'
+        })
+      })
+
+      // Missing node also triggers warning banner
+      act(() => {
+        useAppStore.setState({
+          settings: {
+            ...useAppStore.getState().settings!,
+            appDefaultProxyTarget: { kind: 'proxyNode', group: 'PROXY', node: 'MissingNode' }
+          }
+        })
+      })
+      expect(await view.findByTestId('default-target-health-banner')).toHaveTextContent('MissingNode')
+      view.unmount()
+    } finally {
+      selectSpy.mockRestore()
+      saveRuleSpy.mockRestore()
+      scanAppsSpy.mockRestore()
+      scanProcsSpy.mockRestore()
+      syncSnapSpy.mockRestore()
+      resetMockAppProxySyncForTests()
+      useAppStore.setState({
+        settings: prevSettings,
+        proxies: prevProxies,
+        appRules: prevRules
+      })
+    }
+  })
+
+  it('AppProxySyncPanel distinguishes 3 honest stages, skips custom external proxies, never exposes kill buttons, and shows modal opt-in strip', async () => {
+    const prevSettings = useAppStore.getState().settings
+    const prevRules = useAppStore.getState().appRules
+    const scanAppsSpy = vi.spyOn(api, 'scanInstalledApps').mockResolvedValue([
+      {
+        id: 'app-antigravity',
+        name: 'Antigravity',
+        exePath: 'C:\\Apps\\agy.exe',
+        source: 'Registry',
+        publisher: 'Example',
+        iconDataUrl: null
+      }
+    ])
+    const scanProcsSpy = vi.spyOn(api, 'scanRunningProcesses').mockResolvedValue([])
+
+    const mockSnap = {
+      effectivePort: 17890,
+      autoSyncOnPortChange: true,
+      startupDriftDetected: true,
+      startupDriftSummary: '启动检测：Antigravity 的代理配置端口与当前内核端口 :17890 不一致',
+      lastError: null,
+      apps: [
+        {
+          appId: 'antigravity',
+          appLabel: 'Antigravity',
+          managed: false,
+          ruleConfigured: true,
+          matchedRuleIds: ['r-agy'],
+          proxySyncState: 'drifted' as const,
+          trafficHit: false,
+          verifiedHits: 0,
+          activeConnections: 0,
+          processStatus: {
+            state: 'needs_restart' as const,
+            pids: [4242],
+            stalePorts: [7890],
+            detail: '检测到旧代理端口 (7890)，需手动重启该应用'
+          },
+          entries: [
+            {
+              id: 'antigravity-powertools',
+              appId: 'antigravity',
+              label: 'AGY Powertools settings.json',
+              displayPath: '%USERPROFILE%\\.gemini\\antigravity\\plugin_data\\agy-powertools\\settings.json',
+              format: 'json',
+              exists: true,
+              managed: false,
+              state: 'drifted' as const,
+              detectedPort: 7890,
+              targetPort: 17890,
+              lastBackupPath: null,
+              lastError: null
+            }
+          ]
+        },
+        {
+          appId: 'codex',
+          appLabel: 'Codex',
+          managed: true,
+          ruleConfigured: true,
+          matchedRuleIds: ['r-codex'],
+          proxySyncState: 'synced' as const,
+          trafficHit: false,
+          verifiedHits: 0,
+          activeConnections: 0,
+          processStatus: { state: 'not_running' as const, pids: [], stalePorts: [], detail: '进程未运行' },
+          entries: [
+            {
+              id: 'codex-env',
+              appId: 'codex',
+              label: '.codex\\.env',
+              displayPath: '%USERPROFILE%\\.codex\\.env',
+              format: 'env',
+              exists: true,
+              managed: true,
+              state: 'synced' as const,
+              detectedPort: 17890,
+              targetPort: 17890,
+              lastBackupPath: null,
+              lastError: null
+            }
+          ]
+        },
+        {
+          appId: 't3code',
+          appLabel: 'T3 Code',
+          managed: true,
+          ruleConfigured: true,
+          matchedRuleIds: ['r-t3'],
+          proxySyncState: 'synced' as const,
+          trafficHit: true,
+          verifiedHits: 3,
+          activeConnections: 1,
+          processStatus: { state: 'active_on_target' as const, pids: [8181], stalePorts: [], detail: '已连接当前端口 :17890' },
+          entries: []
+        },
+        {
+          appId: 'gemini',
+          appLabel: 'Gemini',
+          managed: true,
+          ruleConfigured: false,
+          matchedRuleIds: [],
+          proxySyncState: 'custom_external' as const,
+          trafficHit: false,
+          verifiedHits: 0,
+          activeConnections: 0,
+          processStatus: { state: 'not_running' as const, pids: [], stalePorts: [], detail: '进程未运行' },
+          entries: [
+            {
+              id: 'gemini-toolkit-json',
+              appId: 'gemini',
+              label: 'Toolkit gemini-proxy.json',
+              displayPath: '%LOCALAPPDATA%\\AntigravityToolkit\\gemini-proxy.json',
+              format: 'json',
+              exists: true,
+              managed: true,
+              state: 'custom_external' as const,
+              detectedPort: null,
+              targetPort: 17890,
+              lastBackupPath: null,
+              lastError: null
+            }
+          ]
+        }
+      ]
+    }
+
+    const snapSpy = vi.spyOn(api, 'getAppProxySyncSnapshot').mockResolvedValue(mockSnap)
+    const setManagedSpy = vi.spyOn(api, 'setAppProxySyncManaged').mockResolvedValue({
+      ...mockSnap,
+      apps: mockSnap.apps.map((a) => (a.appId === 'antigravity' ? { ...a, managed: true } : a))
+    })
+    const syncSpy = vi.spyOn(api, 'syncAppProxyConfigs').mockResolvedValue({
+      snapshot: {
+        ...mockSnap,
+        startupDriftDetected: false,
+        startupDriftSummary: null,
+        apps: mockSnap.apps.map((a) =>
+          a.appId === 'antigravity' ? { ...a, managed: true, proxySyncState: 'synced' as const } : a
+        )
+      },
+      updatedCount: 1,
+      skippedCount: 0,
+      failedCount: 0,
+      messages: ['已同步 AGY Powertools settings.json -> :17890']
+    })
+
+    try {
+      await useAppStore.getState().bootstrap()
+      useAppStore.setState({
+        appRules: [
+          {
+            id: 'r-agy',
+            name: 'Antigravity',
+            enabled: true,
+            matchKind: 'exePath',
+            matchValue: 'agy.exe',
+            exePath: 'C:\\Apps\\agy.exe',
+            iconDataUrl: null,
+            includeChildren: true,
+            cmdlinePattern: null,
+            target: { kind: 'proxyGroup', group: 'PROXY' },
+            verifiedHits: 0,
+            lastExitIp: null,
+            killSwitch: false,
+            allowQuic: true,
+            bypassTailscale: false,
+            bypassLanDirect: false
+          }
+        ]
+      })
+
+      const view = render(<AppProxyPage />)
+      // Panel auto-expands on drift & renders read-only startup drift notice
+      const panel = await view.findByTestId('app-proxy-sync-panel')
+      expect(await within(panel).findByTestId('startup-drift-banner')).toHaveTextContent('Antigravity')
+      expect(within(panel).queryByRole('button', { name: /结束进程|杀死|Kill/i })).not.toBeInTheDocument()
+
+      // Strictly separate 3 stages: Codex synced MUST still say 待真实流量命中
+      const codexRow = await within(panel).findByTestId('sync-app-row-codex')
+      expect(codexRow).toHaveTextContent('规则已配置')
+      expect(codexRow).toHaveTextContent('代理已同步')
+      expect(codexRow).toHaveTextContent('待真实流量命中')
+      expect(codexRow).not.toHaveTextContent('实际流量已命中')
+
+      // T3 Code has real trafficHit -> 实际流量已命中
+      const t3Row = within(panel).getByTestId('sync-app-row-t3code')
+      expect(t3Row).toHaveTextContent('实际流量已命中')
+
+      // Gemini custom external proxy clearly labeled and skipped
+      const geminiRow = within(panel).getByTestId('sync-app-row-gemini')
+      expect(geminiRow).toHaveTextContent('自定义外部代理（已跳过）')
+
+      // Antigravity shows needs_restart without kill button
+      const agyRow = within(panel).getByTestId('sync-app-row-antigravity')
+      expect(agyRow).toHaveTextContent('需手动重启')
+      expect(agyRow).toHaveTextContent('端口漂移')
+
+      // Toggle managed switch invokes setAppProxySyncManaged
+      fireEvent.click(within(agyRow).getByTestId('sync-app-toggle-antigravity'))
+      await waitFor(() => {
+        expect(setManagedSpy).toHaveBeenCalledWith({ appId: 'antigravity', appManaged: true })
+      })
+
+      // Rule modal shows inline entry strip with 1-click opt-in & sync
+      fireEvent.click(view.getByRole('button', { name: '编辑规则 Antigravity' }))
+      const strip = await screen.findByTestId('modal-proxy-sync-strip')
+      expect(strip).toHaveTextContent('agy-powertools')
+      fireEvent.click(screen.getByTestId('modal-opt-in-sync-btn'))
+      await waitFor(() => {
+        expect(syncSpy).toHaveBeenCalledWith('antigravity')
+      })
+      fireEvent.keyDown(window, { key: 'Escape' })
+      view.unmount()
+    } finally {
+      scanAppsSpy.mockRestore()
+      scanProcsSpy.mockRestore()
+      snapSpy.mockRestore()
+      setManagedSpy.mockRestore()
+      syncSpy.mockRestore()
+      resetMockAppProxySyncForTests()
+      useAppStore.setState({ settings: prevSettings, appRules: prevRules })
     }
   })
 })

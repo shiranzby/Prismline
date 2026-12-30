@@ -132,9 +132,6 @@ export function syncDesktopReleaseAndShortcut() {
     }
   }
 
-  runChecked('icacls', [installDir, '/setintegritylevel', '(OI)(CI)medium'], { stdio: 'pipe' })
-  runChecked('icacls', [newExePath, '/setintegritylevel', 'medium'], { stdio: 'pipe' })
-
   swapInstalledBinary(newExePath, installedExe, installDir, productName, true)
 
   const sizeBytes = statSync(installedExe).size
@@ -151,6 +148,29 @@ export function syncDesktopReleaseAndShortcut() {
   const targetDirMarker = path.join(rootDir, 'src-tauri', 'target')
   const psScript = [
     "$ErrorActionPreference = 'Stop'",
+    'Add-Type -TypeDefinition @"',
+    'using System;',
+    'using System.Runtime.InteropServices;',
+    'public static class SxIntegrity {',
+    '  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]',
+    '  public static extern uint SetNamedSecurityInfoW(string pObjectName, int ObjectType, uint SecurityInfo, IntPtr psidOwner, IntPtr psidGroup, IntPtr pDacl, IntPtr pSacl);',
+    '}',
+    '"@',
+    // Clear any explicit Mandatory Label ceiling (e.g. legacy Medium or sandbox Low) using
+    // LABEL_SECURITY_INFORMATION (0x10) with an empty 8-byte ACL (no SeSecurityPrivilege needed).
+    '$emptyAcl = [byte[]]@(2, 0, 8, 0, 0, 0, 0, 0)',
+    '$aclHandle = [System.Runtime.InteropServices.GCHandle]::Alloc($emptyAcl, [System.Runtime.InteropServices.GCHandleType]::Pinned)',
+    'try {',
+    '  $aclPtr = $aclHandle.AddrOfPinnedObject()',
+    '  foreach ($p in @($env:SX_INSTALL_DIR, $env:SX_INSTALLED_EXE)) {',
+    '    if (Test-Path -LiteralPath $p) {',
+    '      $rc = [SxIntegrity]::SetNamedSecurityInfoW($p, 1, 0x00000010, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, $aclPtr)',
+    '      Write-Output ("CLEAR_INTEGRITY_RC=" + $rc + ":" + $p)',
+    '    }',
+    '  }',
+    '} finally {',
+    '  $aclHandle.Free()',
+    '}',
     "$desktop = [Environment]::GetFolderPath('Desktop')",
     '$ws = New-Object -ComObject WScript.Shell',
     '$canonicalName = "$($env:SX_PRODUCT).lnk"',
@@ -176,7 +196,21 @@ export function syncDesktopReleaseAndShortcut() {
     'if (Test-Path $runKeyPath) {',
     '  $curRun = Get-ItemProperty -Path $runKeyPath -Name $env:SX_PRODUCT -ErrorAction SilentlyContinue',
     '  if ($null -ne $curRun) {',
+    '    $rawVal = ([string]$curRun.($env:SX_PRODUCT)).Trim()',
+    '    $rawTail = ""',
+    '    if ($rawVal -match \'^"[^"]+"\\s*(.*)$\') {',
+    '      $rawTail = $Matches[1].Trim()',
+    '    } elseif ($rawVal -match \'^.+?\\.exe\\s+(.+)$\') {',
+    '      $rawTail = $Matches[1].Trim()',
+    '    }',
+    '    $safeArgs = @()',
+    '    foreach ($tok in ($rawTail -split \'\\s+\')) {',
+    '      if ($tok -in @(\'--autostart\', \'--silent\', \'--minimized\') -and -not ($safeArgs -contains $tok)) {',
+    '        $safeArgs += $tok',
+    '      }',
+    '    }',
     '    $quoted = \'"\' + $env:SX_INSTALLED_EXE + \'"\'',
+    '    if ($safeArgs.Count -gt 0) { $quoted = "$quoted " + ($safeArgs -join \' \') }',
     '    Set-ItemProperty -Path $runKeyPath -Name $env:SX_PRODUCT -Value $quoted',
     '    Write-Output ("UPDATED_RUN_KEY=" + $quoted)',
     '  }',

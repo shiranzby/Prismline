@@ -20,9 +20,14 @@ import {
   Wrench,
   Zap
 } from 'lucide-react'
+import { BandwidthSpeedtestCard } from '../components/BandwidthSpeedtestCard'
 import { DnsQueryWorkbenchCard } from '../components/DnsQueryWorkbenchCard'
+import { useContextMenu } from '../components/ContextMenu'
 import { IpPureInspector } from '../components/IpPureInspector'
 import { ModuleCustomizerPopover } from '../components/ModuleCustomizerPopover'
+import { NicMetricCard } from '../components/NicMetricCard'
+import { packMasonryRuns } from '../components/PageSectionHost'
+import { RouteTraceCard } from '../components/RouteTraceCard'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ServiceBrandIcon } from '../components/ServiceBrandIcon'
 import { ServiceProbeCustomizerModal } from '../components/ServiceProbeCustomizerModal'
@@ -65,10 +70,23 @@ let savedToolboxFormDraft = {
   pmtuHost: '223.5.5.5'
 }
 
+const FULL_WIDTH_TOOLBOX_IDS = new Set(['nic_metric', 'route_trace', 'bandwidth_speedtest'])
+const TOOLBOX_EST_HEIGHTS: Record<string, number> = {
+  env_audit: 440,
+  exit_matrix: 620,
+  dns_latency: 380,
+  deep_probes: 360,
+  terminal_proxy: 340,
+  kernel_maintenance: 360
+}
+
 const TOOLBOX_WIDGET_DEFS = [
   { id: 'env_audit', label: '网络基线体检与快照自愈' },
+  { id: 'nic_metric', label: '网卡跃点与优先级调整' },
   { id: 'exit_matrix', label: '真实出口与双通道连通矩阵' },
   { id: 'dns_latency', label: 'DNS 劫持与三轮 TTFB 测速' },
+  { id: 'route_trace', label: '来回程路由追踪与线路识别' },
+  { id: 'bandwidth_speedtest', label: '真实吞吐带宽测速' },
   { id: 'deep_probes', label: '六维并发深层协议探测' },
   { id: 'terminal_proxy', label: '终端代理配置' },
   { id: 'kernel_maintenance', label: '内核缓存与数据目录维护' }
@@ -92,6 +110,7 @@ function maskExitIp(ip: string): string {
 }
 
 export function ToolboxPage() {
+  const { openContextMenu } = useContextMenu()
   const {
     settings,
     settingsSaving,
@@ -116,13 +135,73 @@ export function ToolboxPage() {
   const tbReorder = usePointerReorder({
     groupId: 'toolbox-widgets',
     items: widgetOrder,
-    disabled: !layoutEditMode,
+    disabled: !layoutEditMode && widgetOrder.length < 2,
+    holdMs: layoutEditMode ? 0 : 240,
+    slopPx: 6,
+    ignoreInteractiveChildren: true,
     onReorder: (next) => {
       const visibleOnly = next.filter((id) => widgetSet.has(id))
       void patchAdvanced({ toolboxWidgets: visibleOnly }).catch(() => undefined)
     }
   })
   const renderedWidgetOrder = tbReorder.previewOrder ?? widgetOrder
+
+  const [tbHeights, setTbHeights] = useState<Record<string, number>>({})
+  const tbNodeMapRef = useRef<Map<string, HTMLElement>>(new Map())
+  const tbObserverRef = useRef<ResizeObserver | null>(null)
+  const tbDraggingRef = useRef(false)
+  tbDraggingRef.current = tbReorder.isDragging
+
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      if (tbDraggingRef.current) return
+      setTbHeights((prev) => {
+        let changed = false
+        let next = prev
+        for (const entry of entries) {
+          const el = entry.target as HTMLElement
+          const wid = el.dataset.toolboxId
+          if (!wid) continue
+          const h = Math.round(entry.contentRect.height)
+          const prevH = prev[wid] ?? 0
+          const threshold = prevH === 0 ? 2 : 12
+          if (h > 0 && Math.abs(prevH - h) > threshold) {
+            if (!changed) {
+              next = { ...prev }
+              changed = true
+            }
+            next[wid] = h
+          }
+        }
+        return next
+      })
+    })
+    tbObserverRef.current = ro
+    for (const el of tbNodeMapRef.current.values()) {
+      ro.observe(el)
+    }
+    return () => {
+      ro.disconnect()
+      tbObserverRef.current = null
+    }
+  }, [])
+
+  const attachTbRef = useCallback(
+    (id: string) => (el: HTMLElement | null) => {
+      const map = tbNodeMapRef.current
+      const prev = map.get(id)
+      if (prev && prev !== el) {
+        tbObserverRef.current?.unobserve(prev)
+        map.delete(id)
+      }
+      if (el) {
+        map.set(id, el)
+        tbObserverRef.current?.observe(el)
+      }
+    },
+    []
+  )
 
   // Module 1: Baseline Audit & Snapshots (SWR warm cache prevents refetch twitch on page entry)
   const [auditSnap, setAuditSnap] = useState<BaselineAuditSnapshot>(() => getBaselineAuditSnapshot())
@@ -149,7 +228,19 @@ export function ToolboxPage() {
       .filter((n): n is string => Boolean(n))
     return names.length > 0 ? names.join(' / ') : 'Baidu / Google / Gemini / Claude / Cursor / GitHub / OpenAI / Cloudflare'
   }, [adv.toolboxProbeIds, adv.customServiceProbes])
-  const [busy, setBusy] = useState<string | null>(null)
+  const [busyMap, setBusyMap] = useState<Record<string, boolean>>({})
+  const setBusyKey = useCallback((key: string, val: boolean) => {
+    setBusyMap((prev) => {
+      if (Boolean(prev[key]) === val) return prev
+      if (!val) {
+        const next = { ...prev }
+        delete next[key]
+        return next
+      }
+      return { ...prev, [key]: true }
+    })
+  }, [])
+  const isBusy = useCallback((key: string) => Boolean(busyMap[key]), [busyMap])
   const exitCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mountedRef = useRef(true)
 
@@ -262,7 +353,7 @@ export function ToolboxPage() {
 
   const repairDeepSeqRef = useRef(0)
   const runRepair = async (actionId: string) => {
-    setBusy(actionId)
+    setBusyKey(`repair:${actionId}`, true)
     try {
       const snap = await api.executeSafeRepair(actionId)
       const refreshErr = await refreshAll(true)
@@ -278,12 +369,12 @@ export function ToolboxPage() {
     } catch (e) {
       notify('err', String(e))
     } finally {
-      if (mountedRef.current) setBusy(null)
+      if (mountedRef.current) setBusyKey(`repair:${actionId}`, false)
     }
   }
 
   const rollback = async (id: string) => {
-    setBusy(`rollback-${id}`)
+    setBusyKey(`rollback:${id}`, true)
     try {
       await api.rollbackRepairSnapshot(id)
       const refreshErr = await refreshAll(true)
@@ -292,7 +383,7 @@ export function ToolboxPage() {
     } catch (e) {
       notify('err', String(e))
     } finally {
-      setBusy(null)
+      if (mountedRef.current) setBusyKey(`rollback:${id}`, false)
     }
   }
 
@@ -328,14 +419,14 @@ export function ToolboxPage() {
       notify('err', '请输入要检测的域名')
       return
     }
-    setBusy('dns_probe')
+    setBusyKey('dns_probe', true)
     try {
       const res = await api.probeDnsHijack(clean)
       setDnsReport(res)
     } catch (e) {
       notify('err', String(e))
     } finally {
-      setBusy(null)
+      if (mountedRef.current) setBusyKey('dns_probe', false)
     }
   }
 
@@ -345,42 +436,42 @@ export function ToolboxPage() {
       notify('err', '请输入要测速的目标 URL 或域名')
       return
     }
-    setBusy('latency_probe')
+    setBusyKey('latency_probe', true)
     try {
       const res = await api.probeTargetLatency(clean, probeViaProxy)
       setLatencyReport(res)
     } catch (e) {
       notify('err', String(e))
     } finally {
-      setBusy(null)
+      if (mountedRef.current) setBusyKey('latency_probe', false)
     }
   }
 
   const runDeepProbes = async () => {
-    setBusy('deep_probes')
+    setBusyKey('deep_probes', true)
     try {
       const res = await api.runDeepNetProbes(pmtuHost.trim() || null)
       setDeepReport(res)
     } catch (e) {
       notify('err', String(e))
     } finally {
-      setBusy(null)
+      if (mountedRef.current) setBusyKey('deep_probes', false)
     }
   }
 
   const handleLoadUwp = async () => {
-    setBusy('uwp')
+    setBusyKey('uwp', true)
     try {
       await warmUwpLoopbackApps(true)
     } catch (e) {
       notify('err', String(e))
     } finally {
-      setBusy(null)
+      if (mountedRef.current) setBusyKey('uwp', false)
     }
   }
 
   const handleKernelAction = async (kind: 'fakeip' | 'geo' | 'datadir') => {
-    setBusy(kind)
+    setBusyKey(`kernel:${kind}`, true)
     try {
       if (kind === 'fakeip') {
         await api.flushFakeipCache()
@@ -396,7 +487,7 @@ export function ToolboxPage() {
     } catch (e) {
       notify('err', String(e))
     } finally {
-      setBusy(null)
+      if (mountedRef.current) setBusyKey(`kernel:${kind}`, false)
     }
   }
 
@@ -416,14 +507,14 @@ export function ToolboxPage() {
   }
 
   const handleLaunchTerminal = async () => {
-    setBusy('launch_terminal')
+    setBusyKey('launch_terminal', true)
     try {
       const msg = await api.launchProxiedTerminal()
       notify('ok', msg)
     } catch (e) {
       notify('err', String(e))
     } finally {
-      setBusy(null)
+      if (mountedRef.current) setBusyKey('launch_terminal', false)
     }
   }
 
@@ -464,13 +555,66 @@ export function ToolboxPage() {
   const report = localAudit
 
   const renderWidget = (id: string) => {
-    const dragProps = layoutEditMode ? tbReorder.bindDragSource(id) : {}
+    const dragProps = tbReorder.bindDragSource(id)
     const dragCls =
-      layoutEditMode && tbReorder.draggingId === id
+      tbReorder.draggingId === id
         ? 'cursor-grabbing'
         : layoutEditMode
           ? 'ring-1 ring-dashed ring-[var(--brand)]/50 cursor-grab'
           : ''
+
+    if (id === 'route_trace') {
+      return (
+        <div
+          key={id}
+          {...dragProps}
+          data-testid="toolbox-widget-route-trace"
+          className={`xl:col-span-2 rounded-2xl ${dragCls}`}
+        >
+          <RouteTraceCard />
+        </div>
+      )
+    }
+
+    if (id === 'bandwidth_speedtest') {
+      return (
+        <div
+          key={id}
+          {...dragProps}
+          data-testid="toolbox-widget-bandwidth-speedtest"
+          className={`xl:col-span-2 rounded-2xl ${dragCls}`}
+        >
+          <BandwidthSpeedtestCard />
+        </div>
+      )
+    }
+
+    if (id === 'nic_metric') {
+      return (
+        <section
+          key={id}
+          {...dragProps}
+          data-testid="toolbox-widget-nic-metric"
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              { kind: 'label', id: 'tb-nic-hdr', label: '模块 · 网卡跃点与优先级调整' },
+              {
+                id: 'tb-nic-hide',
+                label: '隐藏此模块',
+                onSelect: () => {
+                  void patchAdvanced({
+                    toolboxWidgets: widgetOrder.filter((w) => w !== 'nic_metric')
+                  }).catch(() => undefined)
+                }
+              }
+            ])
+          }}
+          className={`sx-card p-5 xl:col-span-2 ${dragCls}`}
+        >
+          <NicMetricCard onNotify={notify} />
+        </section>
+      )
+    }
 
     if (id === 'env_audit') {
       return (
@@ -478,7 +622,19 @@ export function ToolboxPage() {
           key={id}
           {...dragProps}
           data-testid="toolbox-widget-env-audit"
-          className={`sx-card p-5 space-y-4 xl:col-span-6 h-full flex flex-col ${dragCls}`}
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              { kind: 'label', id: 'tb-env-hdr', label: '模块 · 网络基线体检' },
+              {
+                id: 'tb-env-hide',
+                label: '隐藏此模块',
+                onSelect: () => {
+                  void patchAdvanced({ toolboxWidgets: widgetOrder.filter((w) => w !== 'env_audit') }).catch(() => undefined)
+                }
+              }
+            ])
+          }}
+          className={`sx-card p-5 space-y-4 flex flex-col ${dragCls}`}
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -501,6 +657,15 @@ export function ToolboxPage() {
           {auditSnap.error && (
             <div role="alert" className="px-3 py-2 rounded-[9px] border border-[var(--red)]/35 bg-[var(--red-bg)] text-[var(--red-ink)] text-xs">
               基线扫描失败：{auditSnap.error}
+            </div>
+          )}
+          {!report && auditSnap.loading && (
+            <div
+              data-testid="toolbox-audit-loading"
+              className="sx-card-subtle px-3.5 py-3 flex items-center gap-2 text-xs text-[var(--muted)]"
+            >
+              <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--brand)] shrink-0" />
+              <span>正在执行默认 Windows 网络基线体检…</span>
             </div>
           )}
 
@@ -527,7 +692,7 @@ export function ToolboxPage() {
             </div>
           )}
 
-          <div className="space-y-2" data-reorder-ignore="true">
+          <div className="space-y-2">
             {(report?.items ?? []).map((item) => (
               <div
                 key={`${item.layer}-${item.title}`}
@@ -549,7 +714,7 @@ export function ToolboxPage() {
                 {item.fixableId && (
                   <button
                     type="button"
-                    disabled={busy !== null}
+                    disabled={isBusy(`repair:${item.fixableId}`)}
                     onClick={() => void runRepair(item.fixableId!)}
                     className="sx-btn sx-btn-sm sx-btn-primary text-xs shrink-0 flex items-center gap-1 sx-pressable"
                   >
@@ -560,7 +725,7 @@ export function ToolboxPage() {
             ))}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1" data-reorder-ignore="true">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
             <div className="sx-card-subtle p-3.5 space-y-2">
               <div className="text-xs font-semibold text-[var(--ink)]">安全修复与引擎状态</div>
               <div className="text-[11px] text-[var(--muted)]">{winDivert?.message}</div>
@@ -585,7 +750,7 @@ export function ToolboxPage() {
               )}
               <button
                 type="button"
-                disabled={busy !== null}
+                disabled={isBusy('repair:clear_orphan_sysproxy')}
                 onClick={() => void runRepair('clear_orphan_sysproxy')}
                 className="sx-btn sx-btn-sm w-full text-xs justify-between sx-pressable"
               >
@@ -594,7 +759,7 @@ export function ToolboxPage() {
               </button>
               <button
                 type="button"
-                disabled={busy !== null}
+                disabled={isBusy('repair:disable_wpad')}
                 onClick={() => void runRepair('disable_wpad')}
                 className="sx-btn sx-btn-sm w-full text-xs justify-between sx-pressable"
               >
@@ -603,7 +768,7 @@ export function ToolboxPage() {
               </button>
               <button
                 type="button"
-                disabled={busy !== null}
+                disabled={isBusy('repair:clean_dev_proxy_env')}
                 onClick={() => void runRepair('clean_dev_proxy_env')}
                 className="sx-btn sx-btn-sm w-full text-xs justify-between sx-pressable"
               >
@@ -612,7 +777,7 @@ export function ToolboxPage() {
               </button>
               <button
                 type="button"
-                disabled={busy !== null}
+                disabled={isBusy('repair:flush_dns')}
                 onClick={() => void runRepair('flush_dns')}
                 className="sx-btn sx-btn-sm w-full text-xs justify-between sx-pressable"
               >
@@ -639,7 +804,7 @@ export function ToolboxPage() {
                       </div>
                       <button
                         type="button"
-                        disabled={busy !== null}
+                        disabled={isBusy(`rollback:${s.id}`)}
                         onClick={() => void rollback(s.id)}
                         className="sx-btn sx-btn-sm text-[11px] flex items-center gap-1 shrink-0 disabled:opacity-50"
                       >
@@ -661,7 +826,24 @@ export function ToolboxPage() {
           key={id}
           {...dragProps}
           data-testid="toolbox-widget-exit-matrix"
-          className={`sx-card p-5 space-y-4 xl:col-span-6 h-full flex flex-col ${dragCls}`}
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              { kind: 'label', id: 'tb-exit-hdr', label: '模块 · 真实出口与连通矩阵' },
+              {
+                id: 'tb-exit-reprobe',
+                label: '重新探测出口与矩阵',
+                onSelect: () => void runExitAndMatrix(true)
+              },
+              {
+                id: 'tb-exit-hide',
+                label: '隐藏此模块',
+                onSelect: () => {
+                  void patchAdvanced({ toolboxWidgets: widgetOrder.filter((w) => w !== 'exit_matrix') }).catch(() => undefined)
+                }
+              }
+            ])
+          }}
+          className={`sx-card p-5 space-y-4 flex flex-col ${dragCls}`}
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -715,7 +897,7 @@ export function ToolboxPage() {
                   ? 'proxy'
                   : 'direct'
             return (
-            <div className="space-y-2.5" data-reorder-ignore="true">
+            <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <SegmentedTabs<'proxy' | 'direct'>
@@ -798,7 +980,7 @@ export function ToolboxPage() {
           })()}
 
           {matrixProxy.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" data-reorder-ignore="true">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {matrixProxy.map((m, idx) => {
                 const d = matrixDirect[idx]
                 return (
@@ -857,7 +1039,19 @@ export function ToolboxPage() {
           key={id}
           {...dragProps}
           data-testid="toolbox-widget-dns-latency"
-          className={`sx-card p-5 space-y-5 xl:col-span-6 h-full flex flex-col justify-between ${dragCls}`}
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              { kind: 'label', id: 'tb-dns-hdr', label: '模块 · DNS 劫持与 TTFB 测速' },
+              {
+                id: 'tb-dns-hide',
+                label: '隐藏此模块',
+                onSelect: () => {
+                  void patchAdvanced({ toolboxWidgets: widgetOrder.filter((w) => w !== 'dns_latency') }).catch(() => undefined)
+                }
+              }
+            ])
+          }}
+          className={`sx-card p-5 space-y-5 flex flex-col justify-between ${dragCls}`}
         >
           {/* DNS Hijack / DoH Compare */}
           <div className="space-y-3">
@@ -876,7 +1070,7 @@ export function ToolboxPage() {
                 value={dnsHost}
                 onChange={(e) => setDnsHost(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && busy !== 'dns_probe') {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && !isBusy('dns_probe')) {
                     e.preventDefault()
                     void runDnsProbe()
                   }
@@ -886,11 +1080,11 @@ export function ToolboxPage() {
               />
               <button
                 type="button"
-                disabled={busy === 'dns_probe'}
+                disabled={isBusy('dns_probe')}
                 onClick={() => void runDnsProbe()}
                 className="sx-btn sx-btn-primary text-xs inline-flex items-center gap-1 sx-pressable shrink-0 whitespace-nowrap"
               >
-                <Zap className="w-3.5 h-3.5" /> {busy === 'dns_probe' ? '对比中...' : '开始 DNS 对比检测'}
+                <Zap className="w-3.5 h-3.5" /> {isBusy('dns_probe') ? '对比中...' : '开始 DNS 对比检测'}
               </button>
             </div>
 
@@ -963,7 +1157,7 @@ export function ToolboxPage() {
                 value={probeUrl}
                 onChange={(e) => setProbeUrl(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && busy !== 'latency_probe') {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && !isBusy('latency_probe')) {
                     e.preventDefault()
                     void runLatencyProbe()
                   }
@@ -987,11 +1181,11 @@ export function ToolboxPage() {
               </div>
               <button
                 type="button"
-                disabled={busy === 'latency_probe'}
+                disabled={isBusy('latency_probe')}
                 onClick={() => void runLatencyProbe()}
                 className="sx-btn sx-btn-primary text-xs inline-flex items-center gap-1 sx-pressable whitespace-nowrap"
               >
-                <Activity className="w-3.5 h-3.5" /> {busy === 'latency_probe' ? '测速中...' : '运行三轮实测'}
+                <Activity className="w-3.5 h-3.5" /> {isBusy('latency_probe') ? '测速中...' : '运行三轮实测'}
               </button>
             </div>
 
@@ -1054,7 +1248,19 @@ export function ToolboxPage() {
           key={id}
           {...dragProps}
           data-testid="toolbox-widget-deep-probes"
-          className={`sx-card p-5 space-y-4 xl:col-span-6 h-full flex flex-col ${dragCls}`}
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              { kind: 'label', id: 'tb-deep-hdr', label: '模块 · 六维深层协议探测' },
+              {
+                id: 'tb-deep-hide',
+                label: '隐藏此模块',
+                onSelect: () => {
+                  void patchAdvanced({ toolboxWidgets: widgetOrder.filter((w) => w !== 'deep_probes') }).catch(() => undefined)
+                }
+              }
+            ])
+          }}
+          className={`sx-card p-5 space-y-4 flex flex-col ${dragCls}`}
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -1072,7 +1278,7 @@ export function ToolboxPage() {
                 value={pmtuHost}
                 onChange={(e) => setPmtuHost(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && busy !== 'deep_probes') {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && !isBusy('deep_probes')) {
                     e.preventDefault()
                     void runDeepProbes()
                   }
@@ -1082,16 +1288,16 @@ export function ToolboxPage() {
               />
               <button
                 type="button"
-                disabled={busy === 'deep_probes'}
+                disabled={isBusy('deep_probes')}
                 onClick={() => void runDeepProbes()}
                 className="sx-btn sx-btn-primary text-xs inline-flex items-center gap-1.5 sx-pressable whitespace-nowrap"
               >
-                <Radar className="w-3.5 h-3.5" /> {busy === 'deep_probes' ? '并发探测中...' : '运行六项深度并发探测'}
+                <Radar className="w-3.5 h-3.5" /> {isBusy('deep_probes') ? '并发探测中...' : '运行六项深度并发探测'}
               </button>
             </div>
           </div>
 
-          <div className="sx-card-subtle p-3 flex flex-wrap items-center justify-between gap-3" data-reorder-ignore="true">
+          <div className="sx-card-subtle p-3 flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs">
               <span className="font-semibold text-[var(--ink)]">Windows WPAD 自动代理检测（Bit 0x08）：</span>
               <span
@@ -1106,7 +1312,7 @@ export function ToolboxPage() {
             </div>
             <button
               type="button"
-              disabled={busy !== null}
+              disabled={isBusy('repair:disable_wpad')}
               onClick={() => void runRepair('disable_wpad')}
               className="sx-btn sx-btn-sm text-xs sx-pressable"
             >
@@ -1115,7 +1321,7 @@ export function ToolboxPage() {
           </div>
 
           {deepReport ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" data-reorder-ignore="true">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {deepReport.items.map((item) => {
                 const statusBadge =
                   item.status === 'ok'
@@ -1151,7 +1357,19 @@ export function ToolboxPage() {
           key={id}
           {...dragProps}
           data-testid="toolbox-widget-terminal-proxy"
-          className={`sx-card p-5 space-y-3 xl:col-span-6 h-full flex flex-col ${dragCls}`}
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              { kind: 'label', id: 'tb-term-hdr', label: '模块 · 终端代理配置' },
+              {
+                id: 'tb-term-hide',
+                label: '隐藏此模块',
+                onSelect: () => {
+                  void patchAdvanced({ toolboxWidgets: widgetOrder.filter((w) => w !== 'terminal_proxy') }).catch(() => undefined)
+                }
+              }
+            ])
+          }}
+          className={`sx-card p-5 space-y-3 flex flex-col ${dragCls}`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -1165,15 +1383,15 @@ export function ToolboxPage() {
             <button
               type="button"
               data-reorder-ignore="true"
-              disabled={busy === 'launch_terminal'}
+              disabled={isBusy('launch_terminal')}
               onClick={() => void handleLaunchTerminal()}
               className="sx-btn sx-btn-sm sx-btn-primary text-xs inline-flex items-center gap-1.5 sx-pressable shrink-0"
             >
               <Terminal className="w-3.5 h-3.5" />
-              {busy === 'launch_terminal' ? '启动中...' : '一键开启代理终端'}
+              {isBusy('launch_terminal') ? '启动中...' : '一键开启代理终端'}
             </button>
           </div>
-          <div className="space-y-2.5 flex-1" data-reorder-ignore="true">
+          <div className="space-y-2.5 flex-1">
             {snippets.map((s) => {
               const isCopied = copiedId === s.id
               return (
@@ -1213,7 +1431,19 @@ export function ToolboxPage() {
           key={id}
           {...dragProps}
           data-testid="toolbox-widget-kernel-maintenance"
-          className={`sx-card p-5 space-y-4 xl:col-span-6 h-full flex flex-col ${dragCls}`}
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              { kind: 'label', id: 'tb-km-hdr', label: '模块 · 内核缓存与数据目录' },
+              {
+                id: 'tb-km-hide',
+                label: '隐藏此模块',
+                onSelect: () => {
+                  void patchAdvanced({ toolboxWidgets: widgetOrder.filter((w) => w !== 'kernel_maintenance') }).catch(() => undefined)
+                }
+              }
+            ])
+          }}
+          className={`sx-card p-5 space-y-4 flex flex-col ${dragCls}`}
         >
           <div className="space-y-2.5">
             <h2 className="text-base font-semibold text-[var(--ink)] flex items-center gap-2">
@@ -1222,10 +1452,10 @@ export function ToolboxPage() {
             <p className="text-xs text-[var(--muted)] mt-0.5">
               管理内核 Fake-IP 缓存、Geo 数据库与 Microsoft Store 回环豁免
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5" data-reorder-ignore="true">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <button
                 type="button"
-                disabled={busy !== null}
+                disabled={isBusy('kernel:fakeip')}
                 onClick={() => void handleKernelAction('fakeip')}
                 className="px-3 py-2.5 text-xs rounded-[10px] border border-[var(--line)] hover:border-[var(--brand)] flex flex-col items-start gap-1 sx-pressable"
               >
@@ -1235,7 +1465,7 @@ export function ToolboxPage() {
               </button>
               <button
                 type="button"
-                disabled={busy !== null}
+                disabled={isBusy('kernel:geo')}
                 onClick={() => void handleKernelAction('geo')}
                 className="px-3 py-2.5 text-xs rounded-[10px] border border-[var(--line)] hover:border-[var(--brand)] flex flex-col items-start gap-1 sx-pressable"
               >
@@ -1245,7 +1475,7 @@ export function ToolboxPage() {
               </button>
               <button
                 type="button"
-                disabled={busy !== null}
+                disabled={isBusy('kernel:datadir')}
                 onClick={() => void handleKernelAction('datadir')}
                 className="px-3 py-2.5 text-xs rounded-[10px] border border-[var(--line)] hover:border-[var(--brand)] flex flex-col items-start gap-1 sx-pressable"
               >
@@ -1261,18 +1491,18 @@ export function ToolboxPage() {
             )}
           </div>
 
-          <div className="sx-card-subtle p-3.5 space-y-2.5 flex-1" data-reorder-ignore="true">
+          <div className="sx-card-subtle p-3.5 space-y-2.5 flex-1">
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-semibold text-[var(--ink)]">
                 Windows UWP / Store 应用回环豁免列表
               </div>
               <button
                 type="button"
-                disabled={busy === 'uwp'}
+                disabled={isBusy('uwp')}
                 onClick={() => void handleLoadUwp()}
                 className="sx-btn sx-btn-sm text-xs inline-flex items-center gap-1"
               >
-                <RefreshCw className="w-3 h-3" /> {busy === 'uwp' ? '读取中...' : '查询已豁免 UWP'}
+                <RefreshCw className="w-3 h-3" /> {isBusy('uwp') ? '读取中...' : '查询已豁免 UWP'}
               </button>
             </div>
 
@@ -1340,8 +1570,51 @@ export function ToolboxPage() {
           当前网络工具箱模块已全部隐藏，可在右上角「工具箱模块」重新开启
         </div>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-          {renderedWidgetOrder.map((w) => renderWidget(w))}
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start" data-testid="toolbox-masonry-grid">
+          {packMasonryRuns(
+            renderedWidgetOrder.map((id) => ({ id, visible: true })),
+            (id) => (FULL_WIDTH_TOOLBOX_IDS.has(id) ? 2 : 1),
+            tbHeights,
+            (id) => TOOLBOX_EST_HEIGHTS[id] ?? 380
+          ).map((run) => {
+            if (run.kind === 'full') {
+              return renderWidget(run.sec.id)
+            }
+            if (run.left.length === 1 && run.right.length === 0) {
+              const soloId = run.left[0].id
+              return (
+                <div
+                  key={`tb-solo-${soloId}`}
+                  ref={attachTbRef(soloId)}
+                  data-toolbox-id={soloId}
+                  className="xl:col-span-2 min-w-0"
+                >
+                  {renderWidget(soloId)}
+                </div>
+              )
+            }
+            return (
+              <div
+                key={`tb-run-${run.key}`}
+                className="xl:col-span-2 grid grid-cols-1 xl:grid-cols-2 gap-4 items-start min-w-0"
+              >
+                <div className="flex flex-col gap-4 min-w-0" data-masonry-col="left">
+                  {run.left.map((sec) => (
+                    <div key={sec.id} ref={attachTbRef(sec.id)} data-toolbox-id={sec.id} className="min-w-0">
+                      {renderWidget(sec.id)}
+                    </div>
+                  ))}
+                </div>
+                <div className="flex flex-col gap-4 min-w-0" data-masonry-col="right">
+                  {run.right.map((sec) => (
+                    <div key={sec.id} ref={attachTbRef(sec.id)} data-toolbox-id={sec.id} className="min-w-0">
+                      {renderWidget(sec.id)}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )
+          })}
         </div>
       )}
 

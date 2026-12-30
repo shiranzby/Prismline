@@ -12,6 +12,7 @@ import {
   Trash2
 } from 'lucide-react'
 import { CSelect, type CSelectOption } from '../components/CSelect'
+import { FlagText } from '../components/FlagIcon'
 import { Modal } from '../components/Modal'
 import { ModuleCustomizerPopover } from '../components/ModuleCustomizerPopover'
 import { SegmentedTabs } from '../components/SegmentedTabs'
@@ -24,9 +25,10 @@ import {
   setCachedTrafficStats
 } from '../services/runtimeWarmCache'
 import { useAppStore } from '../store/useAppStore'
-import { formatBytes } from '../utils/format'
+import { formatBytes, formatSpeed } from '../utils/format'
 import {
   DEFAULT_ADVANCED_CUSTOMIZATION,
+  DEFAULT_TRAFFIC_TABLE_COLUMNS,
   normalizeAdvancedCustomization,
   type TrafficBucketPoint,
   type TrafficBucketWindow,
@@ -35,8 +37,18 @@ import {
 
 const TRAFFIC_WIDGET_DEFS = [
   { id: 'summary_cards', label: '流量汇总指标卡' },
-  { id: 'trend_chart', label: '流量趋势柱状图' },
+  { id: 'trend_chart', label: '流量与速率双轴趋势图' },
   { id: 'breakdown_table', label: '网卡 / 规则 / 节点 / 应用明细表' }
+] as const
+
+const TRAFFIC_COL_DEFS = [
+  { id: 'download', label: '下载流量' },
+  { id: 'upload', label: '上传流量' },
+  { id: 'total', label: '总计与占比' },
+  { id: 'connections', label: '连接数' },
+  { id: 'avg_speed', label: '平均速率' },
+  { id: 'share_ratio', label: '上下行占比' },
+  { id: 'meta', label: '连接均量 / 元数据' }
 ] as const
 
 export { formatBytes }
@@ -51,7 +63,7 @@ export type TrafficRangeKey =
 
 type BreakdownTab = 'rules' | 'proxies' | 'apps' | 'nics'
 type TrafficSource = 'nic' | 'proxy' | 'combined'
-type SortKey = 'total' | 'download' | 'upload' | 'count'
+type SortKey = 'total' | 'download' | 'upload' | 'count' | 'avgSpeed' | 'downRatio' | 'perConn'
 
 const RANGE_OPTIONS: { key: TrafficRangeKey; label: string }[] = [
   { key: 'today', label: '今天' },
@@ -170,6 +182,51 @@ export function computeNiceScaleMax(rawMax: number): number {
   return 1024 * scale
 }
 
+function getBucketDurationSecs(b: TrafficBucketPoint): number {
+  const hrs = Math.max(1, (b.endHourEpoch ?? 0) - (b.startHourEpoch ?? 0))
+  return hrs * 3600
+}
+
+function getBucketSpeeds(b: TrafficBucketPoint) {
+  const secs = getBucketDurationSecs(b)
+  const downBps =
+    typeof b.avgDownloadBps === 'number' && Number.isFinite(b.avgDownloadBps) && b.avgDownloadBps >= 0
+      ? b.avgDownloadBps
+      : (b.downloadBytes || 0) / secs
+  const upBps =
+    typeof b.avgUploadBps === 'number' && Number.isFinite(b.avgUploadBps) && b.avgUploadBps >= 0
+      ? b.avgUploadBps
+      : (b.uploadBytes || 0) / secs
+  const peakDownBps =
+    typeof b.peakDownloadBps === 'number' && Number.isFinite(b.peakDownloadBps) && b.peakDownloadBps > 0
+      ? b.peakDownloadBps
+      : downBps
+  const peakUpBps =
+    typeof b.peakUploadBps === 'number' && Number.isFinite(b.peakUploadBps) && b.peakUploadBps > 0
+      ? b.peakUploadBps
+      : upBps
+  return { downBps, upBps, peakDownBps, peakUpBps }
+}
+
+function buildSmoothCurvePath(pts: Array<{ x: number; y: number }>, minY: number, maxY: number): string {
+  if (pts.length === 0) return ''
+  if (pts.length === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`
+  const clampY = (y: number) => Math.max(minY, Math.min(maxY, y))
+  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const p0 = pts[Math.max(0, i - 1)]
+    const p1 = pts[i]
+    const p2 = pts[i + 1]
+    const p3 = pts[Math.min(pts.length - 1, i + 2)]
+    const cp1x = p1.x + (p2.x - p0.x) / 6
+    const cp1y = clampY(p1.y + (p2.y - p0.y) / 6)
+    const cp2x = p2.x - (p3.x - p1.x) / 6
+    const cp2y = clampY(p2.y - (p3.y - p1.y) / 6)
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`
+  }
+  return d
+}
+
 function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
   const chartUid = useId().replace(/[^a-zA-Z0-9]/g, '')
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -191,9 +248,9 @@ function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
     return () => ro.disconnect()
   }, [])
 
-  const height = 228
+  const height = 240
   const padLeft = 68
-  const padRight = 14
+  const padRight = 66
   const padTop = 16
   const padBottom = 28
   const plotW = Math.max(120, chartWidth - padLeft - padRight)
@@ -204,14 +261,32 @@ function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
     ...buckets.map((b) => (b.uploadBytes || 0) + (b.downloadBytes || 0))
   )
   const scaleMax = computeNiceScaleMax(rawMax)
+  const bucketSpeeds = useMemo(() => buckets.map(getBucketSpeeds), [buckets])
+  const rawSpeedMax = Math.max(
+    0,
+    ...bucketSpeeds.map((s) => Math.max(s.downBps, s.upBps))
+  )
+  const speedScaleMax = computeNiceScaleMax(Math.max(16, rawSpeedMax * 1.15))
   const yTicks = [1, 0.75, 0.5, 0.25, 0]
 
   const count = Math.max(1, buckets.length)
   const colW = plotW / count
-  const barW = Math.max(4, Math.min(26, colW * 0.58))
+  const barW = Math.max(4, Math.min(24, colW * 0.52))
   const labelStride = count > 20 ? Math.ceil(count / 8) : count > 12 ? 2 : 1
 
+  const downPts = bucketSpeeds.map((s, idx) => ({
+    x: padLeft + idx * colW + colW / 2,
+    y: padTop + plotH * (1 - Math.min(1, s.downBps / speedScaleMax))
+  }))
+  const upPts = bucketSpeeds.map((s, idx) => ({
+    x: padLeft + idx * colW + colW / 2,
+    y: padTop + plotH * (1 - Math.min(1, s.upBps / speedScaleMax))
+  }))
+  const downCurvePath = buildSmoothCurvePath(downPts, padTop, padTop + plotH)
+  const upCurvePath = buildSmoothCurvePath(upPts, padTop, padTop + plotH)
+
   const hoveredBucket = hoveredIdx !== null ? buckets[hoveredIdx] ?? null : null
+  const hoveredSpeed = hoveredIdx !== null ? bucketSpeeds[hoveredIdx] ?? null : null
   const tooltipOnRight = hoveredIdx !== null ? hoveredIdx < count / 2 : true
 
   return (
@@ -220,7 +295,7 @@ function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
         width={chartWidth}
         height={height}
         viewBox={`0 0 ${chartWidth} ${height}`}
-        className="w-full h-[228px] overflow-visible"
+        className="w-full h-[240px] overflow-visible"
         onMouseLeave={() => setHoveredIdx(null)}
       >
         <defs>
@@ -251,6 +326,7 @@ function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
         {yTicks.map((ratio) => {
           const y = padTop + plotH * (1 - ratio)
           const labelVal = scaleMax * ratio
+          const speedTickVal = speedScaleMax * ratio
           return (
             <g key={ratio}>
               <line
@@ -271,6 +347,18 @@ function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
               >
                 {ratio === 0 ? '0 B' : formatBytes(labelVal)}
               </text>
+              {(ratio === 0 || ratio === 0.5 || ratio === 1) && (
+                <text
+                  x={chartWidth - padRight + 8}
+                  y={y + 3.5}
+                  textAnchor="start"
+                  fontSize={10}
+                  fill="var(--muted)"
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                >
+                  {ratio === 0 ? '0 B/s' : formatSpeed(speedTickVal)}
+                </text>
+              )}
             </g>
           )
         })}
@@ -322,6 +410,7 @@ function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
                       width={barW}
                       height={downH}
                       fill="var(--brand)"
+                      fillOpacity={0.72}
                     />
                   )}
                   {upH > 0 && (
@@ -331,6 +420,7 @@ function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
                       width={barW}
                       height={upH}
                       fill="var(--amber)"
+                      fillOpacity={0.72}
                     />
                   )}
                 </g>
@@ -357,12 +447,57 @@ function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
             </g>
           )
         })}
+
+        {/* Speed Curves Overlay */}
+        {downCurvePath && (
+          <path
+            d={downCurvePath}
+            fill="none"
+            stroke="var(--brand)"
+            strokeWidth={2}
+            strokeLinecap="round"
+            className="pointer-events-none"
+          />
+        )}
+        {upCurvePath && (
+          <path
+            d={upCurvePath}
+            fill="none"
+            stroke="var(--amber-ink)"
+            strokeWidth={1.75}
+            strokeDasharray="4 3"
+            strokeLinecap="round"
+            className="pointer-events-none"
+          />
+        )}
+        {hoveredIdx !== null && downPts[hoveredIdx] && (
+          <circle
+            cx={downPts[hoveredIdx].x}
+            cy={downPts[hoveredIdx].y}
+            r={3.5}
+            fill="var(--surface)"
+            stroke="var(--brand)"
+            strokeWidth={2}
+            className="pointer-events-none"
+          />
+        )}
+        {hoveredIdx !== null && upPts[hoveredIdx] && (
+          <circle
+            cx={upPts[hoveredIdx].x}
+            cy={upPts[hoveredIdx].y}
+            r={3.5}
+            fill="var(--surface)"
+            stroke="var(--amber-ink)"
+            strokeWidth={2}
+            className="pointer-events-none"
+          />
+        )}
       </svg>
 
-      {hoveredBucket && (
+      {hoveredBucket && hoveredSpeed && (
         <div
-          className={`pointer-events-none absolute top-2 z-10 min-w-[164px] rounded-xl border bg-[var(--popover-surface)] px-3 py-2 text-xs shadow-lg ${
-            tooltipOnRight ? 'right-3' : 'left-16'
+          className={`pointer-events-none absolute top-2 z-10 min-w-[216px] rounded-xl border bg-[var(--popover-surface)] px-3 py-2 text-xs shadow-lg ${
+            tooltipOnRight ? 'right-16' : 'left-16'
           }`}
           style={{ backdropFilter: 'var(--popover-blur)', WebkitBackdropFilter: 'var(--popover-blur)' }}
         >
@@ -371,20 +506,33 @@ function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
             <span className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-xs bg-[var(--brand)]" /> 下载
             </span>
-            <span className="font-mono">{formatBytes(hoveredBucket.downloadBytes)}</span>
+            <span className="font-mono tabular-nums">
+              {formatBytes(hoveredBucket.downloadBytes)} · {formatSpeed(hoveredSpeed.downBps)}
+            </span>
           </div>
           <div className="flex items-center justify-between gap-4 text-[var(--ink-2)] mt-0.5">
             <span className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-xs bg-[var(--amber)]" /> 上传
             </span>
-            <span className="font-mono">{formatBytes(hoveredBucket.uploadBytes)}</span>
+            <span className="font-mono tabular-nums">
+              {formatBytes(hoveredBucket.uploadBytes)} · {formatSpeed(hoveredSpeed.upBps)}
+            </span>
           </div>
           <div className="flex items-center justify-between gap-4 border-t mt-1.5 pt-1 font-medium text-[var(--ink)]">
             <span>合计</span>
-            <span className="font-mono">
+            <span className="font-mono tabular-nums">
               {formatBytes(hoveredBucket.uploadBytes + hoveredBucket.downloadBytes)}
             </span>
           </div>
+          {(hoveredSpeed.peakDownBps > hoveredSpeed.downBps * 1.05 ||
+            hoveredSpeed.peakUpBps > hoveredSpeed.upBps * 1.05) && (
+            <div className="flex items-center justify-between gap-4 mt-0.5 text-[10px] text-[var(--muted)]">
+              <span>峰值速率</span>
+              <span className="font-mono tabular-nums">
+                ↓ {formatSpeed(hoveredSpeed.peakDownBps)} / ↑ {formatSpeed(hoveredSpeed.peakUpBps)}
+              </span>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -401,16 +549,34 @@ function SortIcon({ active, asc }: { active: boolean; asc: boolean }) {
 }
 
 export function TrafficStatsPage() {
-  const { settings, layoutEditMode, patchAdvanced, navigateWithFilter, notify } = useAppStore()
+  const {
+    settings,
+    layoutEditMode,
+    processIcons,
+    resolveProcessIcon,
+    patchAdvanced,
+    navigateWithFilter,
+    notify
+  } = useAppStore()
   const adv = useMemo(
     () => normalizeAdvancedCustomization(settings?.advanced),
     [settings?.advanced]
   )
+  const colItems = useMemo(
+    () => (adv.trafficTableColumns && adv.trafficTableColumns.length > 0 ? adv.trafficTableColumns : DEFAULT_TRAFFIC_TABLE_COLUMNS),
+    [adv.trafficTableColumns]
+  )
+  const colOrderedIds = useMemo(() => colItems.map((c) => c.id), [colItems])
+  const colVisibleIds = useMemo(() => colItems.filter((c) => c.visible).map((c) => c.id), [colItems])
+  const colVisibleSet = useMemo(() => new Set(colVisibleIds), [colVisibleIds])
   const trafficOrder = adv.trafficWidgets
   const trafficReorder = usePointerReorder<string>({
     groupId: 'traffic-widgets',
     items: trafficOrder,
-    disabled: !layoutEditMode,
+    disabled: !layoutEditMode && trafficOrder.length < 2,
+    holdMs: layoutEditMode ? 0 : 240,
+    slopPx: 6,
+    ignoreInteractiveChildren: true,
     onReorder: (next) => {
       void patchAdvanced({ trafficWidgets: next }).catch(() => undefined)
     }
@@ -561,56 +727,109 @@ export function TrafficStatsPage() {
     setSelectedNic((curr) => (curr === nicName ? 'all_physical' : nicName))
   }
 
+  const windowSecs = useMemo(() => {
+    const bs = report?.buckets ?? []
+    if (bs.length > 0) {
+      return bs.reduce((acc, b) => acc + getBucketDurationSecs(b), 0)
+    }
+    return range === 'today' || range === 'yesterday' || range === 'last_24h' ? 86400 : 30 * 86400
+  }, [range, report?.buckets])
+
+  useEffect(() => {
+    if (tab !== 'apps' || !report?.apps?.length) return
+    for (const a of report.apps.slice(0, 40)) {
+      const pName = a.processName?.trim()
+      if (!pName) continue
+      const key = (a.processPath?.trim() || pName).toLowerCase()
+      if (processIcons[key] === undefined && processIcons[pName.toLowerCase()] === undefined) {
+        void resolveProcessIcon(a.processPath?.trim() || pName)
+      }
+    }
+  }, [processIcons, report?.apps, resolveProcessIcon, tab])
+
   const normalizedRows = useMemo(() => {
     if (!report) return []
     const needle = query.trim().toLowerCase()
     const raw =
       tab === 'nics'
-        ? (report.nics ?? []).map((n) => ({
-            id: `nic-${n.nicName}`,
-            title: n.nicName,
-            subtitle:
-              n.isPhysical === false
-                ? n.connected === false
-                  ? '虚拟 / TUN 网卡（离线）'
-                  : '虚拟 / TUN 网卡'
-                : n.connected === false
-                  ? '物理网卡（离线）'
-                  : '物理网卡累计流量',
-            upload: n.uploadBytes,
-            download: n.downloadBytes,
-            total: n.uploadBytes + n.downloadBytes,
-            count: 0
-          }))
+        ? (report.nics ?? []).map((n) => {
+            const total = n.uploadBytes + n.downloadBytes
+            return {
+              id: `nic-${n.nicName}`,
+              title: n.nicName,
+              subtitle:
+                n.isPhysical === false
+                  ? n.connected === false
+                    ? '虚拟 / TUN 网卡（离线）'
+                    : '虚拟 / TUN 网卡'
+                  : n.connected === false
+                    ? '物理网卡（离线）'
+                    : '物理网卡累计流量',
+              iconKey: '',
+              upload: n.uploadBytes,
+              download: n.downloadBytes,
+              total,
+              count: 0,
+              avgSpeed: windowSecs > 0 ? total / windowSecs : 0,
+              downRatio: total > 0 ? (n.downloadBytes / total) * 100 : 0,
+              perConn: 0,
+              metaLabel: n.isPhysical === false ? (n.connected === false ? '虚拟·离线' : '虚拟') : n.connected === false ? '物理·离线' : '物理'
+            }
+          })
         : tab === 'rules'
-        ? report.rules.map((r) => ({
-            id: `${r.rule}|${r.action}`,
-            title: r.rule,
-            subtitle: r.action,
-            upload: r.uploadBytes,
-            download: r.downloadBytes,
-            total: r.uploadBytes + r.downloadBytes,
-            count: r.hitCount
-          }))
+        ? report.rules.map((r) => {
+            const total = r.uploadBytes + r.downloadBytes
+            return {
+              id: `${r.rule}|${r.action}`,
+              title: r.rule,
+              subtitle: r.action,
+              iconKey: '',
+              upload: r.uploadBytes,
+              download: r.downloadBytes,
+              total,
+              count: r.hitCount,
+              avgSpeed: windowSecs > 0 ? total / windowSecs : 0,
+              downRatio: total > 0 ? (r.downloadBytes / total) * 100 : 0,
+              perConn: r.hitCount > 0 ? total / r.hitCount : 0,
+              metaLabel: r.hitCount > 0 ? `${formatBytes(total / r.hitCount)}/次` : '—'
+            }
+          })
         : tab === 'proxies'
-          ? report.proxies.map((p) => ({
-              id: p.proxyName,
-              title: p.proxyName,
-              subtitle: `${p.connectionCount} 次连接`,
-              upload: p.uploadBytes,
-              download: p.downloadBytes,
-              total: p.uploadBytes + p.downloadBytes,
-              count: p.connectionCount
-            }))
-          : report.apps.map((a) => ({
-              id: a.processName,
-              title: a.processName,
-              subtitle: a.processPath ?? `${a.connectionCount} 次连接`,
-              upload: a.uploadBytes,
-              download: a.downloadBytes,
-              total: a.uploadBytes + a.downloadBytes,
-              count: a.connectionCount
-            }))
+          ? report.proxies.map((p) => {
+              const total = p.uploadBytes + p.downloadBytes
+              return {
+                id: p.proxyName,
+                title: p.proxyName,
+                subtitle: `${p.connectionCount} 次连接`,
+                iconKey: '',
+                upload: p.uploadBytes,
+                download: p.downloadBytes,
+                total,
+                count: p.connectionCount,
+                avgSpeed: windowSecs > 0 ? total / windowSecs : 0,
+                downRatio: total > 0 ? (p.downloadBytes / total) * 100 : 0,
+                perConn: p.connectionCount > 0 ? total / p.connectionCount : 0,
+                metaLabel: p.connectionCount > 0 ? `${formatBytes(total / p.connectionCount)}/连` : '—'
+              }
+            })
+          : report.apps.map((a) => {
+              const total = a.uploadBytes + a.downloadBytes
+              const iconKey = (a.processPath?.trim() || a.processName || '').toLowerCase()
+              return {
+                id: a.processName,
+                title: a.processName,
+                subtitle: a.processPath ?? `${a.connectionCount} 次连接`,
+                iconKey,
+                upload: a.uploadBytes,
+                download: a.downloadBytes,
+                total,
+                count: a.connectionCount,
+                avgSpeed: windowSecs > 0 ? total / windowSecs : 0,
+                downRatio: total > 0 ? (a.downloadBytes / total) * 100 : 0,
+                perConn: a.connectionCount > 0 ? total / a.connectionCount : 0,
+                metaLabel: a.connectionCount > 0 ? `${formatBytes(total / a.connectionCount)}/连` : '—'
+              }
+            })
 
     const filtered = needle
       ? raw.filter(
@@ -624,7 +843,7 @@ export function TrafficStatsPage() {
       const diff = a[sortKey] - b[sortKey]
       return sortAsc ? diff : -diff
     })
-  }, [query, report, sortAsc, sortKey, tab])
+  }, [query, report, sortAsc, sortKey, tab, windowSecs])
 
   const rangeTotalBytes = (report?.totalUploadBytes ?? 0) + (report?.totalDownloadBytes ?? 0)
 
@@ -766,9 +985,9 @@ export function TrafficStatsPage() {
       {(() => {
         const displayNic = report?.selectedNic || selectedNic
         return visibleTrafficOrder.map((widgetId) => {
-        const dragProps = layoutEditMode ? trafficReorder.bindDragSource(widgetId) : {}
+        const dragProps = trafficReorder.bindDragSource(widgetId)
         const dragCls =
-          layoutEditMode && trafficReorder.draggingId === widgetId
+          trafficReorder.draggingId === widgetId
             ? 'cursor-grabbing'
             : layoutEditMode
               ? 'ring-1 ring-dashed ring-[var(--brand)]/50 cursor-grab'
@@ -874,17 +1093,19 @@ export function TrafficStatsPage() {
                         : '仅统计经代理线路转发的流量（自动排除直连与本地规则）· 悬停柱状条查看时段明细'}
                   </p>
                 </div>
-                <div className="flex items-center gap-3 text-xs text-[var(--muted)]">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--muted)]">
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--brand)]" /> 下载
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--brand)]/75" /> 下载量/曲线
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--amber)]" /> 上传
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--amber)]/75" /> 上传量/虚线
                   </span>
                 </div>
               </div>
 
-              <StackedTrafficChart buckets={report?.buckets ?? []} />
+              <div data-reorder-ignore="true">
+                <StackedTrafficChart buckets={report?.buckets ?? []} />
+              </div>
             </section>
           )
         }
@@ -922,22 +1143,48 @@ export function TrafficStatsPage() {
                   ]}
                 />
 
-                <div className="relative w-full sm:w-64">
-                  <Search className="w-3.5 h-3.5 text-[var(--muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    data-page-search="true"
-                    aria-label="搜索网卡、规则、节点或进程名"
-                    className="sx-input pl-8"
-                    placeholder="搜索网卡 / 规则 / 节点 / 进程名..."
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  <div className="relative flex-1 sm:flex-none sm:w-80">
+                    <Search className="w-3.5 h-3.5 text-[var(--muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      data-page-search="true"
+                      aria-label="搜索网卡、规则、节点、进程名或应用名"
+                      className="sx-input pl-8"
+                      placeholder="搜索网卡 / 规则 / 节点 / 进程名 / 应用名..."
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                    />
+                  </div>
+                  <ModuleCustomizerPopover
+                    size="sm"
+                    buttonLabel="列显示"
+                    title="流量明细表列显示与排序"
+                    items={TRAFFIC_COL_DEFS}
+                    orderedIds={colOrderedIds}
+                    visibleIds={colVisibleIds}
+                    onChangeVisible={(next) => {
+                      const set = new Set(next)
+                      const updated = colItems.map((c) => ({ ...c, visible: set.has(c.id) }))
+                      void patchAdvanced({ trafficTableColumns: updated }).catch(() => undefined)
+                    }}
+                    onChangeOrder={(next) => {
+                      const vis = new Set(colVisibleIds)
+                      const updated = next.map((cid) => ({ id: cid, visible: vis.has(cid) }))
+                      void patchAdvanced({ trafficTableColumns: updated }).catch(() => undefined)
+                    }}
+                    onReset={() => {
+                      void patchAdvanced({
+                        trafficTableColumns: DEFAULT_TRAFFIC_TABLE_COLUMNS.map((x) => ({ ...x }))
+                      }).catch(() => undefined)
+                    }}
+                    testId="traffic-columns-customizer"
                   />
                 </div>
               </div>
 
               <div className="overflow-x-auto" data-reorder-ignore="true">
-          <table className="w-full min-w-[560px] text-xs border-collapse">
+          <table className="w-full min-w-[680px] text-xs border-collapse">
             <thead>
               <tr className="border-b text-[var(--muted)] text-left whitespace-nowrap">
                 <th className="py-2 pr-3 font-medium">
@@ -949,72 +1196,78 @@ export function TrafficStatsPage() {
                         ? '出口节点'
                         : '应用 / 进程'}
                 </th>
-                <th
-                  className="py-2 px-2 font-medium text-right whitespace-nowrap"
-                  aria-sort={
-                    sortKey === 'download' ? (sortAsc ? 'ascending' : 'descending') : 'none'
+                {colOrderedIds.filter((cid) => colVisibleSet.has(cid)).map((cid) => {
+                  if (cid === 'download') {
+                    return (
+                      <th key={cid} className="py-2 px-2 font-medium text-right whitespace-nowrap" aria-sort={sortKey === 'download' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                        <button type="button" className={`inline-flex items-center gap-1 bg-transparent border-0 cursor-pointer font-medium ${sortKey === 'download' ? 'text-[var(--brand-text)]' : 'text-inherit'}`} onClick={() => handleSort('download')}>
+                          下载 <SortIcon active={sortKey === 'download'} asc={sortAsc} />
+                        </button>
+                      </th>
+                    )
                   }
-                >
-                  <button
-                    type="button"
-                    className={`inline-flex items-center gap-1 bg-transparent border-0 cursor-pointer font-medium ${
-                      sortKey === 'download' ? 'text-[var(--brand-text)]' : 'text-inherit'
-                    }`}
-                    onClick={() => handleSort('download')}
-                  >
-                    下载 <SortIcon active={sortKey === 'download'} asc={sortAsc} />
-                  </button>
-                </th>
-                <th
-                  className="py-2 px-2 font-medium text-right whitespace-nowrap"
-                  aria-sort={
-                    sortKey === 'upload' ? (sortAsc ? 'ascending' : 'descending') : 'none'
+                  if (cid === 'upload') {
+                    return (
+                      <th key={cid} className="py-2 px-2 font-medium text-right whitespace-nowrap" aria-sort={sortKey === 'upload' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                        <button type="button" className={`inline-flex items-center gap-1 bg-transparent border-0 cursor-pointer font-medium ${sortKey === 'upload' ? 'text-[var(--brand-text)]' : 'text-inherit'}`} onClick={() => handleSort('upload')}>
+                          上传 <SortIcon active={sortKey === 'upload'} asc={sortAsc} />
+                        </button>
+                      </th>
+                    )
                   }
-                >
-                  <button
-                    type="button"
-                    className={`inline-flex items-center gap-1 bg-transparent border-0 cursor-pointer font-medium ${
-                      sortKey === 'upload' ? 'text-[var(--brand-text)]' : 'text-inherit'
-                    }`}
-                    onClick={() => handleSort('upload')}
-                  >
-                    上传 <SortIcon active={sortKey === 'upload'} asc={sortAsc} />
-                  </button>
-                </th>
-                <th
-                  className="py-2 px-2 font-medium text-right whitespace-nowrap"
-                  aria-sort={sortKey === 'total' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
-                >
-                  <button
-                    type="button"
-                    className={`inline-flex items-center gap-1 bg-transparent border-0 cursor-pointer font-medium ${
-                      sortKey === 'total' ? 'text-[var(--brand-text)]' : 'text-inherit'
-                    }`}
-                    onClick={() => handleSort('total')}
-                  >
-                    总计 <SortIcon active={sortKey === 'total'} asc={sortAsc} />
-                  </button>
-                </th>
-                <th
-                  className="py-2 pl-2 font-medium text-right whitespace-nowrap"
-                  aria-sort={sortKey === 'count' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
-                >
-                  <button
-                    type="button"
-                    className={`inline-flex items-center gap-1 bg-transparent border-0 cursor-pointer font-medium ${
-                      sortKey === 'count' ? 'text-[var(--brand-text)]' : 'text-inherit'
-                    }`}
-                    onClick={() => handleSort('count')}
-                  >
-                    连接数 <SortIcon active={sortKey === 'count'} asc={sortAsc} />
-                  </button>
-                </th>
+                  if (cid === 'total') {
+                    return (
+                      <th key={cid} className="py-2 px-2 font-medium text-right whitespace-nowrap" aria-sort={sortKey === 'total' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                        <button type="button" className={`inline-flex items-center gap-1 bg-transparent border-0 cursor-pointer font-medium ${sortKey === 'total' ? 'text-[var(--brand-text)]' : 'text-inherit'}`} onClick={() => handleSort('total')}>
+                          总计 <SortIcon active={sortKey === 'total'} asc={sortAsc} />
+                        </button>
+                      </th>
+                    )
+                  }
+                  if (cid === 'connections') {
+                    return (
+                      <th key={cid} className="py-2 px-2 font-medium text-right whitespace-nowrap" aria-sort={sortKey === 'count' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                        <button type="button" className={`inline-flex items-center gap-1 bg-transparent border-0 cursor-pointer font-medium ${sortKey === 'count' ? 'text-[var(--brand-text)]' : 'text-inherit'}`} onClick={() => handleSort('count')}>
+                          连接数 <SortIcon active={sortKey === 'count'} asc={sortAsc} />
+                        </button>
+                      </th>
+                    )
+                  }
+                  if (cid === 'avg_speed') {
+                    return (
+                      <th key={cid} className="py-2 px-2 font-medium text-right whitespace-nowrap" aria-sort={sortKey === 'avgSpeed' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                        <button type="button" className={`inline-flex items-center gap-1 bg-transparent border-0 cursor-pointer font-medium ${sortKey === 'avgSpeed' ? 'text-[var(--brand-text)]' : 'text-inherit'}`} onClick={() => handleSort('avgSpeed')}>
+                          平均速率 <SortIcon active={sortKey === 'avgSpeed'} asc={sortAsc} />
+                        </button>
+                      </th>
+                    )
+                  }
+                  if (cid === 'share_ratio') {
+                    return (
+                      <th key={cid} className="py-2 px-2 font-medium text-right whitespace-nowrap" aria-sort={sortKey === 'downRatio' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                        <button type="button" className={`inline-flex items-center gap-1 bg-transparent border-0 cursor-pointer font-medium ${sortKey === 'downRatio' ? 'text-[var(--brand-text)]' : 'text-inherit'}`} onClick={() => handleSort('downRatio')}>
+                          上下行占比 <SortIcon active={sortKey === 'downRatio'} asc={sortAsc} />
+                        </button>
+                      </th>
+                    )
+                  }
+                  if (cid === 'meta') {
+                    return (
+                      <th key={cid} className="py-2 pl-2 font-medium text-right whitespace-nowrap" aria-sort={sortKey === 'perConn' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                        <button type="button" className={`inline-flex items-center gap-1 bg-transparent border-0 cursor-pointer font-medium ${sortKey === 'perConn' ? 'text-[var(--brand-text)]' : 'text-inherit'}`} onClick={() => handleSort('perConn')}>
+                          {tab === 'nics' ? '类型/状态' : '均量/元数据'} <SortIcon active={sortKey === 'perConn'} asc={sortAsc} />
+                        </button>
+                      </th>
+                    )
+                  }
+                  return null
+                })}
               </tr>
             </thead>
             <tbody>
               {normalizedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-[var(--muted)]">
+                  <td colSpan={1 + colVisibleIds.length} className="py-8 text-center text-[var(--muted)]">
                     {tab === 'nics'
                       ? '当前周期暂无网卡流量记录'
                       : '当前周期暂无代理流量记录'}
@@ -1030,6 +1283,10 @@ export function TrafficStatsPage() {
                   const isNicRow = tab === 'nics'
                   const isNicSelected = isNicRow && source !== 'proxy' && selectedNic === row.title
                   const clickable = !isNicRow && row.title !== '其他（合并项）'
+                  const appIconUrl =
+                    tab === 'apps'
+                      ? processIcons[row.iconKey] ?? processIcons[row.title.toLowerCase()] ?? null
+                      : null
                   const navigateRow = () => {
                     if (!clickable) return
                     if (tab === 'apps') navigateWithFilter('connections', row.title)
@@ -1081,11 +1338,33 @@ export function TrafficStatsPage() {
                               {row.subtitle}
                             </div>
                           </button>
+                        ) : tab === 'apps' ? (
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-6 h-6 rounded-md bg-[var(--surface-2)] border border-[var(--line)] flex items-center justify-center shrink-0 overflow-hidden">
+                              {appIconUrl ? (
+                                <img src={appIconUrl} alt="" className="w-5 h-5 object-contain" />
+                              ) : (
+                                <Activity className="w-3.5 h-3.5 text-[var(--muted)]" />
+                              )}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="font-medium text-[var(--ink)] truncate">{row.title}</div>
+                              <div className="text-[11px] text-[var(--muted)] truncate">
+                                {row.subtitle}
+                              </div>
+                            </div>
+                          </div>
                         ) : (
                           <>
-                            <div className="font-medium text-[var(--ink)] truncate">{row.title}</div>
+                            <div className="font-medium text-[var(--ink)] truncate">
+                              <FlagText text={row.title} inferMissingFlag size="xs" />
+                            </div>
                             <div className="text-[11px] text-[var(--muted)] truncate">
-                              {row.subtitle}
+                              {tab === 'rules' ? (
+                                <FlagText text={row.subtitle} inferMissingFlag size="xs" />
+                              ) : (
+                                row.subtitle
+                              )}
                             </div>
                           </>
                         )}
@@ -1098,21 +1377,70 @@ export function TrafficStatsPage() {
                           )}
                         </div>
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-[var(--brand-text)] tabular-nums whitespace-nowrap">
-                        {formatBytes(row.download)}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-[var(--amber-ink)] tabular-nums whitespace-nowrap">
-                        {formatBytes(row.upload)}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono font-semibold text-[var(--ink)] tabular-nums whitespace-nowrap">
-                        {formatBytes(row.total)}
-                        <span className="ml-1 text-[10px] font-normal text-[var(--muted)]">
-                          ({pct}%)
-                        </span>
-                      </td>
-                      <td className="py-2.5 pl-2 text-right font-mono text-[var(--muted)] tabular-nums whitespace-nowrap">
-                        {tab === 'nics' ? '—' : row.count}
-                      </td>
+                      {colOrderedIds.filter((cid) => colVisibleSet.has(cid)).map((cid) => {
+                        if (cid === 'download') {
+                          return (
+                            <td key={cid} className="py-2.5 px-2 text-right font-mono text-[var(--brand-text)] tabular-nums whitespace-nowrap">
+                              {formatBytes(row.download)}
+                            </td>
+                          )
+                        }
+                        if (cid === 'upload') {
+                          return (
+                            <td key={cid} className="py-2.5 px-2 text-right font-mono text-[var(--amber-ink)] tabular-nums whitespace-nowrap">
+                              {formatBytes(row.upload)}
+                            </td>
+                          )
+                        }
+                        if (cid === 'total') {
+                          return (
+                            <td key={cid} className="py-2.5 px-2 text-right font-mono font-semibold text-[var(--ink)] tabular-nums whitespace-nowrap">
+                              {formatBytes(row.total)}
+                              <span className="ml-1 text-[10px] font-normal text-[var(--muted)]">
+                                ({pct}%)
+                              </span>
+                            </td>
+                          )
+                        }
+                        if (cid === 'connections') {
+                          return (
+                            <td key={cid} className="py-2.5 px-2 text-right font-mono text-[var(--muted)] tabular-nums whitespace-nowrap">
+                              {tab === 'nics' ? '—' : row.count}
+                            </td>
+                          )
+                        }
+                        if (cid === 'avg_speed') {
+                          return (
+                            <td key={cid} className="py-2.5 px-2 text-right font-mono text-[var(--ink-2)] tabular-nums whitespace-nowrap">
+                              {formatSpeed(row.avgSpeed)}
+                            </td>
+                          )
+                        }
+                        if (cid === 'share_ratio') {
+                          const downPct = Math.round(row.downRatio)
+                          const upPct = row.total > 0 ? 100 - downPct : 0
+                          return (
+                            <td key={cid} className="py-2.5 px-2 text-right whitespace-nowrap">
+                              <div className="inline-flex flex-col items-end gap-0.5 min-w-[78px]">
+                                <div className="text-[10px] font-mono tabular-nums text-[var(--ink-2)]">
+                                  ↓{downPct}% / ↑{upPct}%
+                                </div>
+                                <div className="w-16 h-1.5 rounded-full bg-[var(--amber)]/35 overflow-hidden">
+                                  <div className="h-full bg-[var(--brand)]" style={{ width: `${downPct}%` }} />
+                                </div>
+                              </div>
+                            </td>
+                          )
+                        }
+                        if (cid === 'meta') {
+                          return (
+                            <td key={cid} className="py-2.5 pl-2 text-right font-mono text-[11px] text-[var(--muted)] tabular-nums whitespace-nowrap">
+                              {row.metaLabel}
+                            </td>
+                          )
+                        }
+                        return null
+                      })}
                     </tr>
                   )
                 })

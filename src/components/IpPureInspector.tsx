@@ -308,7 +308,7 @@ export function IpPureSlippyMap({
       }}
       className={`relative w-full overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--surface-2)] select-none ${
         fillHeight
-          ? 'min-h-[180px] @[420px]:flex-1 @[420px]:h-full @[420px]:min-h-[228px]'
+          ? 'min-h-[136px] flex-1 @[540px]:flex-1 @[540px]:h-full @[540px]:min-h-[212px]'
           : compact
             ? 'h-[104px]'
             : 'h-[138px]'
@@ -516,7 +516,7 @@ export function IpPureInspector({
       <div
         className={
           showDivider
-            ? 'space-y-2 pt-3 mt-1 border-t border-[var(--line)]/70'
+            ? 'space-y-2 pt-3 mt-auto border-t border-[var(--line)]/70'
             : embedded
               ? 'space-y-2'
               : 'space-y-1.5'
@@ -525,7 +525,7 @@ export function IpPureInspector({
       >
         <div
           className={`flex items-center justify-between font-medium num ${
-            embedded ? 'text-xs' : 'text-[11px]'
+            embedded ? 'text-[13px]' : 'text-[11px]'
           }`}
         >
           <span className="text-[var(--ink)]">IP 纯净度 {effectivePurity}%</span>
@@ -564,8 +564,8 @@ export function IpPureInspector({
           compact
             ? 'px-2.5 py-2 space-y-1.5 text-[11px]'
             : useSplitLayout
-              ? 'h-full flex-1 flex flex-col justify-between gap-3 px-4 py-3.5 text-[13px]'
-              : 'px-3.5 py-3 space-y-2 text-xs'
+              ? 'h-full flex-1 flex flex-col justify-between gap-3 px-3.5 py-3 text-[13px]'
+              : 'px-3.5 py-3 space-y-2.5 text-[13px]'
         }`}
       >
         {hasTableRows && (
@@ -574,30 +574,35 @@ export function IpPureInspector({
               compact
                 ? 'space-y-1.5'
                 : useSplitLayout
-                  ? 'flex-1 flex flex-col justify-evenly gap-2'
-                  : 'space-y-2'
+                  ? 'flex-1 flex flex-col justify-center gap-2.5'
+                  : 'space-y-2.5'
             }
           >
             {showIpGeo && (
               <>
                 <div
-                  className={`grid items-center gap-2 ${
-                    compact ? 'grid-cols-[4.75rem_1fr]' : 'grid-cols-[5.5rem_1fr]'
+                  className={`grid items-start gap-2 ${
+                    compact ? 'grid-cols-[4rem_minmax(0,1fr)]' : 'grid-cols-[4.75rem_minmax(0,1fr)]'
                   }`}
                 >
-                  <span className={`text-[var(--muted)] shrink-0 ${compact ? '' : 'text-xs'}`}>
+                  <span className={`text-[var(--muted)] shrink-0 ${compact ? '' : 'text-[13px]'}`}>
                     位置
                   </span>
-                  <div className="flex items-center gap-1.5 min-w-0 text-[var(--ink)]">
-                    <FlagIcon code={data.countryCode} size="sm" />
-                    <span className="truncate">{locationText || '未知地区'}</span>
+                  <div className="flex items-start gap-1.5 min-w-0 text-[var(--ink)]">
+                    <FlagIcon code={data.countryCode} size="sm" className="mt-0.5 shrink-0" />
+                    <span
+                      className="line-clamp-2 break-words leading-snug min-w-0 flex-1"
+                      title={locationText || '未知地区'}
+                    >
+                      {locationText || '未知地区'}
+                    </span>
                     {showExternalLink && (
                       <button
                         type="button"
                         onClick={handleOpen}
                         title="访问 IPPure 官网"
                         aria-label="访问 IPPure 官网"
-                        className="ml-auto inline-flex items-center gap-0.5 text-[10px] text-[var(--brand-text)] bg-transparent border-0 cursor-pointer hover:underline shrink-0"
+                        className="ml-1 mt-0.5 inline-flex items-center gap-0.5 text-[11px] text-[var(--brand-text)] bg-transparent border-0 cursor-pointer hover:underline shrink-0"
                       >
                         <span>官网</span>
                         <ExternalLink className="w-3 h-3" />
@@ -607,17 +612,17 @@ export function IpPureInspector({
                 </div>
 
                 <div
-                  className={`grid items-center gap-2 ${
-                    compact ? 'grid-cols-[4.75rem_1fr]' : 'grid-cols-[5.5rem_1fr]'
+                  className={`grid items-start gap-2 ${
+                    compact ? 'grid-cols-[4rem_minmax(0,1fr)]' : 'grid-cols-[4.75rem_minmax(0,1fr)]'
                   }`}
                 >
-                  <span className={`text-[var(--muted)] shrink-0 ${compact ? '' : 'text-xs'}`}>
+                  <span className={`text-[var(--muted)] shrink-0 ${compact ? '' : 'text-[13px]'}`}>
                     IP地址
                   </span>
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span
-                      className={`font-mono text-[var(--ink)] tabular-nums truncate ${
-                        compact ? 'text-[11px] font-semibold' : 'text-[16px] font-bold tracking-tight'
+                      className={`font-mono text-[var(--ink)] tabular-nums break-all leading-snug ${
+                        compact ? 'text-[11px] font-medium' : 'text-[13px] font-medium'
                       }`}
                       data-testid={ipTestId}
                     >
@@ -642,15 +647,15 @@ export function IpPureInspector({
 
                 <div
                   className={`grid items-start gap-2 ${
-                    compact ? 'grid-cols-[4.75rem_1fr]' : 'grid-cols-[5.5rem_1fr]'
+                    compact ? 'grid-cols-[4rem_minmax(0,1fr)]' : 'grid-cols-[4.75rem_minmax(0,1fr)]'
                   }`}
                 >
-                  <span className={`text-[var(--muted)] shrink-0 ${compact ? '' : 'text-xs'}`}>
+                  <span className={`text-[var(--muted)] shrink-0 ${compact ? '' : 'text-[13px]'}`}>
                     ASN
                   </span>
                   <span
                     className={`font-mono text-[var(--ink-2)] break-words leading-snug ${
-                      compact ? 'text-[11px]' : 'text-xs'
+                      compact ? 'text-[11px]' : 'text-[13px]'
                     }`}
                   >
                     {asnText}
@@ -664,16 +669,18 @@ export function IpPureInspector({
                 {riskMeta && (
                   <div
                     className={`grid items-center gap-2 ${
-                      compact ? 'grid-cols-[4.75rem_1fr]' : 'grid-cols-[5.5rem_1fr]'
+                      compact ? 'grid-cols-[4rem_minmax(0,1fr)]' : 'grid-cols-[4.75rem_minmax(0,1fr)]'
                     }`}
                   >
-                    <span className={`text-[var(--muted)] shrink-0 ${compact ? '' : 'text-xs'}`}>
-                      IP风险系数
+                    <span className={`text-[var(--muted)] shrink-0 ${compact ? '' : 'text-[13px]'}`}>
+                      风险系数
                     </span>
                     <div>
                       <span
                         data-testid="ippure-risk-badge"
-                        className={`inline-flex items-center leading-none px-2 py-0.5 rounded-md border text-[11px] font-medium num ${riskMeta.badgeCls}`}
+                        className={`inline-flex items-center leading-none px-2 rounded-md border font-medium num ${
+                          compact ? 'py-0.5 text-[11px]' : 'py-1 text-xs'
+                        } ${riskMeta.badgeCls}`}
                       >
                         {riskMeta.risk}% {riskMeta.label}
                       </span>
@@ -683,10 +690,10 @@ export function IpPureInspector({
 
                 <div
                   className={`grid items-center gap-2 ${
-                    compact ? 'grid-cols-[4.75rem_1fr]' : 'grid-cols-[5.5rem_1fr]'
+                    compact ? 'grid-cols-[4rem_minmax(0,1fr)]' : 'grid-cols-[4.75rem_minmax(0,1fr)]'
                   }`}
                 >
-                  <span className={`text-[var(--muted)] shrink-0 ${compact ? '' : 'text-xs'}`}>
+                  <span className={`text-[var(--muted)] shrink-0 ${compact ? '' : 'text-[13px]'}`}>
                     IP标签
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -697,7 +704,9 @@ export function IpPureInspector({
                         return (
                           <span
                             key={tag}
-                            className={`inline-flex items-center leading-none px-2 py-0.5 rounded-md border text-[11px] font-medium ${
+                            className={`inline-flex items-center leading-none px-2 rounded-md border font-medium ${
+                              compact ? 'py-0.5 text-[11px]' : 'py-1 text-xs'
+                            } ${
                               isPositive
                                 ? 'bg-[var(--green-bg)] text-[var(--green-ink)] border-[var(--green)]/30'
                                 : isMobile
@@ -710,7 +719,11 @@ export function IpPureInspector({
                         )
                       })
                     ) : (
-                      <span className="inline-flex items-center leading-none px-2 py-0.5 rounded-md border text-[11px] bg-[var(--surface)] text-[var(--muted)] border-[var(--line)]">
+                      <span
+                        className={`inline-flex items-center leading-none px-2 rounded-md border bg-[var(--surface)] text-[var(--muted)] border-[var(--line)] ${
+                          compact ? 'py-0.5 text-[11px]' : 'py-1 text-xs'
+                        }`}
+                      >
                         待识别类型
                       </span>
                     )}
@@ -729,15 +742,15 @@ export function IpPureInspector({
 
   if (useSplitLayout) {
     return (
-      <div className="@container w-full flex-1 flex flex-col min-h-0" data-reorder-ignore="true">
+      <div className="@container w-full flex-1 flex flex-col min-h-0">
         <div
           data-testid="ippure-split-layout"
-          className="flex-1 h-full grid grid-cols-1 @[420px]:grid-cols-[minmax(216px,1.12fr)_minmax(180px,0.88fr)] gap-3 items-stretch"
+          className="flex-1 h-full grid grid-cols-1 @[540px]:grid-cols-[minmax(256px,1.02fr)_minmax(216px,0.98fr)] gap-3 items-stretch"
         >
-          <div className="flex flex-col flex-1 h-full min-w-0">
+          <div className="flex flex-col @[540px]:flex-1 @[540px]:h-full min-w-0">
             {infoCard}
           </div>
-          <div className="min-w-0 flex flex-col flex-1 h-full">
+          <div className="min-w-0 flex flex-col @[540px]:flex-1 @[540px]:h-full">
             <IpPureSlippyMap
               latitude={data.latitude as number}
               longitude={data.longitude as number}
@@ -752,7 +765,7 @@ export function IpPureInspector({
   }
 
   return (
-    <div data-reorder-ignore="true" className={compact ? 'space-y-2' : 'space-y-2.5'}>
+    <div className={compact ? 'space-y-2' : 'space-y-2.5'}>
       {infoCard}
       {compact && purityBlock}
       {showMap && hasCoords && (

@@ -1,4 +1,9 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ContextMenuProvider } from './components/ContextMenu'
+import {
+  FirstLaunchPrivilegeModal,
+  shouldShowFirstLaunchPrivilegePrompt
+} from './components/FirstLaunchPrivilegeModal'
 import { Layout } from './components/Layout'
 import { AppProxyPage } from './pages/AppProxy'
 import { ChainsPage } from './pages/Chains'
@@ -22,6 +27,8 @@ import {
   warmToolboxExitMatrix
 } from './services/exitMatrixCache'
 import {
+  patchBaselineAuditMeta,
+  seedBaselineAuditReport,
   warmAppPicker,
   warmBaselineAudit,
   warmDefaultTrafficStats,
@@ -38,6 +45,10 @@ import {
 } from './services/runtimeWarmCache'
 import { api, isTauriEnv } from './services/api'
 import { useAppStore } from './store/useAppStore'
+import {
+  normalizeAdvancedCustomization,
+  type StartupPrivilegeSnapshot
+} from './types/sparklex'
 import { setPendingDeepLinkUrl } from './utils/deepLink'
 
 let coldStartDeepLinkPromise: Promise<string | null> | null = null
@@ -74,8 +85,91 @@ export function App() {
   egressProbeSignatureRef.current = egressProbeSignature
 
   const hasSettings = Boolean(settings)
+  const [privilegeModalOpen, setPrivilegeModalOpen] = useState(false)
+  const [privilegeSnap, setPrivilegeSnap] = useState<StartupPrivilegeSnapshot | null>(null)
+  const privilegeCheckedRef = useRef(false)
   const activeProfileIdRef = useRef(profiles.activeId)
   activeProfileIdRef.current = profiles.activeId
+
+  // Auto-prompt once on first launch when privilege or elevated autostart is not yet configured
+  useEffect(() => {
+    if (loading || !hasSettings || !isTauriEnv() || privilegeCheckedRef.current) return
+    const curSettings = useAppStore.getState().settings
+    if (!curSettings) return
+    const adv = normalizeAdvancedCustomization(curSettings.advanced)
+    if (adv.privilegePromptDismissed) {
+      privilegeCheckedRef.current = true
+      return
+    }
+    let cancelled = false
+    let timer: number | null = null
+    const runCheck = () => {
+      if (cancelled || privilegeCheckedRef.current) return
+      privilegeCheckedRef.current = true
+      void api
+        .getStartupPrivilegeSnapshot()
+        .then((snap) => {
+          if (cancelled) return
+          const latestSettings = useAppStore.getState().settings
+          if (!latestSettings) return
+          if (shouldShowFirstLaunchPrivilegePrompt(latestSettings, snap)) {
+            setPrivilegeSnap(snap)
+            setPrivilegeModalOpen(true)
+          } else if (
+            snap.isElevated &&
+            snap.launchAtLogin &&
+            snap.launchAtLoginElevated &&
+            snap.registrationInSync
+          ) {
+            void useAppStore
+              .getState()
+              .patchAdvanced({ privilegePromptDismissed: true })
+              .catch(() => undefined)
+          }
+        })
+        .catch(() => undefined)
+    }
+    const schedule = () => {
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(runCheck, 450)
+    }
+    if (document.visibilityState === 'visible') {
+      schedule()
+      return () => {
+        cancelled = true
+        if (timer !== null) window.clearTimeout(timer)
+      }
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        document.removeEventListener('visibilitychange', onVisible)
+        schedule()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      cancelled = true
+      document.removeEventListener('visibilitychange', onVisible)
+      if (timer !== null) window.clearTimeout(timer)
+    }
+  }, [loading, hasSettings])
+
+  // Manual trigger from Settings / OnboardingModal
+  useEffect(() => {
+    const onOpenPrompt = () => {
+      void api
+        .getStartupPrivilegeSnapshot()
+        .then((snap) => {
+          setPrivilegeSnap(snap)
+          setPrivilegeModalOpen(true)
+        })
+        .catch(() => {
+          setPrivilegeModalOpen(true)
+        })
+    }
+    window.addEventListener('prismline:open-privilege-prompt', onOpenPrompt)
+    return () => window.removeEventListener('prismline:open-privilege-prompt', onOpenPrompt)
+  }, [])
   // Staggered one-time startup warm scan so every page renders immediately on first visit
   useEffect(() => {
     if (loading || !hasSettings || !isTauriEnv()) return
@@ -91,7 +185,28 @@ export function App() {
     }, 120)
     const heavyTimer = window.setTimeout(() => {
       void warmAppPicker(false)
-      void warmBaselineAudit(false)
+      if (useAppStore.getState().settings?.autoRunBaselineAudit !== false) {
+        void api
+          .getLatestSixLayerAudit()
+          .then((latest) => {
+            if (latest) {
+              seedBaselineAuditReport(latest)
+              void Promise.allSettled([api.listRepairSnapshots(), api.getWinDivertStatus()]).then(
+                ([snapsRes, wdRes]) => {
+                  patchBaselineAuditMeta({
+                    ...(snapsRes.status === 'fulfilled' ? { snapshots: snapsRes.value } : {}),
+                    ...(wdRes.status === 'fulfilled' ? { winDivert: wdRes.value } : {})
+                  })
+                }
+              )
+            } else {
+              void warmBaselineAudit(false)
+            }
+          })
+          .catch(() => {
+            void warmBaselineAudit(false)
+          })
+      }
       void warmLiveTelemetry(false)
       void warmUwpLoopbackApps(false)
       if (!useAppStore.getState().settingsSaving) {
@@ -112,6 +227,25 @@ export function App() {
     return () => window.clearTimeout(timer)
   }, [loading, hasSettings, settingsSaving, exitMatrixSignature])
 
+  const coreRunning = Boolean(coreStatus?.running)
+  const prevCoreRunningRef = useRef<boolean | null>(null)
+  useEffect(() => {
+    if (loading || !hasSettings || !isTauriEnv()) return
+    if (prevCoreRunningRef.current === null) {
+      prevCoreRunningRef.current = coreRunning
+      return
+    }
+    if (prevCoreRunningRef.current !== coreRunning) {
+      prevCoreRunningRef.current = coreRunning
+      if (useAppStore.getState().settings?.autoRunBaselineAudit !== false) {
+        const timer = window.setTimeout(() => {
+          void warmBaselineAudit(true)
+        }, 350)
+        return () => window.clearTimeout(timer)
+      }
+    }
+  }, [loading, hasSettings, coreRunning])
+
   // Catch-up sync in case backend auto-start-core emitted before event listener attached
   useEffect(() => {
     if (loading || !hasSettings || !isTauriEnv()) return
@@ -129,6 +263,8 @@ export function App() {
     let unlistenState: (() => void) | null = null
     let unlistenDeepLink: (() => void) | null = null
     let unlistenTrayErr: (() => void) | null = null
+    let unlistenNavigate: (() => void) | null = null
+    let unlistenAudit: (() => void) | null = null
     let receivedWarmDeepLink = false
 
     void import('@tauri-apps/api/event')
@@ -165,6 +301,47 @@ export function App() {
           return
         }
         unlistenTrayErr = fn3
+        const validNavKeys = new Set([
+          'dashboard',
+          'proxies',
+          'node_monitor',
+          'chains',
+          'proxy_pool',
+          'link_aggregation',
+          'overlay_mesh',
+          'apps',
+          'profiles',
+          'connections',
+          'traffic',
+          'rules',
+          'resources',
+          'toolbox',
+          'logs',
+          'settings'
+        ])
+        const fn4 = await listen<string>('prismline://navigate', (ev) => {
+          if (typeof ev.payload === 'string' && validNavKeys.has(ev.payload)) {
+            setPage(ev.payload as Parameters<typeof setPage>[0])
+          }
+        })
+        if (disposed) {
+          fn4()
+          return
+        }
+        unlistenNavigate = fn4
+        const fn5 = await listen<import('./types/sparklex').SixLayerAuditReport>(
+          'prismline://audit-updated',
+          (ev) => {
+            if (ev.payload && Array.isArray(ev.payload.items)) {
+              seedBaselineAuditReport(ev.payload)
+            }
+          }
+        )
+        if (disposed) {
+          fn5()
+          return
+        }
+        unlistenAudit = fn5
         if (!coldStartDeepLinkPromise) {
           coldStartDeepLinkPromise = api.takePendingDeepLink().catch(() => null)
         }
@@ -180,6 +357,8 @@ export function App() {
       if (unlistenState) unlistenState()
       if (unlistenDeepLink) unlistenDeepLink()
       if (unlistenTrayErr) unlistenTrayErr()
+      if (unlistenNavigate) unlistenNavigate()
+      if (unlistenAudit) unlistenAudit()
     }
   }, [syncFromBackendEvent, setPage])
 
@@ -189,30 +368,37 @@ export function App() {
         role="status"
         className="h-screen w-screen flex items-center justify-center bg-[var(--bg)] text-[var(--muted)] text-sm"
       >
-        正在初始化 Prismline...
+        正在初始化 {settings?.brandName?.trim() || 'Prismline'}...
       </div>
     )
   }
 
   return (
-    <Layout>
-      {page === 'dashboard' && <DashboardPage />}
-      {page === 'proxies' && <ProxiesPage />}
-      {page === 'node_monitor' && <NodeMonitorPage />}
-      {page === 'chains' && <ChainsPage />}
-      {page === 'proxy_pool' && <ProxyPoolPage />}
-      {page === 'link_aggregation' && <LinkAggregationPage />}
-      {page === 'overlay_mesh' && <OverlayMeshPage />}
-      {page === 'apps' && <AppProxyPage />}
-      {page === 'profiles' && <ProfilesPage />}
-      {page === 'connections' && <ConnectionsPage />}
-      {page === 'traffic' && <TrafficStatsPage />}
-      {page === 'rules' && <RulesPage />}
-      {page === 'resources' && <ResourcesPage />}
-      {page === 'toolbox' && <ToolboxPage />}
-      {page === 'logs' && <LogsPage />}
-      {page === 'settings' && <SettingsPage />}
-    </Layout>
+    <ContextMenuProvider>
+      <Layout>
+        {page === 'dashboard' && <DashboardPage />}
+        {page === 'proxies' && <ProxiesPage />}
+        {page === 'node_monitor' && <NodeMonitorPage />}
+        {page === 'chains' && <ChainsPage />}
+        {page === 'proxy_pool' && <ProxyPoolPage />}
+        {page === 'link_aggregation' && <LinkAggregationPage />}
+        {page === 'overlay_mesh' && <OverlayMeshPage />}
+        {page === 'apps' && <AppProxyPage />}
+        {page === 'profiles' && <ProfilesPage />}
+        {page === 'connections' && <ConnectionsPage />}
+        {page === 'traffic' && <TrafficStatsPage />}
+        {page === 'rules' && <RulesPage />}
+        {page === 'resources' && <ResourcesPage />}
+        {page === 'toolbox' && <ToolboxPage />}
+        {page === 'logs' && <LogsPage />}
+        {page === 'settings' && <SettingsPage />}
+      </Layout>
+      <FirstLaunchPrivilegeModal
+        open={privilegeModalOpen}
+        snap={privilegeSnap}
+        onClose={() => setPrivilegeModalOpen(false)}
+      />
+    </ContextMenuProvider>
   )
 }
 

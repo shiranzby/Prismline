@@ -61,6 +61,11 @@ pub enum ServiceRequest {
         instance_id: String,
     },
     GetEasytierStatus,
+    SetNicMetric {
+        if_index: u32,
+        family: String,
+        metric: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1029,6 +1034,9 @@ fn handle_envelope(
             }
             let bin_clean = strip_verbatim_prefix(&bin);
             let mut cmd = Command::new(&bin_clean);
+            if let Some(bin_dir) = bin_clean.parent() {
+                cmd.current_dir(bin_dir);
+            }
             if let Some(cfg) = cfg_opt {
                 cmd.arg("-c").arg(strip_verbatim_prefix(&cfg));
             } else if let Some(srv) = srv_opt {
@@ -1100,6 +1108,14 @@ fn handle_envelope(
                 .join(",");
             ServiceResponse::ok_msg(summary, None)
         }
+        ServiceRequest::SetNicMetric {
+            if_index,
+            family,
+            metric,
+        } => match crate::net_monitor::apply_nic_metric_local(if_index, &family, metric) {
+            Ok(()) => ServiceResponse::ok_msg("nic metric updated", None),
+            Err(e) => ServiceResponse::err(e),
+        },
     }
 }
 

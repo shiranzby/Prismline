@@ -27,7 +27,10 @@ import {
   X
 } from 'lucide-react'
 import { CascadeRoutePicker, formatRouteTargetSummary } from '../components/CascadeRoutePicker'
+import { useContextMenu } from '../components/ContextMenu'
+import { FlagText } from '../components/FlagIcon'
 import { Modal } from '../components/Modal'
+import { PageSectionHost } from '../components/PageSectionHost'
 import { OutboundTargetPicker } from '../components/OutboundTargetPicker'
 import { formatConnectionsCsv } from '../utils/powerFeatures'
 import { SegmentedTabs } from '../components/SegmentedTabs'
@@ -190,7 +193,13 @@ function matchAppIcon(conn: ConnectionItem, appRules: AppProxyRule[]): string | 
   return null
 }
 
+const CONNECTIONS_SECTION_DEFS = [
+  { id: 'toolbar_filter', label: '连接筛选与指标工具栏' },
+  { id: 'connections_list', label: '实时 / 历史连接列表' }
+]
+
 export function ConnectionsPage() {
+  const { openContextMenu } = useContextMenu()
   const {
     settings,
     connections,
@@ -827,6 +836,62 @@ export function ConnectionsPage() {
         key={`${c.id}-${item.closedAt ?? 'live'}`}
         style={{ contentVisibility: 'auto', containIntrinsicSize: '84px' }}
         onDoubleClick={() => setDetailConn(item)}
+        onContextMenu={(e) => {
+          const dest = `${hostLabel}:${c.destinationPort}`
+          openContextMenu(e, [
+            { kind: 'label', id: `cn-hdr-${c.id}`, label: c.process || dest },
+            {
+              id: `cn-detail-${c.id}`,
+              label: '查看连接详情',
+              icon: <Info className="w-3.5 h-3.5" />,
+              onSelect: () => setDetailConn(item)
+            },
+            {
+              id: `cn-copy-host-${c.id}`,
+              label: '复制目标主机',
+              icon: <Copy className="w-3.5 h-3.5" />,
+              onSelect: () => {
+                void copyTextWithFallback(dest).then((ok) => {
+                  if (ok) notify('ok', '已复制目标主机')
+                })
+              }
+            },
+            ...(c.process
+              ? [
+                  {
+                    id: `cn-copy-proc-${c.id}`,
+                    label: '复制进程名',
+                    onSelect: () => {
+                      void copyTextWithFallback(c.process).then((ok) => {
+                        if (ok) notify('ok', '已复制进程名')
+                      })
+                    }
+                  }
+                ]
+              : []),
+            {
+              id: `cn-copy-chain-${c.id}`,
+              label: '复制代理链路',
+              onSelect: () => {
+                void copyTextWithFallback(c.chains.join(' → ')).then((ok) => {
+                  if (ok) notify('ok', '已复制代理链路')
+                })
+              }
+            },
+            ...(!item.closedAt && !c.id.startsWith('sys-')
+              ? [
+                  { kind: 'separator' as const, id: `cn-sep-${c.id}` },
+                  {
+                    id: `cn-close-${c.id}`,
+                    label: '关闭此连接',
+                    icon: <Unplug className="w-3.5 h-3.5" />,
+                    tone: 'danger' as const,
+                    onSelect: () => void handleClose(c.id)
+                  }
+                ]
+              : [])
+          ])
+        }}
         className="px-4 py-3 flex flex-wrap items-start justify-between gap-3 hover:bg-[var(--surface-2)]/65 transition-colors"
       >
         <div className="min-w-0 flex-1 flex items-start gap-3">
@@ -862,14 +927,14 @@ export function ConnectionsPage() {
               )}
               {matchedRule && (
                 <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded font-medium num ${
+                  className={`text-[10px] px-1.5 py-0.5 rounded font-medium num inline-flex items-center gap-1 ${
                     matchedRule.enabled
                       ? 'bg-[var(--green-bg)] text-[var(--green-ink)]'
                       : 'bg-[var(--surface-2)] text-[var(--muted)]'
                   }`}
                 >
                   {matchedRule.enabled ? '已配规则：' : '规则已停用：'}
-                  {formatRouteTargetSummary(matchedRule.target, chains)}
+                  <FlagText text={formatRouteTargetSummary(matchedRule.target, chains)} inferMissingFlag size="xs" />
                   {matchedRule.verifiedHits > 0 ? ` · 命中 ${matchedRule.verifiedHits}` : ''}
                 </span>
               )}
@@ -888,8 +953,8 @@ export function ConnectionsPage() {
                 </span>
               )}
               {visibleFields.has('chain') && (
-                <span className="text-[var(--ink-2)]">
-                  链路: {c.chains.join(' → ') || 'DIRECT'}
+                <span className="text-[var(--ink-2)] inline-flex items-center gap-1 flex-wrap">
+                  链路: <FlagText text={c.chains.join(' → ') || 'DIRECT'} inferMissingFlag size="xs" />
                 </span>
               )}
               {visibleFields.has('source') && (c.sourceIp || c.inboundIp) && (
@@ -995,6 +1060,16 @@ export function ConnectionsPage() {
 
   return (
     <div className="flex flex-col h-[calc(100vh-var(--topbar-h)-2.5rem)] min-h-[360px] gap-3">
+      <PageSectionHost
+        pageKey="connections"
+        defs={CONNECTIONS_SECTION_DEFS}
+        toolbarTitle="实时连接页布局"
+        rootClassName="flex flex-col flex-1 min-h-0 gap-3"
+        className="flex flex-col flex-1 min-h-0 gap-3"
+        itemClassNameFn={(id) => (id === 'connections_list' ? 'flex-1 min-h-0 flex flex-col' : 'shrink-0')}
+        renderSection={(sectionId) => {
+          if (sectionId === 'toolbar_filter') {
+            return (
       <div className="sx-card p-3.5 space-y-3 relative shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 flex-1 min-w-[220px]">
@@ -1021,7 +1096,7 @@ export function ConnectionsPage() {
           <div className="flex flex-wrap items-center gap-2">
             {/* Monitor Source Toggle */}
             <SegmentedTabs<'auto' | 'system' | 'core'>
-              size="xs"
+              size="sm"
               role="group"
               ariaLabel="连接监控来源"
               value={monitorMode}
@@ -1038,7 +1113,7 @@ export function ConnectionsPage() {
 
             {/* Active vs Closed Segmented Toggle */}
             <SegmentedTabs<'active' | 'closed'>
-              size="xs"
+              size="sm"
               role="group"
               ariaLabel="连接状态筛选"
               value={connTab}
@@ -1051,7 +1126,7 @@ export function ConnectionsPage() {
 
             {/* Flat vs Grouped Toggle */}
             <SegmentedTabs<'flat' | 'grouped'>
-              size="xs"
+              size="sm"
               role="group"
               ariaLabel="连接分组方式"
               value={groupMode}
@@ -1064,7 +1139,7 @@ export function ConnectionsPage() {
 
             {/* Card vs Table Layout Toggle */}
             <SegmentedTabs<'card' | 'table'>
-              size="xs"
+              size="sm"
               role="group"
               ariaLabel="连接展示排版"
               value={layout}
@@ -1078,7 +1153,7 @@ export function ConnectionsPage() {
             <button
               type="button"
               onClick={() => setShowCustomPopover((v) => !v)}
-              className={`px-2.5 py-1.5 text-xs rounded-[9px] border flex items-center gap-1 sx-pressable ${
+              className={`min-h-[var(--ctrl-h)] px-2.5 text-xs rounded-[9px] border flex items-center gap-1 sx-pressable ${
                 showCustomPopover
                   ? 'border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-text)] font-medium'
                   : 'border-[var(--line)] text-[var(--ink-2)] hover:border-[var(--line-strong)]'
@@ -1087,7 +1162,7 @@ export function ConnectionsPage() {
               <SlidersHorizontal className="w-3.5 h-3.5" /> 自定义显示
             </button>
 
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] border border-[var(--line)] bg-[var(--surface-2)] text-xs text-[var(--ink-2)]">
+            <div className="min-h-[var(--ctrl-h)] flex items-center gap-1.5 px-2.5 rounded-[9px] border border-[var(--line)] bg-[var(--surface-2)] text-xs text-[var(--ink-2)]">
               <ToggleSwitch
                 checked={autoKickOnRoute}
                 onChange={setAutoKickOnRoute}
@@ -1129,7 +1204,7 @@ export function ConnectionsPage() {
                 }
                 notify('ok', `已导出 ${filtered.length} 条连接记录（已防 CSV 公式注入）`)
               }}
-              className="px-3 py-1.5 text-xs rounded-[9px] border border-[var(--line)] hover:border-[var(--line-strong)] flex items-center gap-1 disabled:opacity-40 sx-pressable"
+              className="min-h-[var(--ctrl-h)] px-3 text-xs rounded-[9px] border border-[var(--line)] hover:border-[var(--line-strong)] flex items-center gap-1 disabled:opacity-40 sx-pressable"
             >
               <Download className="w-3.5 h-3.5" /> 导出 CSV
             </button>
@@ -1138,7 +1213,7 @@ export function ConnectionsPage() {
               data-testid="connections-pause-btn"
               aria-pressed={paused}
               onClick={() => setPaused((p) => !p)}
-              className={`px-3 py-1.5 text-xs rounded-[9px] border flex items-center gap-1 sx-pressable ${
+              className={`min-h-[var(--ctrl-h)] px-3 text-xs rounded-[9px] border flex items-center gap-1 sx-pressable ${
                 paused
                   ? 'border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-text)]'
                   : 'border-[var(--line)] hover:border-[var(--line-strong)]'
@@ -1161,7 +1236,7 @@ export function ConnectionsPage() {
                 if (monitorMode !== 'system') void refreshConnections()
                 if (usingSystemMonitor) void fetchSystemSnapshot()
               }}
-              className="px-3 py-1.5 text-xs rounded-[9px] border border-[var(--line)] hover:border-[var(--line-strong)] flex items-center gap-1 sx-pressable"
+              className="min-h-[var(--ctrl-h)] px-3 text-xs rounded-[9px] border border-[var(--line)] hover:border-[var(--line-strong)] flex items-center gap-1 sx-pressable"
             >
               <RefreshCw className="w-3.5 h-3.5" /> 刷新
             </button>
@@ -1169,7 +1244,7 @@ export function ConnectionsPage() {
               type="button"
               onClick={() => void handleCloseAll()}
               disabled={closableConnections.length === 0}
-              className="px-3 py-1.5 text-xs rounded-[9px] bg-[var(--red-bg)] text-[var(--red-ink)] border border-[var(--red-ink)]/20 flex items-center gap-1 disabled:opacity-40 sx-pressable"
+              className="min-h-[var(--ctrl-h)] px-3 text-xs rounded-[9px] bg-[var(--red-bg)] text-[var(--red-ink)] border border-[var(--red-ink)]/20 flex items-center gap-1 disabled:opacity-40 sx-pressable"
             >
               <Unplug className="w-3.5 h-3.5" /> 全部断开
             </button>
@@ -1393,8 +1468,11 @@ export function ConnectionsPage() {
           </div>
         )}
       </div>
+            )
+          }
 
-      {/* Main Connections Viewport (Zero Virtuoso - Native Scroll + contentVisibility) */}
+          if (sectionId === 'connections_list') {
+            return (
       <div className="sx-card overflow-hidden flex-1 min-h-0 flex flex-col">
         {filtered.length === 0 ? (
           <div className="p-10 text-center text-sm text-[var(--muted)]">
@@ -1522,6 +1600,49 @@ export function ConnectionsPage() {
                     <tr
                       key={`${c.id}-${item.closedAt ?? 'live'}`}
                       onDoubleClick={() => setDetailConn(item)}
+                      onContextMenu={(e) => {
+                        const dest = `${c.host || c.sniffHost || c.destinationIp}:${c.destinationPort}`
+                        openContextMenu(e, [
+                          { kind: 'label', id: `cnt-hdr-${c.id}`, label: c.process || dest },
+                          {
+                            id: `cnt-detail-${c.id}`,
+                            label: '查看连接详情',
+                            icon: <Info className="w-3.5 h-3.5" />,
+                            onSelect: () => setDetailConn(item)
+                          },
+                          {
+                            id: `cnt-copy-host-${c.id}`,
+                            label: '复制目标主机',
+                            icon: <Copy className="w-3.5 h-3.5" />,
+                            onSelect: () => {
+                              void copyTextWithFallback(dest).then((ok) => {
+                                if (ok) notify('ok', '已复制目标主机')
+                              })
+                            }
+                          },
+                          {
+                            id: `cnt-copy-chain-${c.id}`,
+                            label: '复制代理链路',
+                            onSelect: () => {
+                              void copyTextWithFallback(c.chains.join(' → ')).then((ok) => {
+                                if (ok) notify('ok', '已复制代理链路')
+                              })
+                            }
+                          },
+                          ...(!item.closedAt && !isSysRow
+                            ? [
+                                { kind: 'separator' as const, id: `cnt-sep-${c.id}` },
+                                {
+                                  id: `cnt-close-${c.id}`,
+                                  label: '关闭此连接',
+                                  icon: <Unplug className="w-3.5 h-3.5" />,
+                                  tone: 'danger' as const,
+                                  onSelect: () => void handleClose(c.id)
+                                }
+                              ]
+                            : [])
+                        ])
+                      }}
                       className="hover:bg-[var(--surface-2)]/60"
                     >
                       <td className="py-2 px-3 font-medium text-[var(--ink)] whitespace-nowrap">
@@ -1578,7 +1699,7 @@ export function ConnectionsPage() {
                           className="py-2 px-3 max-w-[200px] truncate whitespace-nowrap"
                           title={c.chains.join(' → ') || 'DIRECT'}
                         >
-                          {c.chains.join(' → ') || 'DIRECT'}
+                          <FlagText text={c.chains.join(' → ') || 'DIRECT'} inferMissingFlag size="xs" />
                         </td>
                       )}
                       {visibleFields.has('rule') && (
@@ -1648,6 +1769,12 @@ export function ConnectionsPage() {
           </div>
         )}
       </div>
+            )
+          }
+
+          return null
+        }}
+      />
 
       {/* Connection Full Metadata Detail Modal + 1-Click Domain Rule */}
       <Modal
@@ -1698,7 +1825,9 @@ export function ConnectionsPage() {
                   <div key={k} className="sx-card-subtle p-2.5 flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="text-[10px] text-[var(--muted)]">{k}</div>
-                      <div className="font-mono text-[var(--ink)] break-all mt-0.5">{v}</div>
+                      <div className="font-mono text-[var(--ink)] break-all mt-0.5">
+                        {k === '完整代理链' ? <FlagText text={v} inferMissingFlag size="xs" /> : v}
+                      </div>
                     </div>
                     {copyable && copyValue && (
                       <button
@@ -1851,8 +1980,8 @@ export function ConnectionsPage() {
               <div className="text-[var(--muted)] font-mono break-all">
                 {cascadeConn.processPath || `${cascadeConn.host || cascadeConn.destinationIp}:${cascadeConn.destinationPort}`}
               </div>
-              <div className="text-[var(--ink-2)]">
-                当前链路：{cascadeConn.chains.join(' → ') || 'DIRECT'}
+              <div className="text-[var(--ink-2)] flex items-center gap-1 flex-wrap">
+                当前链路：<FlagText text={cascadeConn.chains.join(' → ') || 'DIRECT'} inferMissingFlag size="xs" />
               </div>
             </div>
 

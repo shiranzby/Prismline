@@ -1,10 +1,12 @@
 import type {
   AppProxyRule,
+  AppSettings,
   ChainedProxyRule,
   ProxiesSnapshot,
   ProxyGroupView,
   RouteTarget
 } from '../types/sparklex'
+import { pickPrimaryProxyGroup } from './proxyGroups'
 
 function fnv1aHex64(input: string): string {
   const bytes = new TextEncoder().encode(input)
@@ -350,11 +352,52 @@ export function validateChainRuleCandidate(
 
 export interface RouteTargetHealth {
   healthy: boolean
+  severity?: 'missing' | 'ambiguous' | 'moved'
   reason?: string
+  fallback?: RouteTarget
+  fallbackLabel?: string
+}
+
+export function findAmbiguousOutboundNames(proxies: ProxiesSnapshot): Set<string> {
+  const groupNames = new Set(
+    proxies.groups.filter((g) => g.name !== 'GLOBAL').map((g) => g.name)
+  )
+  const ambiguous = new Set<string>()
+  for (const [name, node] of Object.entries(proxies.nodes)) {
+    if (groupNames.has(name) && node.all.length === 0) {
+      ambiguous.add(name)
+    }
+  }
+  return ambiguous
 }
 
 /**
- * Checks whether a persisted `AppProxyRule` `RouteTarget` still resolves to an active
+ * Resolves the effective top-level default outbound target from `AppSettings`,
+ * supporting both locked `appDefaultProxyTarget` (`proxyNode`) and legacy `appDefaultProxyGroup`.
+ */
+export function resolveEffectiveDefaultTarget(
+  settings: Pick<AppSettings, 'appDefaultProxyGroup' | 'appDefaultProxyTarget'> | null | undefined,
+  proxies: ProxiesSnapshot
+): RouteTarget {
+  const explicit = settings?.appDefaultProxyTarget
+  if (explicit?.kind === 'proxyNode' && explicit.node.trim()) {
+    const node = explicit.node.trim()
+    const group = explicit.group.trim()
+    return { kind: 'proxyNode', group, node }
+  }
+  if (explicit?.kind === 'proxyGroup' && explicit.group.trim()) {
+    return { kind: 'proxyGroup', group: explicit.group.trim() }
+  }
+  const legacy = settings?.appDefaultProxyGroup?.trim()
+  if (legacy) {
+    return { kind: 'proxyGroup', group: legacy }
+  }
+  const primary = pickPrimaryProxyGroup(proxies.groups, proxies.nodes)
+  return primary ? { kind: 'proxyGroup', group: primary.name } : { kind: 'proxyGroup', group: 'PROXY' }
+}
+
+/**
+ * Checks whether a persisted `AppProxyRule` or default `RouteTarget` still resolves to an active
  * proxy group, concrete node, or enabled custom chain in the current snapshot.
  */
 export function inspectRouteTargetHealth(
@@ -366,20 +409,55 @@ export function inspectRouteTargetHealth(
     return { healthy: true }
   }
   const hasSnapshot = proxies.groups.length > 0 || Object.keys(proxies.nodes).length > 0
-  const hasNode = (name: string) => Object.prototype.hasOwnProperty.call(proxies.nodes, name)
+  const hasNode = (name: string) =>
+    Object.prototype.hasOwnProperty.call(proxies.nodes, name) &&
+    proxies.nodes[name].all.length === 0
+  const firstGroup = pickPrimaryProxyGroup(
+    proxies.groups.filter((g) => !g.hidden && g.name !== 'GLOBAL'),
+    proxies.nodes
+  )
+  const fallbackGroup = firstGroup?.name ?? proxies.groups.find((g) => g.name !== 'GLOBAL')?.name
+  const defaultFallback: RouteTarget | undefined = fallbackGroup
+    ? { kind: 'proxyGroup', group: fallbackGroup }
+    : undefined
+  const defaultFallbackLabel = fallbackGroup ? `策略组「${fallbackGroup}」` : undefined
+
   if (target.kind === 'chainedProxy') {
     const chain = chains.find((c) => c.id === target.chainId)
-    if (!chain) return { healthy: false, reason: '引用的链式代理已删除' }
-    if (!chain.enabled) return { healthy: false, reason: `链式代理「${chain.name}」已停用` }
+    if (!chain) {
+      return {
+        healthy: false,
+        severity: 'missing',
+        reason: '引用的链式代理已删除',
+        fallback: defaultFallback,
+        fallbackLabel: defaultFallbackLabel
+      }
+    }
+    if (!chain.enabled) {
+      return {
+        healthy: false,
+        severity: 'missing',
+        reason: `链式代理「${chain.name}」已停用`,
+        fallback: defaultFallback,
+        fallbackLabel: defaultFallbackLabel
+      }
+    }
     if (hasSnapshot) {
       const landing = chain.landingNode.trim()
       const dialer = chain.dialerProxy.trim()
-      const landingOk =
-        Boolean(landing) && hasNode(landing) && proxies.nodes[landing].all.length === 0
+      const landingOk = Boolean(landing) && hasNode(landing)
       const dialerOk =
-        Boolean(dialer) && (hasNode(dialer) || proxies.groups.some((g) => g.name === dialer))
+        Boolean(dialer) &&
+        (Object.prototype.hasOwnProperty.call(proxies.nodes, dialer) ||
+          proxies.groups.some((g) => g.name === dialer))
       if (!landingOk || !dialerOk) {
-        return { healthy: false, reason: `链式代理「${chain.name}」的节点在当前订阅中已失效` }
+        return {
+          healthy: false,
+          severity: 'missing',
+          reason: `链式代理「${chain.name}」的节点在当前订阅中已失效`,
+          fallback: defaultFallback,
+          fallbackLabel: defaultFallbackLabel
+        }
       }
     }
     return { healthy: true }
@@ -387,22 +465,71 @@ export function inspectRouteTargetHealth(
   if (!hasSnapshot) {
     return { healthy: true }
   }
+  const ambiguous = findAmbiguousOutboundNames(proxies)
   if (target.kind === 'proxyGroup') {
+    if (ambiguous.has(target.group)) {
+      return {
+        healthy: false,
+        severity: 'ambiguous',
+        reason: `策略组「${target.group}」与节点同名存在歧义，将回退至默认策略组`,
+        fallback:
+          defaultFallback && defaultFallback.kind === 'proxyGroup' && defaultFallback.group !== target.group
+            ? defaultFallback
+            : undefined,
+        fallbackLabel:
+          defaultFallback && defaultFallback.kind === 'proxyGroup' && defaultFallback.group !== target.group
+            ? defaultFallbackLabel
+            : undefined
+      }
+    }
     const exists = proxies.groups.some((g) => g.name === target.group)
-    return exists
-      ? { healthy: true }
-      : { healthy: false, reason: `策略组「${target.group}」已不存在` }
+    if (exists) return { healthy: true }
+    if (hasNode(target.group)) {
+      return {
+        healthy: true,
+        severity: 'moved',
+        reason: `默认出站「${target.group}」实际匹配为具体节点`
+      }
+    }
+    return {
+      healthy: false,
+      severity: 'missing',
+      reason: `策略组「${target.group}」已不存在`,
+      fallback: defaultFallback,
+      fallbackLabel: defaultFallbackLabel
+    }
+  }
+  if (ambiguous.has(target.node)) {
+    return {
+      healthy: false,
+      severity: 'ambiguous',
+      reason: `节点「${target.node}」与策略组同名存在歧义，将回退至默认策略组`,
+      fallback: defaultFallback,
+      fallbackLabel: defaultFallbackLabel
+    }
   }
   const group = proxies.groups.find((g) => g.name === target.group)
   if (group && group.all.includes(target.node)) {
     return { healthy: true }
   }
   if (hasNode(target.node)) {
-    return { healthy: true }
+    const newOwner = proxies.groups.find((g) => !g.hidden && g.all.includes(target.node))
+    return {
+      healthy: true,
+      severity: 'moved',
+      reason: target.group
+        ? `节点「${target.node}」已不在策略组「${target.group}」中，仍按该节点直接分流`
+        : undefined,
+      fallback: newOwner ? { kind: 'proxyNode', group: newOwner.name, node: target.node } : undefined,
+      fallbackLabel: newOwner ? `更新归属至「${newOwner.name}」` : undefined
+    }
   }
   return {
     healthy: false,
-    reason: `节点「${target.node}」在当前订阅中已失效`
+    severity: 'missing',
+    reason: `节点「${target.node}」在当前订阅中已失效`,
+    fallback: group ? { kind: 'proxyGroup', group: group.name } : defaultFallback,
+    fallbackLabel: group ? `跟随策略组「${group.name}」` : defaultFallbackLabel
   }
 }
 

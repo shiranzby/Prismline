@@ -13,21 +13,36 @@ import {
   Search,
   Sparkles,
   Trash2,
-  X
+  X,
+  Zap
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Virtuoso } from 'react-virtuoso'
-import { CSelect } from '../components/CSelect'
+import { CSelect, type CSelectOption } from '../components/CSelect'
+import { useContextMenu } from '../components/ContextMenu'
+import { FlagText } from '../components/FlagIcon'
 import { useScrollParent } from '../components/Layout'
 import { OutboundTargetPicker } from '../components/OutboundTargetPicker'
+import { OverridesManagerPanel } from '../components/OverridesManagerPanel'
+import { PageSectionHost } from '../components/PageSectionHost'
 import { RuleMatchSimulatorCard } from '../components/RuleMatchSimulatorCard'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ToggleSwitch } from '../components/ToggleSwitch'
+import { useNodeDelayActions, formatNodeDelayBadge, getNodeDelayBadgeTone, isNodeDelayTestable } from '../hooks/useNodeDelayActions'
 import { usePointerReorder } from '../hooks/usePointerReorder'
 import { api, isTauriEnv } from '../services/api'
 import { getCachedRulesRuntime, setCachedRulesRuntime } from '../services/runtimeWarmCache'
 import { useAppStore } from '../store/useAppStore'
-import type { ParsedRuleRow, RuleProviderView, UserRuleOverride } from '../types/sparklex'
+import {
+  MUX_OUTBOUND_NAME,
+  OVERLAY_OUTBOUND_NAME,
+  type ParsedRuleRow,
+  type RuleProviderView,
+  type UserRuleOverride
+} from '../types/sparklex'
+import { getSynthesizedChainNodeNames } from '../utils/appRouting'
+import { copyTextWithFallback } from '../utils/clipboard'
+import { getRuleKindColorClass } from '../utils/logParser'
 
 interface RulesFormDraft {
   newType: string
@@ -128,7 +143,16 @@ const RULE_TYPE_OPTIONS = [
 const SUPPORTED_OVERRIDE_TYPES = new Set(RULE_TYPE_OPTIONS.map((o) => o.value))
 const SUPPORTS_NO_RESOLVE = new Set(['IP-CIDR', 'IP-CIDR6', 'SRC-IP-CIDR', 'GEOIP'])
 
+const RULES_SECTION_DEFS = [
+  { id: 'visual_editor', label: '可视化覆写编辑' },
+  { id: 'overview_toolbar', label: '规则筛选与视图栏' },
+  { id: 'rules_list', label: '生效规则 / 规则集合' },
+  { id: 'match_simulator', label: '规则匹配模拟器' },
+  { id: 'overrides_collapse', label: '高级 YAML / JS 覆写' }
+]
+
 export function RulesPage() {
+  const { openContextMenu } = useContextMenu()
   const {
     profiles,
     proxies,
@@ -167,6 +191,8 @@ export function RulesPage() {
   const [newType, setNewType] = useState(savedRulesFormDraft.newType)
   const [newPayload, setNewPayload] = useState(savedRulesFormDraft.newPayload)
   const [newTarget, setNewTarget] = useState(savedRulesFormDraft.newTarget)
+  const [newTargetGroup, setNewTargetGroup] = useState<string>('')
+  const { testingNodes, testingGroups, delayOverrides, testNode, testGroup } = useNodeDelayActions()
   const [newNoResolve, setNewNoResolve] = useState(savedRulesFormDraft.newNoResolve)
   const [newComment, setNewComment] = useState(savedRulesFormDraft.newComment)
   const [savingOverrides, setSavingOverrides] = useState(false)
@@ -527,9 +553,115 @@ export function RulesPage() {
 
   const canUseNoResolve = SUPPORTS_NO_RESOLVE.has(newType)
 
+  const visibleProxyGroups = useMemo(
+    () => proxies.groups.filter((g) => !g.hidden && g.name !== 'GLOBAL'),
+    [proxies.groups]
+  )
+
+  const ruleChainOptions = useMemo(() => {
+    const synthesized = getSynthesizedChainNodeNames(proxies, chains)
+    const existingNames = new Set<string>()
+    for (const node of Object.values(proxies.nodes)) {
+      if (node.all.length === 0 && !synthesized.has(node.name)) {
+        existingNames.add(node.name)
+      }
+    }
+    const items: Array<{ value: string; label: string }> = []
+    for (const c of chains) {
+      if (!c.enabled) continue
+      const cname = c.name.trim()
+      if (!cname) continue
+      const targetValue = existingNames.has(cname) ? `⛓ ${cname}` : cname
+      existingNames.add(targetValue)
+      items.push({ value: targetValue, label: `⛓ ${c.name}` })
+    }
+    return items
+  }, [chains, proxies])
+
+  const ruleModeGroupOptions = useMemo<CSelectOption[]>(() => {
+    const opts: CSelectOption[] = [
+      { value: 'DIRECT', label: '直连 (DIRECT)', badge: '内置' },
+      { value: 'REJECT', label: '拦截 (REJECT)', badge: '内置' },
+      { value: MUX_OUTBOUND_NAME, label: '⚡ 链路聚合', badge: '聚合' },
+      { value: OVERLAY_OUTBOUND_NAME, label: '🌐 异地组网', badge: '组网' }
+    ]
+    for (const c of ruleChainOptions) {
+      opts.push({ value: c.value, label: c.label, badge: '链式' })
+    }
+    for (const g of visibleProxyGroups) {
+      opts.push({
+        value: g.name,
+        label: g.name,
+        badge: `${g.all.length}`,
+        hint: g.now ? `当前: ${g.now}` : undefined
+      })
+    }
+    return opts
+  }, [ruleChainOptions, visibleProxyGroups])
+
+  const selectedRuleGroupObj = useMemo(() => {
+    const isSpecial =
+      newTarget === 'DIRECT' ||
+      newTarget === 'REJECT' ||
+      newTarget === MUX_OUTBOUND_NAME ||
+      newTarget === OVERLAY_OUTBOUND_NAME ||
+      ruleChainOptions.some((c) => c.value === newTarget)
+    if (isSpecial) return null
+    const exactGroup = visibleProxyGroups.find((g) => g.name === newTarget)
+    if (exactGroup) return exactGroup
+    if (newTargetGroup) {
+      const remembered = visibleProxyGroups.find(
+        (g) => g.name === newTargetGroup && g.all.includes(newTarget)
+      )
+      if (remembered) return remembered
+    }
+    return visibleProxyGroups.find((g) => g.all.includes(newTarget)) ?? null
+  }, [newTarget, newTargetGroup, ruleChainOptions, visibleProxyGroups])
+
+  const ruleModeGroupValue = selectedRuleGroupObj ? selectedRuleGroupObj.name : newTarget
+  const ruleNodeOptions = useMemo<CSelectOption[]>(() => {
+    if (!selectedRuleGroupObj) return []
+    const opts: CSelectOption[] = [
+      {
+        value: '__group_follow__',
+        label: `整组跟随 (${selectedRuleGroupObj.name})`,
+        badge: '跟随',
+        hint: selectedRuleGroupObj.now ? `当前: ${selectedRuleGroupObj.now}` : undefined
+      }
+    ]
+    for (const nodeName of selectedRuleGroupObj.all) {
+      const detail = proxies.nodes[nodeName]
+      const delay = delayOverrides[nodeName] ?? detail?.delay
+      const testable = isNodeDelayTestable(nodeName)
+      opts.push({
+        value: nodeName,
+        label: detail?.dialerProxy ? `⛓ ${nodeName}` : nodeName,
+        badge: formatNodeDelayBadge(delay, detail?.proxyType),
+        badgeTone: getNodeDelayBadgeTone(delay),
+        actionTitle: `测速 ${nodeName}`,
+        actionBusy: Boolean(testingNodes[nodeName]),
+        onAction: testable ? () => void testNode(nodeName) : undefined
+      })
+    }
+    return opts
+  }, [delayOverrides, proxies.nodes, selectedRuleGroupObj, testNode, testingNodes])
+
+  const ruleNodeValue =
+    selectedRuleGroupObj && newTarget === selectedRuleGroupObj.name
+      ? '__group_follow__'
+      : selectedRuleGroupObj
+        ? newTarget
+        : ''
+
   return (
     <div className="space-y-4">
-      {/* Rule Overrides Card */}
+      <PageSectionHost
+        pageKey="rules"
+        defs={RULES_SECTION_DEFS}
+        toolbarTitle="分流规则页布局"
+        renderSection={(sectionId) => {
+          if (sectionId === 'visual_editor') {
+            return (
       <div ref={editorCardRef} className="sx-card p-4 space-y-3.5" data-testid="visual-rules-editor">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -575,94 +707,159 @@ export function RulesPage() {
           </div>
         </div>
 
-        {/* Responsive Grid Quick-Add Form */}
-        <div className="sx-card-subtle p-2.5 grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-[10rem_minmax(10rem,1.4fr)_11.5rem_minmax(7rem,0.8fr)_auto] gap-2 items-center">
-          <div className="min-w-0">
-            <CSelect
-              value={newType}
-              options={RULE_TYPE_OPTIONS}
-              ariaLabel="新规则类型"
-              testId="user-rule-type-select"
-              onChange={(v) => {
-                setNewType(v)
-                if (v === 'MATCH') setNewPayload('')
+        {/* Responsive Two-Row Quick-Add Form (Zero Clipping) */}
+        <div className="sx-card-subtle p-3 space-y-2">
+          <div className="grid grid-cols-1 md:grid-cols-[12.5rem_minmax(0,1fr)_12rem] gap-2 items-center">
+            <div className="min-w-0">
+              <CSelect
+                value={newType}
+                options={RULE_TYPE_OPTIONS}
+                ariaLabel="新规则类型"
+                testId="user-rule-type-select"
+                wrapLabels
+                minMenuWidth={240}
+                onChange={(v) => {
+                  setNewType(v)
+                  if (v === 'MATCH') setNewPayload('')
+                }}
+              />
+            </div>
+
+            <input
+              type="text"
+              aria-label="匹配内容"
+              disabled={newType === 'MATCH'}
+              className="sx-input font-mono text-xs min-w-0 disabled:opacity-55"
+              placeholder={newType === 'MATCH' ? 'MATCH 无需填写匹配内容' : '域名 / IP 网段 / 进程名'}
+              value={newPayload}
+              onChange={(e) => setNewPayload(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Enter') handleAddDraftRule()
+              }}
+            />
+
+            <input
+              type="text"
+              aria-label="可选备注"
+              className="sx-input text-xs min-w-0"
+              placeholder="可选备注"
+              value={newComment}
+              onChange={(e) => setNewComment(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Enter') handleAddDraftRule()
               }}
             />
           </div>
 
-          <input
-            type="text"
-            aria-label="匹配内容"
-            disabled={newType === 'MATCH'}
-            className="sx-input font-mono text-xs min-w-0 disabled:opacity-55"
-            placeholder={newType === 'MATCH' ? 'MATCH 无需填写匹配内容' : '域名 / IP 网段 / 进程名'}
-            value={newPayload}
-            onChange={(e) => setNewPayload(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return
-              if (e.key === 'Enter') handleAddDraftRule()
-            }}
-          />
+          <div className="flex flex-col lg:flex-row lg:items-center gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 flex-1 min-w-0">
+              <div className="min-w-0">
+                <CSelect
+                  value={ruleModeGroupValue}
+                  options={ruleModeGroupOptions}
+                  searchable={ruleModeGroupOptions.length > 8}
+                  wrapLabels
+                  minMenuWidth={260}
+                  ariaLabel="新规则出口模式或策略组"
+                  testId="user-rule-target-select"
+                  onChange={(nextVal) => {
+                    setNewTarget(nextVal)
+                    setNewTargetGroup(
+                      visibleProxyGroups.some((g) => g.name === nextVal) ? nextVal : ''
+                    )
+                  }}
+                />
+              </div>
 
-          <div className="min-w-0">
-            <OutboundTargetPicker
-              value={newTarget}
-              proxies={proxies}
-              chains={chains}
-              ariaLabel="新规则出口"
-              testId="user-rule-target-select"
-              onChange={setNewTarget}
-            />
-          </div>
+              <div className="min-w-0">
+                <CSelect
+                  value={ruleNodeValue}
+                  options={ruleNodeOptions}
+                  searchable={Boolean(selectedRuleGroupObj)}
+                  disabled={!selectedRuleGroupObj}
+                  wrapLabels
+                  minMenuWidth={300}
+                  placeholder={selectedRuleGroupObj ? '选择节点' : '内置/链式直出，无需选节点'}
+                  onOpenChange={(isOpen) => {
+                    if (isOpen && selectedRuleGroupObj) {
+                      void testGroup(selectedRuleGroupObj.name, selectedRuleGroupObj.all, {
+                        silent: true,
+                        autoOpenCooldownMs: 2500
+                      })
+                    }
+                  }}
+                  headerAction={
+                    selectedRuleGroupObj ? (
+                      <button
+                        type="button"
+                        className="sx-btn-sm text-[11px] whitespace-nowrap"
+                        disabled={Boolean(testingGroups[selectedRuleGroupObj.name])}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void testGroup(selectedRuleGroupObj.name, selectedRuleGroupObj.all)
+                        }}
+                      >
+                        <Zap
+                          className={`w-3 h-3 ${
+                            testingGroups[selectedRuleGroupObj.name]
+                              ? 'animate-pulse text-[var(--brand-text)]'
+                              : ''
+                          }`}
+                        />
+                        <span>
+                          {testingGroups[selectedRuleGroupObj.name] ? '测速中...' : '全部测速'}
+                        </span>
+                      </button>
+                    ) : undefined
+                  }
+                  ariaLabel="新规则出口节点"
+                  testId="user-rule-node-select"
+                  onChange={(nextNode) => {
+                    if (!selectedRuleGroupObj) return
+                    setNewTargetGroup(selectedRuleGroupObj.name)
+                    setNewTarget(
+                      nextNode === '__group_follow__' ? selectedRuleGroupObj.name : nextNode
+                    )
+                  }}
+                />
+              </div>
+            </div>
 
-          <input
-            type="text"
-            aria-label="可选备注"
-            className="sx-input text-xs min-w-0"
-            placeholder="可选备注"
-            value={newComment}
-            onChange={(e) => setNewComment(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return
-              if (e.key === 'Enter') handleAddDraftRule()
-            }}
-          />
+            <div className="flex items-center justify-end gap-2 shrink-0">
+              {canUseNoResolve && (
+                <button
+                  type="button"
+                  aria-pressed={newNoResolve}
+                  aria-label="跳过本地 DNS 解析 no-resolve"
+                  onClick={() => setNewNoResolve((v) => !v)}
+                  className={`sx-btn text-[11px] font-mono px-2.5 shrink-0 whitespace-nowrap ${
+                    newNoResolve
+                      ? 'border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-text)]'
+                      : 'text-[var(--muted)]'
+                  }`}
+                  title="IP / GEOIP 类规则跳过本地 DNS 解析"
+                >
+                  no-resolve
+                </button>
+              )}
 
-          <div className="flex items-center justify-end gap-1.5 sm:col-span-2 2xl:col-span-1">
-            {canUseNoResolve && (
               <button
                 type="button"
-                aria-pressed={newNoResolve}
-                aria-label="跳过本地 DNS 解析 no-resolve"
-                onClick={() => setNewNoResolve((v) => !v)}
-                className={`sx-btn text-[11px] font-mono px-2.5 shrink-0 whitespace-nowrap ${
-                  newNoResolve
-                    ? 'border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-text)]'
-                    : 'text-[var(--muted)]'
-                }`}
-                title="IP / GEOIP 类规则跳过本地 DNS 解析"
+                className="sx-btn sx-btn-primary text-xs px-3.5 shrink-0 whitespace-nowrap"
+                onClick={handleAddDraftRule}
               >
-                no-resolve
+                <Plus className="w-3.5 h-3.5" />
+                <span>添加规则</span>
               </button>
-            )}
-
-            <button
-              type="button"
-              className="sx-btn sx-btn-primary text-xs px-3 shrink-0 whitespace-nowrap"
-              onClick={handleAddDraftRule}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>添加规则</span>
-            </button>
+            </div>
           </div>
         </div>
 
         {/* User Override Rules List */}
-        {draft.length === 0 ? (
-          <div className="py-4 text-center text-xs text-[var(--muted)]">
-            暂无自定义覆写规则；在上方填选即可直接覆写订阅分流。
-          </div>
-        ) : (
+        {draft.length > 0 && (
           <div className="space-y-1.5" data-testid="user-rules-list">
             {(ruleReorder.previewOrder ?? draftIds).map((id, idx) => {
               const rule = draftById.get(id)
@@ -675,6 +872,60 @@ export function RulesPage() {
                   data-reorder-group={isEditing ? undefined : dragProps['data-reorder-group']}
                   data-reorder-id={isEditing ? undefined : dragProps['data-reorder-id']}
                   data-reorder-dragging={isEditing ? undefined : dragProps['data-reorder-dragging']}
+                  onContextMenu={
+                    isEditing
+                      ? undefined
+                      : (e) => {
+                          const ruleLine = `${rule.ruleType}${rule.payload ? `,${rule.payload}` : ''},${rule.target}${rule.noResolve ? ',no-resolve' : ''}`
+                          openContextMenu(e, [
+                            { kind: 'label', id: `rl-hdr-${rule.id}`, label: `规则 · ${rule.ruleType}` },
+                            {
+                              id: `rl-toggle-${rule.id}`,
+                              label: rule.enabled ? '禁用此规则' : '启用此规则',
+                              checked: rule.enabled,
+                              onSelect: () => {
+                                setDraft((prev) =>
+                                  prev.map((r) =>
+                                    r.id === rule.id ? { ...r, enabled: !r.enabled } : r
+                                  )
+                                )
+                              }
+                            },
+                            {
+                              id: `rl-copy-${rule.id}`,
+                              label: '复制完整规则',
+                              onSelect: () => {
+                                void copyTextWithFallback(ruleLine).then((ok) => {
+                                  if (ok) notify('ok', '已复制规则')
+                                })
+                              }
+                            },
+                            ...(rule.payload
+                              ? [
+                                  {
+                                    id: `rl-copy-pay-${rule.id}`,
+                                    label: '复制匹配值',
+                                    onSelect: () => {
+                                      void copyTextWithFallback(rule.payload).then((ok) => {
+                                        if (ok) notify('ok', '已复制匹配值')
+                                      })
+                                    }
+                                  }
+                                ]
+                              : []),
+                            { kind: 'separator', id: `rl-sep-${rule.id}` },
+                            {
+                              id: `rl-del-${rule.id}`,
+                              label: '删除此规则',
+                              icon: <Trash2 className="w-3.5 h-3.5" />,
+                              tone: 'danger',
+                              onSelect: () => {
+                                setDraft((prev) => prev.filter((r) => r.id !== rule.id))
+                              }
+                            }
+                          ])
+                        }
+                  }
                   className={`sx-card-subtle px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 text-xs transition-opacity ${
                     rule.enabled ? '' : 'opacity-60'
                   }`}
@@ -761,7 +1012,7 @@ export function RulesPage() {
                             )
                           }
                         />
-                        <span className="px-2 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand-text)] font-mono font-medium shrink-0">
+                        <span className={`px-2 py-0.5 rounded font-mono font-medium shrink-0 ${getRuleKindColorClass(rule.ruleType)}`}>
                           {rule.ruleType}
                         </span>
                         <span className="font-mono text-[var(--ink)] truncate">
@@ -858,8 +1109,11 @@ export function RulesPage() {
           </div>
         )}
       </div>
+            )
+          }
 
-      {/* Runtime Rules Overview + Rule Providers Tab */}
+          if (sectionId === 'overview_toolbar') {
+            return (
       <div className="sx-card p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 flex-1 min-w-[220px]">
@@ -955,8 +1209,11 @@ export function RulesPage() {
           </div>
         )}
       </div>
+            )
+          }
 
-      {bottomTab === 'active' ? (
+          if (sectionId === 'rules_list') {
+            return bottomTab === 'active' ? (
         <div className="sx-card overflow-hidden">
           {filtered.length === 0 ? (
             <div className="p-8 text-center text-sm text-[var(--muted)]">暂无匹配的规则</div>
@@ -966,27 +1223,23 @@ export function RulesPage() {
               customScrollParent={scrollParent ?? undefined}
               style={scrollParent ? undefined : { height: 520 }}
               itemContent={(_idx, r) => (
-                <div className="px-4 py-2.5 border-b border-[var(--line)] flex items-center justify-between gap-3 text-xs">
+                <div className="px-4 py-1.5 min-h-[38px] border-b border-[var(--line)] flex items-center justify-between gap-3 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
                     <span
-                      className={`px-2 py-0.5 rounded font-mono font-medium shrink-0 ${
-                        r.isProcess
-                          ? 'bg-[var(--brand-soft)] text-[var(--brand-text)]'
-                          : 'bg-[var(--surface-2)] text-[var(--muted)]'
-                      }`}
+                      className={`px-2 py-0.5 rounded font-mono font-medium shrink-0 ${getRuleKindColorClass(r.kind)}`}
                     >
                       {r.kind}
                     </span>
                     {r.isProcess && (
-                      <span className="px-1.5 py-0.5 rounded bg-[var(--green-bg)] text-[var(--green-ink)] text-[10px] font-medium shrink-0">
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--muted)] border border-[var(--line)] text-[10px] font-medium shrink-0">
                         应用分流置顶
                       </span>
                     )}
                     <span className="font-mono text-[var(--ink)] truncate">{r.payload || '-'}</span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="font-medium text-[var(--ink-2)] max-w-[200px] truncate" title={r.target}>
-                      {r.target}
+                    <span className="font-medium text-[var(--ink-2)] max-w-[200px] inline-flex items-center gap-1 min-w-0" title={r.target}>
+                      <FlagText text={r.target} inferMissingFlag size="xs" className="truncate" />
                     </span>
                     {(() => {
                       const rt = r.kind.toUpperCase()
@@ -1002,7 +1255,7 @@ export function RulesPage() {
                         <button
                           type="button"
                           aria-label={`覆写规则 ${r.kind} ${r.payload || ''}`.trim()}
-                          className="sx-btn px-2 py-0.5 text-[11px]"
+                          className="sx-btn !min-h-0 h-6 px-2 py-0 text-[11px] leading-none"
                           onClick={() => {
                             if (rt === 'MATCH') {
                               const existingMatch = draft.find(
@@ -1095,9 +1348,35 @@ export function RulesPage() {
             ))
           )}
         </div>
-      )}
+      )
+          }
 
-      <RuleMatchSimulatorCard />
+          if (sectionId === 'match_simulator') {
+            return <RuleMatchSimulatorCard />
+          }
+
+          if (sectionId === 'overrides_collapse') {
+            return (
+      <details className="sx-card overflow-hidden">
+        <summary className="px-4 py-3 text-xs font-semibold text-[var(--ink)] cursor-pointer select-none hover:bg-[var(--soft)]/60">
+          高级 YAML / JS 覆写规则（与订阅配置页共用）
+        </summary>
+        <div className="p-3 border-t border-[var(--line)]">
+          <OverridesManagerPanel
+            activeProfileId={useAppStore.getState().profiles.activeId}
+            profiles={useAppStore.getState().profiles.profiles}
+            onApplied={async () => {
+              await useAppStore.getState().refreshRulesAndChains()
+            }}
+          />
+        </div>
+      </details>
+            )
+          }
+
+          return null
+        }}
+      />
     </div>
   )
 }

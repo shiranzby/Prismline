@@ -20,7 +20,9 @@ import { CSelect, type CSelectOption } from '../components/CSelect'
 import { RangeSlider } from '../components/RangeSlider'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ToggleSwitch } from '../components/ToggleSwitch'
+import { PageSectionHost } from '../components/PageSectionHost'
 import { useDocumentVisible } from '../hooks/useDocumentVisible'
+import { formatNodeDelayBadge, getNodeDelayBadgeTone, isNodeDelayTestable, useNodeDelayActions } from '../hooks/useNodeDelayActions'
 import { api } from '../services/api'
 import {
   getCachedLinkAggregation,
@@ -80,8 +82,16 @@ function normalizeSchedulerUi(raw: string): 'adaptive_balanced' | 'weighted_rr' 
   }
 }
 
+const LINK_AGG_SECTION_DEFS = [
+  { id: 'header_controls', label: '链路聚合控制面板' },
+  { id: 'live_nics', label: '活跃物理网卡监测' },
+  { id: 'benchmark_card', label: '多线程负载均衡压测' },
+  { id: 'legs_grid', label: '聚合支路卡片' }
+]
+
 export function LinkAggregationPage() {
   const { proxies, refreshProxies, notify } = useAppStore()
+  const { testingNodes, testingGroups, delayOverrides, testNode, testGroup } = useNodeDelayActions()
   const docVisible = useDocumentVisible()
   const initialSnap = useMemo(() => getCachedLinkAggregation(), [])
   const [snap, setSnap] = useState<LinkAggregationSnapshot | null>(initialSnap)
@@ -179,7 +189,18 @@ export function LinkAggregationPage() {
       }
       if (n.all.length === 0) {
         seen.add(name)
-        out.push({ value: name, label: name, hint: n.proxyType || '节点' })
+        const delay = delayOverrides[name] ?? n.delay
+        const testable = isNodeDelayTestable(name)
+        out.push({
+          value: name,
+          label: name,
+          badge: formatNodeDelayBadge(delay, n.proxyType || '节点'),
+          badgeTone: getNodeDelayBadgeTone(delay),
+          hint: n.proxyType || '节点',
+          actionTitle: `测速 ${name}`,
+          actionBusy: Boolean(testingNodes[name]),
+          onAction: testable ? () => void testNode(name) : undefined
+        })
       }
     }
     for (const g of proxies.groups) {
@@ -197,7 +218,7 @@ export function LinkAggregationPage() {
       out.push({ value: name, label: name, hint: `策略组 · ${g.groupType}` })
     }
     return out
-  }, [proxies])
+  }, [delayOverrides, proxies, testNode, testingNodes])
 
   const updateDraft = useCallback((fn: (prev: LinkAggregationConfig) => LinkAggregationConfig) => {
     setDraft((prev) => {
@@ -428,7 +449,13 @@ export function LinkAggregationPage() {
 
   return (
     <div className="space-y-4" data-testid="link-aggregation-page">
-      {/* Header & Control Card */}
+      <PageSectionHost
+        pageKey="link_aggregation"
+        defs={LINK_AGG_SECTION_DEFS}
+        toolbarTitle="链路聚合页布局"
+        renderSection={(sectionId) => {
+          if (sectionId === 'header_controls') {
+            return (
       <section className="sx-card p-4 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
@@ -465,7 +492,7 @@ export function LinkAggregationPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/60">
+            <div className="sx-ctrl-pill">
               <span className="text-xs text-[var(--ink-2)]">聚合引擎</span>
               <ToggleSwitch
                 checked={Boolean(snap?.config.enabled)}
@@ -738,8 +765,11 @@ export function LinkAggregationPage() {
           </div>
         )}
       </section>
+            )
+          }
 
-      {/* Active Physical NIC Live Discovery Bar */}
+          if (sectionId === 'live_nics') {
+            return (
       <section className="sx-card p-4 space-y-2.5" data-testid="mux-live-nics-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -827,8 +857,11 @@ export function LinkAggregationPage() {
           </div>
         )}
       </section>
+            )
+          }
 
-      {/* Isolated Multi-thread Load Balance Benchmark Card */}
+          if (sectionId === 'benchmark_card') {
+            return (
       <section className="sx-card p-4 space-y-3" data-testid="mux-benchmark-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -935,7 +968,12 @@ export function LinkAggregationPage() {
           </div>
         )}
       </section>
+            )
+          }
 
+          if (sectionId === 'legs_grid') {
+            return (
+              <>
       {/* Legs Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
         <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
@@ -1112,6 +1150,40 @@ export function LinkAggregationPage() {
                         <CSelect
                           value={leg.proxyName}
                           options={proxyOutboundOptions}
+                          searchable
+                          wrapLabels
+                          minMenuWidth={300}
+                          onOpenChange={(isOpen) => {
+                            if (isOpen) {
+                              void testGroup(
+                                '__all__',
+                                proxyOutboundOptions
+                                  .filter((o) => Boolean(o.onAction))
+                                  .map((o) => o.value),
+                                { silent: true, autoOpenCooldownMs: 2500 }
+                              )
+                            }
+                          }}
+                          headerAction={
+                            <button
+                              type="button"
+                              className="sx-btn-sm text-[11px] whitespace-nowrap"
+                              disabled={Boolean(testingGroups['__all__'])}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void testGroup(
+                                  '__all__',
+                                  proxyOutboundOptions
+                                    .filter((o) => Boolean(o.onAction))
+                                    .map((o) => o.value)
+                                )
+                              }}
+                            >
+                              <Zap className={`w-3 h-3 ${testingGroups['__all__'] ? 'animate-pulse text-[var(--brand-text)]' : ''}`} />
+                              <span>{testingGroups['__all__'] ? '测速中...' : '全部测速'}</span>
+                            </button>
+                          }
                           placeholder="选择节点或策略组"
                           onChange={(proxyName) =>
                             updateDraft((p) => ({
@@ -1256,6 +1328,13 @@ export function LinkAggregationPage() {
           })}
         </div>
       )}
+              </>
+            )
+          }
+
+          return null
+        }}
+      />
     </div>
   )
 }

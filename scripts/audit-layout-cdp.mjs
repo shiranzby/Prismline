@@ -383,13 +383,16 @@ async function inspectCurrentPage(cdp, ctx) {
       }
     }
 
-    // 6. IpPureInspector side-by-side split at 1280x720 on dashboard
-    if (ctx.pageId === 'dashboard' && vw >= 1280 && !ctx.variant.collapsed && ctx.variant.uiScale === 1) {
+    // 6. IpPureInspector responsive container-query split (>= 540px side-by-side, < 540px stacked)
+    if (ctx.pageId === 'dashboard' && vw >= 1280 && ctx.variant.uiScale === 1) {
       const split = document.querySelector('[data-testid="ippure-split-layout"]');
       if (split) {
+        const containerW = split.parentElement ? split.parentElement.getBoundingClientRect().width : 0;
         const cols = getComputedStyle(split).gridTemplateColumns.trim().split(/\\s+/).filter(Boolean);
-        if (cols.length < 2) {
-          issues.push(\`IpPureInspector not side-by-side at \${vw}x\${vh}: gridTemplateColumns="\${getComputedStyle(split).gridTemplateColumns}"\`);
+        if (containerW >= 542 && cols.length < 2) {
+          issues.push(\`IpPureInspector not side-by-side at containerW=\${Math.round(containerW)}px (\${vw}x\${vh}): gridTemplateColumns="\${getComputedStyle(split).gridTemplateColumns}"\`);
+        } else if (containerW > 0 && containerW < 538 && cols.length !== 1) {
+          issues.push(\`IpPureInspector should stack below 540px at containerW=\${Math.round(containerW)}px (\${vw}x\${vh})\`);
         }
       }
     }
@@ -428,9 +431,17 @@ async function inspectCurrentPage(cdp, ctx) {
       }
       const panel = document.querySelector('[role="tabpanel"]');
       if (panel) {
-        const cols = getComputedStyle(panel).gridTemplateColumns.trim().split(/\\s+/).filter(Boolean);
-        if (cols.length < 2) {
-          issues.push(\`Settings tabpanel not 2-col at \${vw}px: "\${getComputedStyle(panel).gridTemplateColumns}"\`);
+        const panelLabel = panel.getAttribute('aria-label') || '';
+        const isTwoColTab =
+          panelLabel === '常规与外观' || panelLabel === '代理与网络' || panelLabel === '托盘与悬浮窗';
+        if (isTwoColTab) {
+          const gridEl =
+            panel.querySelector('[data-masonry-grid="true"]') ||
+            panel.querySelector('[data-page-section-host] > div');
+          const cols = gridEl ? getComputedStyle(gridEl).gridTemplateColumns.trim().split(/\\s+/).filter(Boolean) : [];
+          if (cols.length < 2) {
+            issues.push(\`Settings tabpanel "\${panelLabel}" not 2-col at \${vw}px: "\${gridEl ? getComputedStyle(gridEl).gridTemplateColumns : 'missing'}"\`);
+          }
         }
       }
     }
@@ -555,7 +566,7 @@ async function main() {
         for (const pageId of PAGES) {
           await clickNavPage(cdp, pageId)
           if (pageId === 'settings') {
-            for (const tabLabel of ['外观与字体', '界面与模块定制', '代理与内核', '网络与 DNS']) {
+            for (const tabLabel of ['常规与外观', '代理与网络', '托盘与悬浮窗', '内核与更新', '备份与同步', '关于与许可']) {
               await cdp.evaluate(`(() => {
                 const btn = Array.from(document.querySelectorAll('[data-testid="settings-tabs"] button'))
                   .find(el => (el.textContent || '').includes(${JSON.stringify(tabLabel)}));

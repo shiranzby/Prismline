@@ -1,5 +1,6 @@
 import { Play, Route } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
+import { FlagText } from './FlagIcon'
 import { api } from '../services/api'
 import type { RuleMatchResult } from '../types/sparklex'
 
@@ -132,7 +133,14 @@ export function RuleMatchSimulatorCard() {
                   : 'bg-[var(--amber-bg)] text-[var(--amber-ink)]'
               }`}
             >
-              {result.matched ? `命中出口：${result.target ?? '-'}` : '未命中静态规则'}
+              {result.matched ? (
+                <span className="inline-flex items-center gap-1">
+                  <span>命中出口：</span>
+                  <FlagText text={result.target ?? '-'} inferMissingFlag size="xs" />
+                </span>
+              ) : (
+                '未命中静态规则'
+              )}
             </span>
             {result.ruleIndex !== null && (
               <span className="text-[11px] font-mono text-[var(--ink-2)] num">

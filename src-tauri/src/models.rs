@@ -175,6 +175,7 @@ pub fn default_traffic_widgets() -> Vec<String> {
 pub fn default_toolbox_widgets() -> Vec<String> {
     vec![
         "env_audit",
+        "nic_metric",
         "exit_matrix",
         "dns_latency",
         "deep_probes",
@@ -187,7 +188,313 @@ pub fn default_toolbox_widgets() -> Vec<String> {
 }
 
 fn default_layout_schema_version() -> u8 {
-    4
+    6
+}
+
+fn default_log_max_lines() -> usize {
+    1000
+}
+
+fn default_log_rotate_max_files() -> usize {
+    5
+}
+
+fn default_log_rotate_max_mb() -> u32 {
+    5
+}
+
+fn default_github_mirror_mode() -> String {
+    "auto".to_string()
+}
+
+fn default_github_mirror_prefixes() -> Vec<String> {
+    crate::github_mirror::default_github_mirror_prefixes()
+}
+
+fn default_floating_mode() -> String {
+    "compact".to_string()
+}
+
+fn default_floating_compact_fields() -> Vec<String> {
+    vec![
+        "speed".to_string(),
+        "mode".to_string(),
+        "sysproxy".to_string(),
+    ]
+}
+
+fn default_floating_full_fields() -> Vec<String> {
+    vec![
+        "speed",
+        "traffic",
+        "mode",
+        "group_node",
+        "delay",
+        "connections",
+        "mesh",
+        "graph",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+fn default_floating_bg_opacity() -> u8 {
+    88
+}
+
+fn default_floating_blur_px() -> u8 {
+    14
+}
+
+fn default_floating_border_radius() -> u8 {
+    14
+}
+
+fn default_floating_theme_mode() -> String {
+    "auto".to_string()
+}
+
+fn default_floating_scale() -> f64 {
+    1.0
+}
+
+fn default_tray_left_click_action() -> String {
+    "show_window".to_string()
+}
+
+fn default_tray_tooltip_fields() -> Vec<String> {
+    vec!["status", "speed", "node", "delay", "connections"]
+        .into_iter()
+        .map(String::from)
+        .collect()
+}
+
+fn default_status_tray_mode() -> String {
+    "speed".to_string()
+}
+
+fn default_status_tray_refresh_ms() -> u64 {
+    1500
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModuleToggleItem {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<u8>,
+}
+
+pub fn default_sidebar_status_fields() -> Vec<ModuleToggleItem> {
+    let entries = [
+        ("sys_proxy", true),
+        ("dns_mode", true),
+        ("active_group", false),
+        ("active_node", true),
+        ("active_delay", false),
+        ("mesh_status", false),
+        ("live_speed", true),
+        ("session_traffic", false),
+        ("connections", false),
+    ];
+    entries
+        .iter()
+        .map(|(id, visible)| ModuleToggleItem {
+            id: (*id).to_string(),
+            visible: *visible,
+            span: None,
+        })
+        .collect()
+}
+
+pub fn default_traffic_table_columns() -> Vec<ModuleToggleItem> {
+    vec![
+        "download",
+        "upload",
+        "total",
+        "connections",
+        "avg_speed",
+        "share_ratio",
+        "meta",
+    ]
+    .into_iter()
+    .map(|id| ModuleToggleItem {
+        id: id.to_string(),
+        visible: true,
+        span: None,
+    })
+    .collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FloatingWidgetConfig {
+    #[serde(default = "default_floating_mode")]
+    pub mode: String,
+    #[serde(default = "default_floating_compact_fields")]
+    pub compact_fields: Vec<String>,
+    #[serde(default = "default_floating_full_fields")]
+    pub full_fields: Vec<String>,
+    #[serde(default = "default_floating_bg_opacity")]
+    pub bg_opacity: u8,
+    #[serde(default = "default_floating_blur_px")]
+    pub blur_px: u8,
+    #[serde(default = "default_floating_border_radius")]
+    pub border_radius: u8,
+    #[serde(default = "default_floating_theme_mode")]
+    pub theme_mode: String,
+    #[serde(default = "default_floating_scale")]
+    pub scale: f64,
+    #[serde(default = "default_true")]
+    pub show_graph: bool,
+    #[serde(default)]
+    pub locked: bool,
+}
+
+impl Default for FloatingWidgetConfig {
+    fn default() -> Self {
+        Self {
+            mode: default_floating_mode(),
+            compact_fields: default_floating_compact_fields(),
+            full_fields: default_floating_full_fields(),
+            bg_opacity: default_floating_bg_opacity(),
+            blur_px: default_floating_blur_px(),
+            border_radius: default_floating_border_radius(),
+            theme_mode: default_floating_theme_mode(),
+            scale: default_floating_scale(),
+            show_graph: true,
+            locked: false,
+        }
+    }
+}
+
+impl Eq for FloatingWidgetConfig {}
+
+impl FloatingWidgetConfig {
+    pub fn normalize(&mut self) {
+        self.mode = if self.mode.trim().eq_ignore_ascii_case("full") {
+            "full".to_string()
+        } else {
+            "compact".to_string()
+        };
+        let allowed = [
+            "speed",
+            "traffic",
+            "mode",
+            "sysproxy",
+            "group_node",
+            "delay",
+            "connections",
+            "mesh",
+            "graph",
+        ];
+        self.compact_fields.retain(|f| allowed.contains(&f.as_str()));
+        self.full_fields.retain(|f| allowed.contains(&f.as_str()));
+        if self.compact_fields.is_empty() {
+            self.compact_fields = default_floating_compact_fields();
+        }
+        if self.full_fields.is_empty() {
+            self.full_fields = default_floating_full_fields();
+        }
+        self.bg_opacity = self.bg_opacity.min(100);
+        self.blur_px = self.blur_px.min(40);
+        self.border_radius = self.border_radius.min(32);
+        self.theme_mode = match self.theme_mode.trim().to_ascii_lowercase().as_str() {
+            "light" => "light".to_string(),
+            "dark" => "dark".to_string(),
+            _ => "auto".to_string(),
+        };
+        if !self.scale.is_finite() {
+            self.scale = 1.0;
+        }
+        self.scale = self.scale.clamp(0.75, 1.5);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TrayCustomization {
+    #[serde(default = "default_tray_left_click_action")]
+    pub left_click_action: String,
+    #[serde(default = "default_true")]
+    pub show_mode_items: bool,
+    #[serde(default = "default_true")]
+    pub show_profile_submenu: bool,
+    #[serde(default = "default_true")]
+    pub show_group_submenu: bool,
+    #[serde(default = "default_true")]
+    pub show_overlay_item: bool,
+    #[serde(default = "default_true")]
+    pub show_floating_item: bool,
+    #[serde(default = "default_tray_tooltip_fields")]
+    pub tooltip_fields: Vec<String>,
+    #[serde(default)]
+    pub status_tray_enabled: bool,
+    #[serde(default = "default_status_tray_mode")]
+    pub status_tray_mode: String,
+    #[serde(default = "default_status_tray_refresh_ms")]
+    pub status_tray_refresh_ms: u64,
+}
+
+impl Default for TrayCustomization {
+    fn default() -> Self {
+        Self {
+            left_click_action: default_tray_left_click_action(),
+            show_mode_items: true,
+            show_profile_submenu: true,
+            show_group_submenu: true,
+            show_overlay_item: true,
+            show_floating_item: true,
+            tooltip_fields: default_tray_tooltip_fields(),
+            status_tray_enabled: false,
+            status_tray_mode: default_status_tray_mode(),
+            status_tray_refresh_ms: default_status_tray_refresh_ms(),
+        }
+    }
+}
+
+impl TrayCustomization {
+    pub fn normalize(&mut self) {
+        self.left_click_action = match self.left_click_action.trim().to_ascii_lowercase().as_str() {
+            "toggle_floating" => "toggle_floating".to_string(),
+            "cycle_sysproxy" => "cycle_sysproxy".to_string(),
+            "cycle_mode" => "cycle_mode".to_string(),
+            _ => "show_window".to_string(),
+        };
+        let allowed_tt = ["status", "speed", "node", "delay", "connections", "mesh"];
+        self.tooltip_fields.retain(|f| allowed_tt.contains(&f.as_str()));
+        if self.tooltip_fields.is_empty() {
+            self.tooltip_fields = default_tray_tooltip_fields();
+        }
+        self.status_tray_mode = match self.status_tray_mode.trim().to_ascii_lowercase().as_str() {
+            "delay" => "delay".to_string(),
+            "connections" => "connections".to_string(),
+            "speed_delay" => "speed_delay".to_string(),
+            _ => "speed".to_string(),
+        };
+        self.status_tray_refresh_ms = self.status_tray_refresh_ms.clamp(1000, 10000);
+    }
+}
+
+pub fn default_log_visible_fields() -> Vec<String> {
+    vec![
+        "time",
+        "source",
+        "level",
+        "protocol",
+        "src",
+        "arrow",
+        "dst",
+        "rule",
+        "group",
+        "node",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
 }
 
 fn default_wallpaper_mode() -> String {
@@ -505,6 +812,8 @@ pub struct AdvancedCustomization {
     pub connection_visible_fields: Vec<String>,
     #[serde(default = "default_connection_layout")]
     pub connection_layout: String,
+    #[serde(default = "default_log_visible_fields")]
+    pub log_visible_fields: Vec<String>,
     #[serde(default)]
     pub allow_lan: bool,
     #[serde(default)]
@@ -562,6 +871,8 @@ pub struct AdvancedCustomization {
     #[serde(default)]
     pub onboarding_dismissed: bool,
     #[serde(default)]
+    pub privilege_prompt_dismissed: bool,
+    #[serde(default)]
     pub geodata_mode: bool,
     #[serde(default = "default_geodata_loader")]
     pub geodata_loader: String,
@@ -577,6 +888,12 @@ pub struct AdvancedCustomization {
     pub geox_mmdb_url: String,
     #[serde(default)]
     pub geox_asn_url: String,
+    #[serde(default)]
+    pub page_sections: HashMap<String, Vec<ModuleToggleItem>>,
+    #[serde(default = "default_sidebar_status_fields")]
+    pub sidebar_status_fields: Vec<ModuleToggleItem>,
+    #[serde(default = "default_traffic_table_columns")]
+    pub traffic_table_columns: Vec<ModuleToggleItem>,
 }
 
 impl Default for AdvancedCustomization {
@@ -608,6 +925,7 @@ impl Default for AdvancedCustomization {
             connection_header_metrics: default_connection_header_metrics(),
             connection_visible_fields: default_connection_visible_fields(),
             connection_layout: default_connection_layout(),
+            log_visible_fields: default_log_visible_fields(),
             allow_lan: false,
             ipv6: false,
             log_level: default_log_level(),
@@ -636,6 +954,7 @@ impl Default for AdvancedCustomization {
             toolbox_probe_ids: default_toolbox_probe_ids(),
             custom_service_probes: Vec::new(),
             onboarding_dismissed: false,
+            privilege_prompt_dismissed: false,
             geodata_mode: false,
             geodata_loader: default_geodata_loader(),
             geo_auto_update: false,
@@ -644,6 +963,9 @@ impl Default for AdvancedCustomization {
             geox_geosite_url: String::new(),
             geox_mmdb_url: String::new(),
             geox_asn_url: String::new(),
+            page_sections: HashMap::new(),
+            sidebar_status_fields: default_sidebar_status_fields(),
+            traffic_table_columns: default_traffic_table_columns(),
         }
     }
 }
@@ -683,6 +1005,26 @@ impl AdvancedCustomization {
         Self::dedup_preserve_order(&mut self.profile_card_fields);
         Self::dedup_preserve_order(&mut self.traffic_widgets);
         Self::dedup_preserve_order(&mut self.toolbox_widgets);
+        Self::dedup_preserve_order(&mut self.log_visible_fields);
+        self.log_visible_fields.retain(|f| {
+            matches!(
+                f.as_str(),
+                "time"
+                    | "source"
+                    | "level"
+                    | "protocol"
+                    | "src"
+                    | "arrow"
+                    | "dst"
+                    | "rule"
+                    | "processPath"
+                    | "group"
+                    | "node"
+            )
+        });
+        if self.log_visible_fields.is_empty() {
+            self.log_visible_fields = default_log_visible_fields();
+        }
         self.proxy_node_fields.retain(|f| {
             matches!(
                 f.as_str(),
@@ -751,6 +1093,26 @@ impl AdvancedCustomization {
             self.toolbox_widgets = migrated;
         }
         Self::dedup_preserve_order(&mut self.toolbox_widgets);
+        Self::dedup_preserve_order(&mut self.log_visible_fields);
+        self.log_visible_fields.retain(|f| {
+            matches!(
+                f.as_str(),
+                "time"
+                    | "source"
+                    | "level"
+                    | "protocol"
+                    | "src"
+                    | "arrow"
+                    | "dst"
+                    | "rule"
+                    | "processPath"
+                    | "group"
+                    | "node"
+            )
+        });
+        if self.log_visible_fields.is_empty() {
+            self.log_visible_fields = default_log_visible_fields();
+        }
         if self.layout_schema_version < 4 {
             if !self.nav_order.iter().any(|x| x == "proxy_pool") {
                 if let Some(pos) = self.nav_order.iter().position(|x| x == "chains") {
@@ -760,6 +1122,24 @@ impl AdvancedCustomization {
                 }
             }
             self.layout_schema_version = 4;
+        }
+        if self.layout_schema_version < 5 {
+            if !self.toolbox_widgets.iter().any(|x| x == "nic_metric") {
+                if let Some(pos) = self.toolbox_widgets.iter().position(|x| x == "env_audit") {
+                    self.toolbox_widgets.insert(pos + 1, "nic_metric".to_string());
+                } else {
+                    self.toolbox_widgets.push("nic_metric".to_string());
+                }
+            }
+            self.layout_schema_version = 5;
+        }
+        if self.layout_schema_version < 6 {
+            for w in ["route_trace", "bandwidth_speedtest"] {
+                if !self.toolbox_widgets.iter().any(|x| x == w) {
+                    self.toolbox_widgets.push(w.to_string());
+                }
+            }
+            self.layout_schema_version = 6;
         }
         if !self.nav_order.iter().any(|x| x == "node_monitor") {
             if let Some(pos) = self.nav_order.iter().position(|x| x == "proxies") {
@@ -852,6 +1232,61 @@ impl AdvancedCustomization {
         self.geox_geosite_url = self.geox_geosite_url.trim().to_string();
         self.geox_mmdb_url = self.geox_mmdb_url.trim().to_string();
         self.geox_asn_url = self.geox_asn_url.trim().to_string();
+        if self.sidebar_status_fields.is_empty() {
+            self.sidebar_status_fields = default_sidebar_status_fields();
+        } else {
+            let valid_sb = [
+                "sys_proxy",
+                "dns_mode",
+                "active_group",
+                "active_node",
+                "active_delay",
+                "mesh_status",
+                "live_speed",
+                "session_traffic",
+                "connections",
+            ];
+            let mut seen = std::collections::HashSet::new();
+            self.sidebar_status_fields
+                .retain(|item| valid_sb.contains(&item.id.as_str()) && seen.insert(item.id.clone()));
+            for def in default_sidebar_status_fields() {
+                if seen.insert(def.id.clone()) {
+                    self.sidebar_status_fields.push(def);
+                }
+            }
+        }
+        if self.traffic_table_columns.is_empty() {
+            self.traffic_table_columns = default_traffic_table_columns();
+        } else {
+            let valid_cols = [
+                "download",
+                "upload",
+                "total",
+                "connections",
+                "avg_speed",
+                "share_ratio",
+                "meta",
+            ];
+            let mut seen = std::collections::HashSet::new();
+            self.traffic_table_columns
+                .retain(|item| valid_cols.contains(&item.id.as_str()) && seen.insert(item.id.clone()));
+            for def in default_traffic_table_columns() {
+                if seen.insert(def.id.clone()) {
+                    self.traffic_table_columns.push(def);
+                }
+            }
+        }
+        for items in self.page_sections.values_mut() {
+            let mut seen = std::collections::HashSet::new();
+            items.retain(|it| !it.id.trim().is_empty() && seen.insert(it.id.clone()));
+            for it in items.iter_mut() {
+                it.span = match it.span {
+                    Some(1) => Some(1),
+                    Some(2) => Some(2),
+                    _ => None,
+                };
+            }
+        }
     }
 }
 
@@ -908,6 +1343,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub app_default_proxy_group: String,
     #[serde(default)]
+    pub app_default_proxy_target: Option<RouteTarget>,
+    #[serde(default)]
     pub app_tun_integration: bool,
     #[serde(default)]
     pub direct_bypass_lan_targets: Vec<String>,
@@ -916,11 +1353,17 @@ pub struct AppSettings {
     #[serde(default)]
     pub launch_at_login: bool,
     #[serde(default)]
+    pub launch_at_login_elevated: bool,
+    #[serde(default = "default_true")]
+    pub silent_autostart: bool,
+    #[serde(default)]
     pub start_minimized: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
     #[serde(default = "default_true")]
     pub auto_start_core: bool,
+    #[serde(default = "default_true")]
+    pub auto_run_baseline_audit: bool,
     #[serde(default)]
     pub hotkeys: HotkeyConfig,
     #[serde(default)]
@@ -929,6 +1372,26 @@ pub struct AppSettings {
     pub floating_widget_x: Option<i32>,
     #[serde(default)]
     pub floating_widget_y: Option<i32>,
+    #[serde(default)]
+    pub custom_app_icon_path: String,
+    #[serde(default)]
+    pub local_backup_dir: String,
+    #[serde(default = "default_github_mirror_mode")]
+    pub github_mirror_mode: String,
+    #[serde(default = "default_github_mirror_prefixes")]
+    pub github_mirror_prefixes: Vec<String>,
+    #[serde(default)]
+    pub github_mirror_custom: String,
+    #[serde(default = "default_log_max_lines")]
+    pub log_max_lines: usize,
+    #[serde(default = "default_log_rotate_max_files")]
+    pub log_rotate_max_files: usize,
+    #[serde(default = "default_log_rotate_max_mb")]
+    pub log_rotate_max_mb: u32,
+    #[serde(default)]
+    pub floating_widget_config: FloatingWidgetConfig,
+    #[serde(default)]
+    pub tray_config: TrayCustomization,
 }
 
 impl Default for AppSettings {
@@ -959,22 +1422,77 @@ impl Default for AppSettings {
             app_split_enabled: true,
             app_split_mode: default_app_split_mode(),
             app_default_proxy_group: String::new(),
+            app_default_proxy_target: None,
             app_tun_integration: false,
             direct_bypass_lan_targets: Vec::new(),
             direct_bypass_exclude_gateway: true,
             launch_at_login: false,
+            launch_at_login_elevated: false,
+            silent_autostart: true,
             start_minimized: false,
             close_to_tray: true,
             auto_start_core: true,
+            auto_run_baseline_audit: true,
             hotkeys: HotkeyConfig::default(),
             floating_widget_enabled: false,
             floating_widget_x: None,
             floating_widget_y: None,
+            custom_app_icon_path: String::new(),
+            local_backup_dir: String::new(),
+            github_mirror_mode: default_github_mirror_mode(),
+            github_mirror_prefixes: default_github_mirror_prefixes(),
+            github_mirror_custom: String::new(),
+            log_max_lines: default_log_max_lines(),
+            log_rotate_max_files: default_log_rotate_max_files(),
+            log_rotate_max_mb: default_log_rotate_max_mb(),
+            floating_widget_config: FloatingWidgetConfig::default(),
+            tray_config: TrayCustomization::default(),
         }
     }
 }
 
 impl AppSettings {
+    pub fn effective_brand_name(&self) -> String {
+        let trimmed = self.brand_name.trim();
+        if trimmed.is_empty() {
+            "Prismline".to_string()
+        } else {
+            trimmed.chars().take(48).collect()
+        }
+    }
+
+    pub fn normalize_r114_fields(&mut self) {
+        self.log_max_lines = if self.log_max_lines == 0 {
+            1000
+        } else {
+            self.log_max_lines.clamp(100, 50_000)
+        };
+        self.log_rotate_max_files = if self.log_rotate_max_files == 0 {
+            5
+        } else {
+            self.log_rotate_max_files.clamp(1, 50)
+        };
+        self.log_rotate_max_mb = if self.log_rotate_max_mb == 0 {
+            5
+        } else {
+            self.log_rotate_max_mb.clamp(1, 100)
+        };
+        self.github_mirror_mode = match self.github_mirror_mode.trim().to_ascii_lowercase().as_str() {
+            "mirror_first" => "mirror_first".to_string(),
+            "direct" => "direct".to_string(),
+            "proxy_only" => "proxy_only".to_string(),
+            _ => "auto".to_string(),
+        };
+        if self.github_mirror_prefixes.is_empty() {
+            self.github_mirror_prefixes = default_github_mirror_prefixes();
+        }
+        self.github_mirror_custom = self.github_mirror_custom.trim().to_string();
+        self.local_backup_dir = self.local_backup_dir.trim().to_string();
+        self.custom_app_icon_path = self.custom_app_icon_path.trim().to_string();
+        self.floating_widget_config.normalize();
+        self.tray_config.normalize();
+    }
+
     /// Returns the effective proxy mode (`"off"`, `"manual"`, or `"pac"`) while preserving
     /// backward compatibility with legacy callers that only toggle `system_proxy_enabled`.
     pub fn effective_system_proxy_mode(&self) -> &'static str {
@@ -1020,6 +1538,240 @@ impl AppSettings {
         }
         self.pac_custom_bypass = cleaned;
     }
+
+    /// Resolves the effective top-level default outbound target for app split rules.
+    /// Supports both legacy `app_default_proxy_group` and locked `RouteTarget::ProxyNode`.
+    pub fn effective_app_default_target(&self) -> Option<RouteTarget> {
+        match &self.app_default_proxy_target {
+            Some(RouteTarget::ProxyNode { group, node }) if !node.trim().is_empty() => {
+                Some(RouteTarget::ProxyNode {
+                    group: group.trim().to_string(),
+                    node: node.trim().to_string(),
+                })
+            }
+            Some(RouteTarget::ProxyGroup { group }) if !group.trim().is_empty() => {
+                Some(RouteTarget::ProxyGroup {
+                    group: group.trim().to_string(),
+                })
+            }
+            _ => {
+                let g = self.app_default_proxy_group.trim();
+                if g.is_empty() {
+                    None
+                } else {
+                    Some(RouteTarget::ProxyGroup {
+                        group: g.to_string(),
+                    })
+                }
+            }
+        }
+    }
+
+    /// Keeps `app_default_proxy_group` and `app_default_proxy_target` synchronized and drops
+    /// invalid target variants (only `ProxyGroup` / `ProxyNode` are valid default outbounds).
+    pub fn sync_app_default_fields(&mut self) {
+        let normalized = match self.app_default_proxy_target.take() {
+            Some(RouteTarget::ProxyNode { group, node }) => {
+                let g = group.trim().to_string();
+                let n = node.trim().to_string();
+                if n.is_empty() {
+                    if g.is_empty() {
+                        None
+                    } else {
+                        self.app_default_proxy_group = g.clone();
+                        Some(RouteTarget::ProxyGroup { group: g })
+                    }
+                } else {
+                    let effective_g = if !g.is_empty() {
+                        g
+                    } else {
+                        self.app_default_proxy_group.trim().to_string()
+                    };
+                    if !effective_g.is_empty() {
+                        self.app_default_proxy_group = effective_g.clone();
+                    }
+                    Some(RouteTarget::ProxyNode {
+                        group: effective_g,
+                        node: n,
+                    })
+                }
+            }
+            Some(RouteTarget::ProxyGroup { group }) => {
+                let g = group.trim().to_string();
+                if g.is_empty() {
+                    None
+                } else {
+                    self.app_default_proxy_group = g.clone();
+                    Some(RouteTarget::ProxyGroup { group: g })
+                }
+            }
+            _ => None,
+        };
+        self.app_default_proxy_group = self.app_default_proxy_group.trim().to_string();
+        self.app_default_proxy_target = normalized;
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomProxyNode {
+    pub id: String,
+    pub name: String,
+    pub protocol: String,
+    pub server: String,
+    pub port: u16,
+    pub raw_uri: String,
+    pub redacted_uri: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub remark: String,
+    #[serde(default)]
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomProxyNodeView {
+    pub id: String,
+    pub name: String,
+    pub protocol: String,
+    pub server: String,
+    pub port: u16,
+    pub redacted_uri: String,
+    pub enabled: bool,
+    pub remark: String,
+    pub created_at_ms: i64,
+}
+
+impl From<&CustomProxyNode> for CustomProxyNodeView {
+    fn from(n: &CustomProxyNode) -> Self {
+        Self {
+            id: n.id.clone(),
+            name: n.name.clone(),
+            protocol: n.protocol.clone(),
+            server: n.server.clone(),
+            port: n.port,
+            redacted_uri: n.redacted_uri.clone(),
+            enabled: n.enabled,
+            remark: n.remark.clone(),
+            created_at_ms: n.created_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomAppProxyConfig {
+    pub id: String,
+    pub app_id: String,
+    pub label: String,
+    pub path: String,
+    /// `"json_field" | "ini_proxy" | "ps1_env" | "env" | "cmd" | "vbs"`
+    pub format: String,
+    #[serde(default)]
+    pub json_key_path: Option<String>,
+    #[serde(default)]
+    pub process_names: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppProxySyncConfig {
+    #[serde(default = "default_true")]
+    pub auto_sync_on_port_change: bool,
+    #[serde(default)]
+    pub managed_apps: HashMap<String, bool>,
+    #[serde(default)]
+    pub disabled_entry_ids: Vec<String>,
+    #[serde(default)]
+    pub last_synced_at_ms: HashMap<String, i64>,
+    #[serde(default)]
+    pub custom_apps: Vec<CustomAppProxyConfig>,
+}
+
+impl Default for AppProxySyncConfig {
+    fn default() -> Self {
+        Self {
+            auto_sync_on_port_change: true,
+            managed_apps: HashMap::new(),
+            disabled_entry_ids: Vec::new(),
+            last_synced_at_ms: HashMap::new(),
+            custom_apps: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppProxySyncEntryView {
+    pub id: String,
+    pub app_id: String,
+    pub label: String,
+    pub display_path: String,
+    pub format: String,
+    pub exists: bool,
+    pub managed: bool,
+    /// `synced` | `drifted` | `unmanaged` | `custom_external` | `missing` | `parse_error`
+    pub state: String,
+    pub detected_port: Option<u16>,
+    pub target_port: u16,
+    pub last_backup_path: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppProxySyncProcessStatus {
+    /// `not_running` | `active_on_target` | `needs_restart` | `unconfirmed`
+    pub state: String,
+    pub pids: Vec<u32>,
+    pub stale_ports: Vec<u16>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppProxySyncAppView {
+    pub app_id: String,
+    pub app_label: String,
+    pub managed: bool,
+    pub rule_configured: bool,
+    pub matched_rule_ids: Vec<String>,
+    /// `synced` | `drifted` | `unmanaged` | `custom_external` | `missing` | `error`
+    pub proxy_sync_state: String,
+    pub traffic_hit: bool,
+    pub verified_hits: u64,
+    pub active_connections: usize,
+    pub process_status: AppProxySyncProcessStatus,
+    pub entries: Vec<AppProxySyncEntryView>,
+    #[serde(default)]
+    pub is_custom: bool,
+    #[serde(default)]
+    pub custom_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppProxySyncSnapshot {
+    pub effective_port: u16,
+    pub auto_sync_on_port_change: bool,
+    pub startup_drift_detected: bool,
+    pub startup_drift_summary: Option<String>,
+    pub apps: Vec<AppProxySyncAppView>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppProxySyncRunResult {
+    pub snapshot: AppProxySyncSnapshot,
+    pub updated_count: usize,
+    pub skipped_count: usize,
+    pub failed_count: usize,
+    pub messages: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1705,6 +2457,14 @@ pub struct TrafficBucketPoint {
     pub end_hour_epoch: i64,
     pub upload_bytes: u64,
     pub download_bytes: u64,
+    #[serde(default)]
+    pub avg_upload_bps: u64,
+    #[serde(default)]
+    pub avg_download_bps: u64,
+    #[serde(default)]
+    pub peak_upload_bps: u64,
+    #[serde(default)]
+    pub peak_download_bps: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2245,6 +3005,10 @@ fn default_et_log_level() -> String {
     "info".to_string()
 }
 
+fn default_et_rpc_portal() -> String {
+    "127.0.0.1:15999".to_string()
+}
+
 fn default_et_listeners() -> Vec<String> {
     vec![
         "tcp://0.0.0.0:11010".to_string(),
@@ -2716,12 +3480,20 @@ pub struct OverlayMeshConfig {
     pub easytier_machine_id: String,
     #[serde(default = "default_et_log_level")]
     pub easytier_log_level: String,
+    #[serde(default = "default_et_rpc_portal")]
+    pub easytier_rpc_portal: String,
+    #[serde(default)]
+    pub easytier_config_dir: String,
+    #[serde(default)]
+    pub easytier_log_dir: String,
     #[serde(default)]
     pub easytier_cli_path: String,
     #[serde(default)]
     pub easytier_active_network_id: String,
     #[serde(default)]
     pub easytier_networks: Vec<EasyTierNetworkProfile>,
+    #[serde(default)]
+    pub tailscale_auto_start: bool,
 }
 
 impl Default for OverlayMeshConfig {
@@ -2750,9 +3522,13 @@ impl Default for OverlayMeshConfig {
             easytier_config_server_enabled: false,
             easytier_machine_id: String::new(),
             easytier_log_level: default_et_log_level(),
+            easytier_rpc_portal: default_et_rpc_portal(),
+            easytier_config_dir: String::new(),
+            easytier_log_dir: String::new(),
             easytier_cli_path: String::new(),
             easytier_active_network_id: String::new(),
             easytier_networks: Vec::new(),
+            tailscale_auto_start: false,
         }
     }
 }
@@ -2898,6 +3674,59 @@ pub struct EasyTierNodeDetail {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct NicMetricEntry {
+    pub if_index: u32,
+    pub alias: String,
+    pub description: String,
+    pub is_physical: bool,
+    pub connected: bool,
+    pub ipv4: Option<String>,
+    pub ipv6: Option<String>,
+    pub link_speed_mbps: Option<u64>,
+    pub has_ipv4: bool,
+    pub ipv4_metric: Option<u32>,
+    pub ipv4_automatic: bool,
+    pub has_ipv6: bool,
+    pub ipv6_metric: Option<u32>,
+    pub ipv6_automatic: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NicMetricsSnapshot {
+    pub elevated: bool,
+    pub service_available: bool,
+    pub items: Vec<NicMetricEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayVirtualNicStatus {
+    pub easytier_wintun_present: bool,
+    pub easytier_wintun_path: Option<String>,
+    pub easytier_packet_dll_present: bool,
+    pub easytier_adapter_count: usize,
+    pub easytier_driver_ready: bool,
+    pub tailscale_installed: bool,
+    pub tailscale_bin_path: Option<String>,
+    pub tailscale_service_running: bool,
+    pub tailscale_adapter_count: usize,
+    pub tailscale_driver_ready: bool,
+    pub process_elevated: bool,
+    pub prismline_service_running: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TailscaleInstallerInfo {
+    pub version: String,
+    pub file_name: String,
+    pub download_url: String,
+    pub arch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct EasyTierInstanceRuntime {
     pub network_id: String,
     pub running: bool,
@@ -2912,6 +3741,12 @@ pub struct EasyTierInstanceRuntime {
     pub peers: Vec<EasyTierPeerRow>,
     pub events: Vec<String>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub history_1m: Vec<TelemetrySpeedPoint>,
+    #[serde(default)]
+    pub history_1h: Vec<TelemetrySpeedPoint>,
+    #[serde(default)]
+    pub history_24h: Vec<TelemetrySpeedPoint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -3002,7 +3837,199 @@ pub struct OverlayMeshSnapshot {
     pub easytier_injected_rules_preview: Vec<String>,
     #[serde(default)]
     pub tailscale_injected_rules_preview: Vec<String>,
+    #[serde(default)]
+    pub virtual_nic_status: OverlayVirtualNicStatus,
     pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavBackupEntry {
+    pub file_name: String,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub modified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalBackupEntry {
+    pub file_name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayAutostartNetworkItem {
+    pub id: String,
+    pub label: String,
+    pub auto_start: bool,
+    pub running: bool,
+    pub no_tun: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupPrivilegeSnapshot {
+    pub is_elevated: bool,
+    pub integrity_rid: Option<u32>,
+    pub integrity_label: String,
+    pub current_pid: u32,
+    pub exe_path: String,
+    pub service_installed: bool,
+    pub service_running: bool,
+    pub service_pipe_reachable: bool,
+    pub launch_at_login: bool,
+    pub launch_at_login_elevated: bool,
+    pub silent_autostart: bool,
+    pub start_minimized: bool,
+    pub close_to_tray: bool,
+    pub auto_start_core: bool,
+    pub auto_run_baseline_audit: bool,
+    pub hkcu_run_registered: bool,
+    pub hkcu_run_command: Option<String>,
+    pub scheduled_task_registered: bool,
+    pub scheduled_task_command: Option<String>,
+    pub registration_in_sync: bool,
+    pub expected_args: String,
+    pub latest_audit_at: Option<String>,
+    pub overlay_config_server_enabled: bool,
+    pub overlay_managed_easytier_enabled: bool,
+    pub overlay_tailscale_auto_start: bool,
+    pub overlay_networks: Vec<OverlayAutostartNetworkItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LogArchiveEntry {
+    pub file_name: String,
+    pub source: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LogCacheSummary {
+    pub total_bytes: u64,
+    pub archive_count: usize,
+    pub memory_lines: usize,
+    pub archives: Vec<LogArchiveEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteTraceHop {
+    pub hop: u8,
+    #[serde(default)]
+    pub ip: Option<String>,
+    #[serde(default)]
+    pub rtts_ms: Vec<f64>,
+    #[serde(default)]
+    pub avg_rtt_ms: Option<f64>,
+    pub timeout: bool,
+    #[serde(default)]
+    pub asn: String,
+    #[serde(default)]
+    pub org: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub carrier_tag: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteTraceReport {
+    pub target: String,
+    #[serde(default)]
+    pub hops: Vec<RouteTraceHop>,
+    pub outbound_summary: String,
+    pub return_route_note: String,
+    #[serde(default)]
+    pub carrier_chain: Vec<String>,
+    pub elapsed_ms: u64,
+    pub checked_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BandwidthSpeedtestTick {
+    pub phase: String,
+    pub elapsed_ms: u64,
+    pub download_mbps: f64,
+    pub upload_mbps: f64,
+    pub bytes_transferred: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BandwidthSpeedtestReport {
+    pub provider: String,
+    pub route_label: String,
+    pub download_mbps: f64,
+    pub peak_download_mbps: f64,
+    pub upload_mbps: f64,
+    pub peak_upload_mbps: f64,
+    #[serde(default)]
+    pub latency_ms: Option<f64>,
+    #[serde(default)]
+    pub jitter_ms: Option<f64>,
+    pub download_bytes: u64,
+    pub upload_bytes: u64,
+    #[serde(default)]
+    pub ticks: Vec<BandwidthSpeedtestTick>,
+    pub checked_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorProbeResult {
+    pub prefix: String,
+    pub reachable: bool,
+    #[serde(default)]
+    pub latency_ms: Option<i64>,
+    #[serde(default)]
+    pub status_code: Option<u16>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedUpdateCheckResult {
+    #[serde(default)]
+    pub app: Option<CoreReleaseCheck>,
+    #[serde(default)]
+    pub app_error: Option<String>,
+    #[serde(default)]
+    pub mihomo: Option<CoreReleaseCheck>,
+    #[serde(default)]
+    pub mihomo_error: Option<String>,
+    #[serde(default)]
+    pub easytier: Option<EasyTierReleaseInfo>,
+    #[serde(default)]
+    pub easytier_error: Option<String>,
+    pub checked_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveTrayMetrics {
+    pub core_running: bool,
+    pub proxy_mode: String,
+    pub up_bps: u64,
+    pub down_bps: u64,
+    pub active_connections: usize,
+    pub active_group: String,
+    pub active_node: String,
+    #[serde(default)]
+    pub active_delay_ms: Option<i64>,
+    pub mesh_peers_online: usize,
+    pub updated_at_ms: i64,
 }
 
 #[cfg(test)]
@@ -3072,5 +4099,46 @@ mod tests {
         assert!(migrated.show_purity);
         assert!(migrated.left.contains(&"title".to_string()));
         assert!(migrated.left.contains(&"location".to_string()));
+    }
+
+    #[test]
+    fn layout_schema_v4_migrates_nic_metric_into_toolbox_widgets() {
+        let mut adv: AdvancedCustomization = serde_json::from_str(
+            r#"{"layoutSchemaVersion":4,"toolboxWidgets":["env_audit","exit_matrix"]}"#,
+        )
+        .unwrap();
+        adv.normalize();
+        assert_eq!(adv.layout_schema_version, 6);
+        assert_eq!(
+            adv.toolbox_widgets,
+            vec![
+                "env_audit",
+                "nic_metric",
+                "exit_matrix",
+                "route_trace",
+                "bandwidth_speedtest"
+            ]
+        );
+    }
+
+    #[test]
+    fn r115_module_span_and_startup_defaults_normalize_cleanly() {
+        let mut adv: AdvancedCustomization = serde_json::from_str(
+            r#"{"pageSections":{"settings_appearance":[{"id":"a","visible":true,"span":2},{"id":"b","visible":true,"span":1},{"id":"c","visible":false,"span":9}]}}"#,
+        )
+        .unwrap();
+        adv.normalize();
+        let items = adv.page_sections.get("settings_appearance").unwrap();
+        assert_eq!(items[0].span, Some(2));
+        assert_eq!(items[1].span, Some(1));
+        assert_eq!(items[2].span, None);
+
+        let settings = AppSettings::default();
+        assert!(!settings.launch_at_login_elevated);
+        assert!(settings.silent_autostart);
+        assert!(settings.auto_run_baseline_audit);
+
+        let ov = OverlayMeshConfig::default();
+        assert!(!ov.tailscale_auto_start);
     }
 }

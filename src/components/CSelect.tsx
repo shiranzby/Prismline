@@ -1,4 +1,4 @@
-import { Check, ChevronDown } from 'lucide-react'
+import { Check, ChevronDown, Zap } from 'lucide-react'
 import { FlagText } from './FlagIcon'
 import {
   useCallback,
@@ -8,15 +8,39 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode
 } from 'react'
 import { createPortal } from 'react-dom'
+
+export type CSelectBadgeTone = 'neutral' | 'green' | 'amber' | 'red'
 
 export interface CSelectOption {
   value: string
   label: string
   badge?: string
+  badgeTone?: CSelectBadgeTone
+  secondaryBadge?: string
   hint?: string
+  actionLabel?: string
+  actionTitle?: string
+  actionBusy?: boolean
+  onAction?: () => void
+}
+
+function resolveBadgeToneClass(tone?: CSelectBadgeTone, isTrigger = false): string {
+  switch (tone) {
+    case 'green':
+      return 'bg-[var(--green-bg)] text-[var(--green-ink)]'
+    case 'amber':
+      return 'bg-[var(--amber-bg)] text-[var(--amber-ink)]'
+    case 'red':
+      return 'bg-[var(--red-bg)] text-[var(--red-ink)]'
+    default:
+      return isTrigger
+        ? 'bg-[var(--brand-soft)] text-[var(--brand-text)]'
+        : 'bg-[var(--surface-2)] text-[var(--muted)]'
+  }
 }
 
 interface CSelectProps {
@@ -28,6 +52,18 @@ interface CSelectProps {
   disabled?: boolean
   ariaLabel?: string
   testId?: string
+  matchTriggerWidth?: boolean
+  minMenuWidth?: number
+  headerAction?: ReactNode
+  footer?: ReactNode
+  wrapLabels?: boolean
+  showCheckIcon?: boolean
+  mergeActionIntoBadge?: boolean
+  inferFlags?: boolean
+  centerTriggerText?: boolean
+  autoFitWidth?: boolean
+  maxTriggerWidth?: number
+  onOpenChange?: (open: boolean) => void
 }
 
 interface MenuCoords {
@@ -47,9 +83,25 @@ export function CSelect({
   searchable = false,
   disabled = false,
   ariaLabel,
-  testId
+  testId,
+  matchTriggerWidth = false,
+  minMenuWidth,
+  headerAction,
+  footer,
+  wrapLabels = false,
+  showCheckIcon = false,
+  mergeActionIntoBadge = false,
+  inferFlags = false,
+  centerTriggerText = false,
+  autoFitWidth = false,
+  maxTriggerWidth = 300,
+  onOpenChange
 }: CSelectProps) {
   const [open, setOpen] = useState(false)
+  const openRef = useRef(false)
+  openRef.current = open
+  const onOpenChangeRef = useRef(onOpenChange)
+  onOpenChangeRef.current = onOpenChange
   const [query, setQuery] = useState('')
   const [highlightedIndex, setHighlightedIndex] = useState(0)
   const [coords, setCoords] = useState<MenuCoords | null>(null)
@@ -73,6 +125,17 @@ export function CSelect({
     )
   }, [options, searchable, query])
 
+  const autoFitPx = useMemo(() => {
+    if (!autoFitWidth) return undefined
+    let longest = (placeholder || '').length
+    for (const o of options) {
+      const len = o.label.length + (o.badge ? o.badge.length + 3 : 0) + (o.secondaryBadge ? o.secondaryBadge.length + 3 : 0)
+      if (len > longest) longest = len
+    }
+    const approx = Math.round(longest * 7.8 + 56)
+    return Math.max(120, Math.min(maxTriggerWidth, approx))
+  }, [autoFitWidth, maxTriggerWidth, options, placeholder])
+
   const updateCoords = useCallback(() => {
     const btn = btnRef.current
     if (!btn) return
@@ -82,7 +145,13 @@ export function CSelect({
     const spaceBelow = Math.max(0, vh - rect.bottom - 12)
     const spaceAbove = Math.max(0, rect.top - 12)
     const flipped = spaceBelow < 210 && spaceAbove > spaceBelow
-    const width = Math.min(Math.max(rect.width, searchable ? 260 : 160), Math.max(160, vw - 16))
+    const maxAvailWidth = Math.max(80, vw - 16)
+    const width = matchTriggerWidth
+      ? Math.min(Math.max(rect.width, 80), maxAvailWidth)
+      : Math.min(
+          Math.max(rect.width, minMenuWidth ?? (searchable ? 260 : 160)),
+          Math.max(160, maxAvailWidth)
+        )
     const left = Math.max(8, Math.min(rect.left, Math.max(8, vw - width - 8)))
 
     if (flipped) {
@@ -91,7 +160,7 @@ export function CSelect({
         width,
         flipped: true,
         bottom: vh - rect.top + 5,
-        maxHeight: Math.max(120, Math.min(270, spaceAbove))
+        maxHeight: Math.max(120, Math.min(320, spaceAbove))
       })
     } else {
       setCoords({
@@ -99,22 +168,32 @@ export function CSelect({
         width,
         flipped: false,
         top: rect.bottom + 5,
-        maxHeight: Math.max(140, Math.min(270, spaceBelow))
+        maxHeight: Math.max(140, Math.min(320, spaceBelow))
       })
     }
-  }, [searchable])
+  }, [matchTriggerWidth, minMenuWidth, searchable])
 
   const openMenu = useCallback(() => {
     if (disabled) return
+    const wasOpen = openRef.current
     setQuery('')
     const activeIdx = options.findIndex((o) => o.value === value)
     setHighlightedIndex(activeIdx >= 0 ? activeIdx : 0)
     updateCoords()
     setOpen(true)
+    if (!wasOpen) {
+      openRef.current = true
+      onOpenChangeRef.current?.(true)
+    }
   }, [disabled, options, updateCoords, value])
 
   const closeMenu = useCallback((returnFocus = false) => {
+    const wasOpen = openRef.current
     setOpen(false)
+    if (wasOpen) {
+      openRef.current = false
+      onOpenChangeRef.current?.(false)
+    }
     if (returnFocus) {
       btnRef.current?.focus()
     }
@@ -136,6 +215,10 @@ export function CSelect({
   useEffect(() => {
     if (disabled && open) {
       setOpen(false)
+      if (openRef.current) {
+        openRef.current = false
+        onOpenChangeRef.current?.(false)
+      }
     }
   }, [disabled, open])
 
@@ -162,13 +245,25 @@ export function CSelect({
       updateCoords()
     }
 
+    const handleFocusOut = (e: FocusEvent) => {
+      const next = e.relatedTarget
+      if (next instanceof Node) {
+        if (rootRef.current?.contains(next) || menuRef.current?.contains(next)) {
+          return
+        }
+        closeMenu(false)
+      }
+    }
+
     document.addEventListener('mousedown', handleOutside)
     document.addEventListener('keydown', handleEsc, true)
+    document.addEventListener('focusout', handleFocusOut, true)
     window.addEventListener('resize', handleReposition)
     window.addEventListener('scroll', handleReposition, true)
     return () => {
       document.removeEventListener('mousedown', handleOutside)
       document.removeEventListener('keydown', handleEsc, true)
+      document.removeEventListener('focusout', handleFocusOut, true)
       window.removeEventListener('resize', handleReposition)
       window.removeEventListener('scroll', handleReposition, true)
     }
@@ -265,7 +360,6 @@ export function CSelect({
         closeMenu(true)
         break
       case 'Tab':
-        closeMenu(true)
         break
     }
   }
@@ -294,22 +388,25 @@ export function CSelect({
         maxHeight: `${coords?.maxHeight ?? 270}px`
       }}
     >
-      {searchable && (
-        <div className="p-1 sticky top-0 bg-[var(--popover-surface)] z-10">
-          <input
-            type="text"
-            aria-label={ariaLabel ? `搜索${ariaLabel}` : '搜索选项'}
-            className="sx-input text-xs py-1.5"
-            placeholder="搜索选项..."
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value)
-              setHighlightedIndex(0)
-            }}
-            onKeyDown={handleSearchKeyDown}
-            aria-activedescendant={activeDescendantId}
-            autoFocus
-          />
+      {(searchable || headerAction) && (
+        <div className="p-1 sticky top-0 bg-[var(--surface-solid)] z-10 flex items-center gap-1.5 border-b border-[var(--line)]/60">
+          {searchable && (
+            <input
+              type="text"
+              aria-label={ariaLabel ? `搜索${ariaLabel}` : '搜索选项'}
+              className="sx-input text-xs py-1.5 min-h-[30px] flex-1 min-w-0"
+              placeholder="搜索选项..."
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value)
+                setHighlightedIndex(0)
+              }}
+              onKeyDown={handleSearchKeyDown}
+              aria-activedescendant={activeDescendantId}
+              autoFocus
+            />
+          )}
+          {headerAction ? <div className="shrink-0">{headerAction}</div> : null}
         </div>
       )}
       {filtered.length === 0 ? (
@@ -318,7 +415,7 @@ export function CSelect({
         filtered.map((opt, idx) => {
           const active = opt.value === value
           const highlighted = idx === highlightedIndex
-          return (
+          const optionBtn = (
             <button
               key={opt.value}
               ref={(el) => {
@@ -329,47 +426,125 @@ export function CSelect({
               role="option"
               aria-selected={active}
               data-highlighted={highlighted ? 'true' : 'false'}
-              className={`cselect-opt ${active ? 'active' : ''}`}
+              className={`cselect-opt flex-1 min-w-0 ${active ? 'active' : ''}`}
               onMouseEnter={() => setHighlightedIndex(idx)}
               onClick={() => commitOption(opt)}
             >
-              <span className="min-w-0 flex flex-col items-start text-left">
-                <span className="truncate w-full">
-                  <FlagText text={opt.label} inferMissingFlag={false} size="xs" />
+              <span className="min-w-0 flex flex-col items-start text-left flex-1">
+                <span className={wrapLabels ? 'break-words whitespace-normal leading-snug w-full' : 'truncate w-full'}>
+                  <FlagText text={opt.label} inferMissingFlag={inferFlags} size="xs" />
                 </span>
                 {opt.hint && (
-                  <span className="text-[10px] leading-tight text-[var(--muted)] font-normal truncate w-full">
+                  <span className={`text-[10px] leading-tight text-[var(--muted)] font-normal w-full ${wrapLabels ? 'break-words whitespace-normal' : 'truncate'}`}>
                     {opt.hint}
                   </span>
                 )}
               </span>
               <span className="flex items-center gap-1.5 shrink-0">
-                {opt.badge && (
-                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--muted)] num">
-                    {opt.badge}
+                {opt.secondaryBadge && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded font-medium bg-[var(--surface-2)] text-[var(--muted)]">
+                    {opt.secondaryBadge}
                   </span>
                 )}
-                {active && <Check className="w-3.5 h-3.5 text-[var(--brand-text)]" />}
+                {mergeActionIntoBadge && opt.onAction ? null : opt.badge ? (
+                  <span
+                    data-badge-tone={opt.badgeTone ?? 'neutral'}
+                    className={`text-[11px] px-1.5 py-0.5 rounded font-medium num ${resolveBadgeToneClass(opt.badgeTone, false)}`}
+                  >
+                    {opt.badge}
+                  </span>
+                ) : null}
+                {showCheckIcon && active && <Check className="w-3.5 h-3.5 text-[var(--brand-text)]" />}
               </span>
             </button>
           )
+          if (!opt.onAction) {
+            return optionBtn
+          }
+          if (mergeActionIntoBadge) {
+            return (
+              <div key={opt.value} className={`cselect-opt-row ${active ? 'bg-[var(--brand-soft)]/50 rounded-lg' : ''}`} role="presentation">
+                {optionBtn}
+                <button
+                  type="button"
+                  data-badge-tone={opt.badge ? opt.badgeTone ?? 'neutral' : 'neutral'}
+                  className={`cselect-opt-action !px-1.5 !py-0.5 !min-w-[44px] justify-center rounded font-medium num ${
+                    opt.badge ? resolveBadgeToneClass(opt.badgeTone, false) : ''
+                  }`}
+                  disabled={opt.actionBusy}
+                  title={opt.badge ? `点击重新测速（当前 ${opt.badge}）` : opt.actionTitle ?? '测速'}
+                  aria-label={opt.actionTitle ?? `${opt.label} ${opt.badge ? '重新测速' : '测速'}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    opt.onAction?.()
+                  }}
+                >
+                  {opt.actionBusy ? (
+                    <Zap className="w-3 h-3 animate-pulse text-[var(--brand-text)]" />
+                  ) : opt.badge ? (
+                    <span className="text-[11px] leading-none whitespace-nowrap">{opt.badge}</span>
+                  ) : (
+                    <Zap className="w-3 h-3" />
+                  )}
+                </button>
+              </div>
+            )
+          }
+          return (
+            <div key={opt.value} className="cselect-opt-row" role="presentation">
+              {optionBtn}
+              <button
+                type="button"
+                className="cselect-opt-action"
+                disabled={opt.actionBusy}
+                title={opt.actionTitle ?? opt.actionLabel ?? '测速'}
+                aria-label={opt.actionTitle ?? `${opt.label} ${opt.actionLabel ?? '测速'}`}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                }}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  opt.onAction?.()
+                }}
+              >
+                <Zap className={`w-3 h-3 ${opt.actionBusy ? 'animate-pulse text-[var(--brand-text)]' : ''}`} />
+                {opt.actionLabel ? <span className="text-[10px] whitespace-nowrap">{opt.actionLabel}</span> : null}
+              </button>
+            </div>
+          )
         })
       )}
+      {footer ? (
+        <div className="sticky bottom-0 bg-[var(--surface-solid)] z-10 border-t border-[var(--line)] p-1.5 mt-0.5">
+          {footer}
+        </div>
+      ) : null}
     </div>
   ) : null
 
   return (
-    <div ref={rootRef} className={`cselect ${open ? 'open' : ''}`} data-testid={testId}>
+    <div
+      ref={rootRef}
+      className={`cselect ${open ? 'open' : ''}`}
+      data-testid={testId}
+      style={autoFitPx ? { width: `${autoFitPx}px`, maxWidth: '100%' } : undefined}
+    >
       <button
         ref={btnRef}
         type="button"
-        className="cselect-btn"
+        className={`cselect-btn ${centerTriggerText ? '!justify-center gap-1.5 relative' : ''}`}
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         aria-activedescendant={activeDescendantId}
         disabled={disabled}
+        title={selected?.label}
         onKeyDown={handleTriggerKeyDown}
         onClick={() => {
           if (disabled) return
@@ -377,17 +552,25 @@ export function CSelect({
           else openMenu()
         }}
       >
-        <span className="min-w-0 truncate flex items-center gap-2">
+        <span className={`min-w-0 truncate flex items-center gap-2 ${centerTriggerText ? 'justify-center flex-1' : ''}`}>
           <span className="min-w-0 truncate">
-            {selected ? <FlagText text={selected.label} inferMissingFlag={false} size="xs" /> : placeholder}
+            {selected ? <FlagText text={selected.label} inferMissingFlag={inferFlags} size="xs" /> : placeholder}
           </span>
+          {selected?.secondaryBadge ? (
+            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded font-medium bg-[var(--surface-2)] text-[var(--muted)]">
+              {selected.secondaryBadge}
+            </span>
+          ) : null}
           {selected?.badge ? (
-            <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand-text)] font-medium">
+            <span
+              data-badge-tone={selected.badgeTone ?? 'neutral'}
+              className={`shrink-0 text-[11px] px-1.5 py-0.5 rounded font-medium num ${resolveBadgeToneClass(selected.badgeTone, true)}`}
+            >
               {selected.badge}
             </span>
           ) : null}
         </span>
-        <ChevronDown className="cselect-arrow" />
+        <ChevronDown className={`cselect-arrow ${centerTriggerText ? 'absolute right-2' : ''}`} />
       </button>
 
       {menuEl &&

@@ -9,8 +9,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::models::{
-    AppProxyRule, AppSettings, ChainedProxyRule, CustomFontMeta, ProfileStore, RepairSnapshotMeta,
-    UserRuleOverride,
+    AppProxyRule, AppSettings, ChainedProxyRule, CustomFontMeta, CustomProxyNode, ProfileStore,
+    RepairSnapshotMeta, UserRuleOverride,
 };
 
 fn current_exe_dir() -> Option<PathBuf> {
@@ -627,6 +627,10 @@ pub fn group_selections_path(base: &Path) -> PathBuf {
     base.join("group-selections.json")
 }
 
+pub fn custom_nodes_path(base: &Path) -> PathBuf {
+    base.join("custom_nodes.json")
+}
+
 pub fn runtime_config_path(base: &Path) -> PathBuf {
     base.join("work").join("runtime-config.yaml")
 }
@@ -713,6 +717,15 @@ pub fn load_group_selections(base: &Path) -> HashMap<String, String> {
 pub fn save_group_selections(base: &Path, map: &HashMap<String, String>) -> Result<(), String> {
     ensure_dirs(base)?;
     write_json(&group_selections_path(base), map)
+}
+
+pub fn load_custom_nodes(base: &Path) -> Vec<CustomProxyNode> {
+    read_json_or_default(&custom_nodes_path(base))
+}
+
+pub fn save_custom_nodes(base: &Path, nodes: &[CustomProxyNode]) -> Result<(), String> {
+    ensure_dirs(base)?;
+    write_json(&custom_nodes_path(base), &nodes)
 }
 
 #[cfg(test)]

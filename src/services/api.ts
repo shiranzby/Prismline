@@ -8,6 +8,8 @@ import {
   isSafePublicHttpUrl,
   normalizeAdvancedCustomization,
   type AppProxyRule,
+  type AppProxySyncRunResult,
+  type AppProxySyncSnapshot,
   type AppSettings,
   type ChainedProxyRule,
   type CloseConnectionsResult,
@@ -15,7 +17,10 @@ import {
   type ConnectivityTargetResult,
   type CoreReleaseCheck,
   type CoreStatus,
+  type CustomAppProxyConfig,
   type CustomFontMeta,
+  type CustomNodeImportResult,
+  type CustomProxyNodeView,
   type DeepNetProbesReport,
   type DnsHijackReport,
   type DnsQueryResponse,
@@ -34,14 +39,17 @@ import {
   type LinkAggregationSnapshot,
   type LiveTelemetrySnapshot,
   type MonitorSwitchLogEntry,
+  type NicMetricsSnapshot,
   type NodeMonitorConfig,
   type NodeMonitorSnapshot,
   type OverlayMeshConfig,
   type OverlayMeshSnapshot,
+  type TailscaleInstallerInfo,
   type OverrideDiffPreview,
   type OverrideItem,
   type OverrideStore,
   type ParsedRuleRow,
+  type ProxyUriBatchResult,
   type ProfileStore,
   type ProxiesSnapshot,
   type ProxyPoolConfig,
@@ -61,7 +69,16 @@ import {
   type TrafficStatsReport,
   type UserRuleOverride,
   type UwpLoopbackApp,
-  type WinDivertStatus
+  type WinDivertStatus,
+  type BandwidthSpeedtestReport,
+  type LiveTrayMetrics,
+  type LocalBackupEntry,
+  type LogCacheSummary,
+  type MirrorProbeResult,
+  type RouteTraceReport,
+  type UnifiedUpdateCheckResult,
+  type WebDavBackupEntry,
+  type StartupPrivilegeSnapshot
 } from '../types/sparklex'
 
 export type FileDragDropEvent =
@@ -187,9 +204,17 @@ let mockSettings: AppSettings = {
   appSplitEnabled: true,
   appSplitMode: 'auto',
   appDefaultProxyGroup: '',
+  appDefaultProxyTarget: null,
   appTunIntegration: false,
   directBypassLanTargets: [],
   directBypassExcludeGateway: true,
+  launchAtLogin: false,
+  launchAtLoginElevated: false,
+  silentAutostart: true,
+  startMinimized: false,
+  closeToTray: true,
+  autoStartCore: true,
+  autoRunBaselineAudit: true,
   hotkeys: {
     toggleWindow: '',
     cycleSysproxy: '',
@@ -508,6 +533,15 @@ export const api = {
         }
       }
     }
+    if (cloned.appDefaultProxyTarget) {
+      if (
+        (cloned.appDefaultProxyTarget.kind === 'proxyNode' ||
+          cloned.appDefaultProxyTarget.kind === 'proxyGroup') &&
+        cloned.appDefaultProxyTarget.group.trim()
+      ) {
+        cloned.appDefaultProxyGroup = cloned.appDefaultProxyTarget.group.trim()
+      }
+    }
     mockSettings = cloned
     return structuredClone(mockSettings)
   },
@@ -730,6 +764,185 @@ export const api = {
     return structuredClone(mockAppRules)
   },
 
+  async getAppProxySyncSnapshot(): Promise<AppProxySyncSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('get_app_proxy_sync_snapshot_cmd')
+    return buildMockAppProxySyncSnapshot()
+  },
+
+  async setAppProxySyncManaged(payload: {
+    autoSyncOnPortChange?: boolean
+    appId?: string
+    appManaged?: boolean
+    entryId?: string
+    entryManaged?: boolean
+  }): Promise<AppProxySyncSnapshot> {
+    if (isTauriEnv()) {
+      return tauriInvoke('set_app_proxy_sync_managed_cmd', {
+        autoSyncOnPortChange: payload.autoSyncOnPortChange,
+        appId: payload.appId,
+        appManaged: payload.appManaged,
+        entryId: payload.entryId,
+        entryManaged: payload.entryManaged
+      })
+    }
+    if (typeof payload.autoSyncOnPortChange === 'boolean') {
+      mockAppProxySyncState.autoSyncOnPortChange = payload.autoSyncOnPortChange
+    }
+    if (payload.appId && typeof payload.appManaged === 'boolean') {
+      mockAppProxySyncState.managedApps[payload.appId] = payload.appManaged
+    }
+    if (payload.entryId && typeof payload.entryManaged === 'boolean') {
+      mockAppProxySyncState.disabledEntryIds.delete(payload.entryId)
+      if (!payload.entryManaged) {
+        mockAppProxySyncState.disabledEntryIds.add(payload.entryId)
+      }
+    }
+    return buildMockAppProxySyncSnapshot()
+  },
+
+  async syncAppProxyConfigs(appId?: string): Promise<AppProxySyncRunResult> {
+    if (isTauriEnv()) {
+      return tauriInvoke('sync_app_proxy_configs_cmd', { appId })
+    }
+    let updatedCount = 0
+    let skippedCount = 0
+    const messages: string[] = []
+    for (const entry of mockAppProxySyncState.entries) {
+      if (appId && entry.appId !== appId) continue
+      const appManaged = Boolean(mockAppProxySyncState.managedApps[entry.appId])
+      const entryManaged = appManaged && !mockAppProxySyncState.disabledEntryIds.has(entry.id)
+      if (!entryManaged || entry.isCustomExternal || entry.detectedPort === mockSettings.mixedPort) {
+        skippedCount += 1
+        continue
+      }
+      entry.detectedPort = mockSettings.mixedPort
+      updatedCount += 1
+      messages.push(`已同步 ${entry.label} -> :${mockSettings.mixedPort}`)
+    }
+    return {
+      snapshot: buildMockAppProxySyncSnapshot(),
+      updatedCount,
+      skippedCount,
+      failedCount: 0,
+      messages
+    }
+  },
+
+  async saveCustomAppProxySync(item: CustomAppProxyConfig): Promise<AppProxySyncSnapshot> {
+    if (isTauriEnv()) {
+      return tauriInvoke('save_custom_app_proxy_sync_cmd', { item })
+    }
+    const id = item.id.trim() || `mock-${Date.now().toString(36)}`
+    const appId = `custom-${id}`
+    const existingIdx = mockAppProxySyncState.entries.findIndex((e) => e.id === `custom-${id}`)
+    const mockEntry = {
+      id: `custom-${id}`,
+      appId,
+      label: item.label,
+      displayPath: item.path,
+      format: item.format,
+      exists: true,
+      detectedPort: mockSettings.mixedPort,
+      isCustomExternal: false
+    }
+    if (existingIdx >= 0) mockAppProxySyncState.entries[existingIdx] = mockEntry
+    else mockAppProxySyncState.entries.push(mockEntry)
+    mockAppProxySyncState.managedApps[appId] = true
+    return buildMockAppProxySyncSnapshot()
+  },
+
+  async deleteCustomAppProxySync(id: string): Promise<AppProxySyncSnapshot> {
+    if (isTauriEnv()) {
+      return tauriInvoke('delete_custom_app_proxy_sync_cmd', { id })
+    }
+    mockAppProxySyncState.entries = mockAppProxySyncState.entries.filter(
+      (e) => e.id !== `custom-${id}`
+    )
+    return buildMockAppProxySyncSnapshot()
+  },
+
+  async listCustomNodes(): Promise<CustomProxyNodeView[]> {
+    if (isTauriEnv()) return tauriInvoke('list_custom_nodes_cmd')
+    return structuredClone(mockCustomNodes)
+  },
+
+  async previewParseProxyUris(text: string): Promise<ProxyUriBatchResult> {
+    if (isTauriEnv()) return tauriInvoke('preview_parse_proxy_uris_cmd', { text })
+    const parsed: ProxyUriBatchResult['parsed'] = []
+    const errors: ProxyUriBatchResult['errors'] = []
+    text.split(/\r?\n/).forEach((line, idx) => {
+      const t = line.trim()
+      if (!t || t.startsWith('#')) return
+      const m = t.match(/^(hysteria2|hy2|socks5|socks5h|http|https|vless|trojan|ss|vmess|tuic|anytls):\/\/([^#]*)(?:#(.*))?$/i)
+      if (!m) {
+        errors.push({ line: idx + 1, redactedInput: t.slice(0, 24), error: '不支持或格式无效的 URI' })
+      } else {
+        const proto = m[1].toLowerCase() === 'hy2' ? 'hysteria2' : m[1].toLowerCase()
+        const label = m[3] ? decodeURIComponent(m[3]) : `${proto.toUpperCase()}-Demo-${idx + 1}`
+        parsed.push({
+          name: label,
+          protocol: proto,
+          server: 'proxy.example.invalid',
+          port: 443,
+          redactedUri: `${proto}://***@proxy.example.invalid:443#${label}`,
+          mihomoProxy: { name: label, type: proto, server: 'proxy.example.invalid', port: 443 }
+        })
+      }
+    })
+    return { parsed, errors }
+  },
+
+  async importCustomNodeUris(text: string): Promise<CustomNodeImportResult> {
+    if (isTauriEnv()) return tauriInvoke('import_custom_node_uris_cmd', { text })
+    const batch = await api.previewParseProxyUris(text)
+    let addedCount = 0
+    for (const p of batch.parsed) {
+      mockCustomNodes.push({
+        id: `cn-${Date.now().toString(36)}-${mockCustomNodes.length + 1}`,
+        name: p.name,
+        protocol: p.protocol,
+        server: p.server,
+        port: p.port,
+        redactedUri: p.redactedUri,
+        enabled: true,
+        remark: '',
+        createdAtMs: Date.now()
+      })
+      addedCount += 1
+    }
+    return {
+      addedCount,
+      skippedCount: 0,
+      errors: batch.errors,
+      nodes: structuredClone(mockCustomNodes)
+    }
+  },
+
+  async saveCustomNode(payload: {
+    id?: string
+    name: string
+    rawUri?: string
+    enabled: boolean
+    remark: string
+  }): Promise<CustomProxyNodeView[]> {
+    if (isTauriEnv()) return tauriInvoke('save_custom_node_cmd', payload)
+    if (payload.id) {
+      const slot = mockCustomNodes.find((n) => n.id === payload.id)
+      if (slot) {
+        slot.name = payload.name
+        slot.enabled = payload.enabled
+        slot.remark = payload.remark
+      }
+    }
+    return structuredClone(mockCustomNodes)
+  },
+
+  async deleteCustomNode(id: string): Promise<CustomProxyNodeView[]> {
+    if (isTauriEnv()) return tauriInvoke('delete_custom_node_cmd', { id })
+    mockCustomNodes = mockCustomNodes.filter((n) => n.id !== id)
+    return structuredClone(mockCustomNodes)
+  },
+
   async listUserRules(): Promise<UserRuleOverride[]> {
     if (isTauriEnv()) return tauriInvoke('list_user_rules_cmd')
     return structuredClone(mockUserRules)
@@ -769,7 +982,15 @@ export const api = {
       else if (r.target.kind === 'proxyGroup') outbound = r.target.group
       else if (r.target.kind === 'proxyNode') outbound = r.target.node
       else if (r.target.kind === 'chainedProxy') outbound = r.target.chainId
-      else if (mode === 'whitelist') outbound = mockSettings.appDefaultProxyGroup || 'PROXY'
+      else if (mode === 'whitelist') {
+        const def = mockSettings.appDefaultProxyTarget
+        outbound =
+          def?.kind === 'proxyNode' && def.node.trim()
+            ? def.node.trim()
+            : def?.kind === 'proxyGroup' && def.group.trim()
+              ? def.group.trim()
+              : mockSettings.appDefaultProxyGroup || 'PROXY'
+      }
       if (!outbound) continue
       const target = r.exePath?.trim() || r.matchValue.trim()
       const kind = target.includes('\\') || target.includes('/') ? 'PROCESS-PATH' : 'PROCESS-NAME'
@@ -1181,7 +1402,7 @@ export const api = {
 
   async runSixLayerAudit(): Promise<SixLayerAuditReport> {
     if (isTauriEnv()) return tauriInvoke('run_six_layer_audit_cmd')
-    return {
+    const report: SixLayerAuditReport = {
       checkedAt: new Date().toISOString(),
       overall: 'ok',
       systemProxyEnabled: false,
@@ -1202,6 +1423,13 @@ export const api = {
         { layer: 5, title: 'L5 · 真实 IP 模式与防覆写基线', status: 'ok', detail: 'redir-host 已锁定', fixableId: null }
       ]
     }
+    mockLatestAuditReport = report
+    return report
+  },
+
+  async getLatestSixLayerAudit(): Promise<SixLayerAuditReport | null> {
+    if (isTauriEnv()) return tauriInvoke('get_latest_six_layer_audit_cmd')
+    return mockLatestAuditReport ? structuredClone(mockLatestAuditReport) : null
   },
 
   async executeSafeRepair(actionId: string): Promise<RepairSnapshotMeta> {
@@ -1673,6 +1901,58 @@ export const api = {
       { name: 'Microsoft.WindowsStore', sid: 'S-1-15-2-1609473798-1231923017' },
       { name: 'Microsoft.XboxApp', sid: 'S-1-15-2-4027553469-2785823764' }
     ]
+  },
+
+  async listNicMetrics(): Promise<NicMetricsSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('list_nic_metrics_cmd')
+    return structuredClone(mockNicMetrics)
+  },
+
+  async setNicMetric(
+    ifIndex: number,
+    family: 'ipv4' | 'ipv6' | 'both',
+    metric: number | null
+  ): Promise<NicMetricsSnapshot> {
+    if (isTauriEnv()) {
+      return tauriInvoke('set_nic_metric_cmd', { ifIndex, family, metric })
+    }
+    mockNicMetrics = {
+      ...mockNicMetrics,
+      items: mockNicMetrics.items.map((item) => {
+        if (item.ifIndex !== ifIndex) return item
+        const next = { ...item }
+        if (family === 'ipv4' || family === 'both') {
+          next.ipv4Automatic = metric === null
+          next.ipv4Metric = metric === null ? 25 : metric
+        }
+        if (family === 'ipv6' || family === 'both') {
+          next.ipv6Automatic = metric === null
+          next.ipv6Metric = metric === null ? 25 : metric
+        }
+        return next
+      })
+    }
+    return structuredClone(mockNicMetrics)
+  },
+
+  async swapNicMetrics(
+    ifIndexA: number,
+    ifIndexB: number,
+    family: 'ipv4' | 'ipv6' | 'both'
+  ): Promise<NicMetricsSnapshot> {
+    if (isTauriEnv()) {
+      return tauriInvoke('swap_nic_metrics_cmd', { ifIndexA, ifIndexB, family })
+    }
+    const a = mockNicMetrics.items.find((x) => x.ifIndex === ifIndexA)
+    const b = mockNicMetrics.items.find((x) => x.ifIndex === ifIndexB)
+    if (!a || !b || ifIndexA === ifIndexB) {
+      throw new Error('请选择两块不同的有效网卡进行跃点对调')
+    }
+    const ma = family === 'ipv6' ? (a.ipv6Metric ?? 25) : (a.ipv4Metric ?? 25)
+    const mb = family === 'ipv6' ? (b.ipv6Metric ?? 25) : (b.ipv4Metric ?? 25)
+    const [nextA, nextB] = ma !== mb ? [mb, ma] : [Math.max(1, ma - 5), Math.min(9999, ma + 5)]
+    await this.setNicMetric(ifIndexA, family, nextA)
+    return this.setNicMetric(ifIndexB, family, nextB)
   },
 
   async flushFakeipCache(): Promise<void> {
@@ -2166,18 +2446,24 @@ export const api = {
     return buildMockOverlayMeshSnapshot()
   },
 
-  async pingOverlayPeer(host: string, port = 80): Promise<number> {
-    if (isTauriEnv()) return tauriInvoke('ping_overlay_peer_cmd', { host, port })
-    const cleanHost = host.trim().replace(/^\[|\]$/g, '')
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      throw new Error('探测端口必须为 1–65535')
+  async pingOverlayPeer(host: string, port?: number | null): Promise<number> {
+    let normalizedPort: number | null = null
+    if (port !== undefined && port !== null && port !== 0) {
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error('探测端口必须为 1–65535')
+      }
+      normalizedPort = port
     }
+    if (isTauriEnv()) {
+      return tauriInvoke('ping_overlay_peer_cmd', { host, port: normalizedPort })
+    }
+    const cleanHost = host.trim().split('/')[0].trim().replace(/^\[|\]$/g, '')
     if (!isAllowedMockOverlayPingHost(cleanHost, mockOverlayMeshConfig)) {
       throw new Error(
         `安全限制：仅允许探测 CGNAT / RFC1918 / Tailscale ULA 或已配置虚拟网段内的 IP（已拒绝 ${cleanHost}）`
       )
     }
-    return cleanHost.startsWith('100.') ? 28 : 16
+    return cleanHost.startsWith('100.') ? 28 : 24
   },
 
   async previewOverlayYamlRules(config?: OverlayMeshConfig): Promise<string[]> {
@@ -2295,8 +2581,8 @@ export const api = {
     return parseMockEasytierImport(text, format, baseProfile ?? undefined)
   },
 
-  async checkEasytierRelease(useProxy = false): Promise<EasyTierReleaseInfo> {
-    if (isTauriEnv()) return tauriInvoke('check_easytier_release_cmd', { useProxy })
+  async checkEasytierRelease(useProxy?: boolean): Promise<EasyTierReleaseInfo> {
+    if (isTauriEnv()) return tauriInvoke('check_easytier_release_cmd', { useProxy: useProxy ?? null })
     return {
       currentVersion: '2.6.4',
       latestVersion: 'v2.6.4',
@@ -2320,7 +2606,7 @@ export const api = {
         downloadUrl: params.downloadUrl,
         assetName: params.assetName,
         expectedSha256: params.expectedSha256 ?? null,
-        useProxy: params.useProxy ?? false
+        useProxy: params.useProxy ?? null
       })
     }
     if (!params.downloadUrl.startsWith('https://github.com/EasyTier/')) {
@@ -2333,6 +2619,427 @@ export const api = {
     if (isTauriEnv()) return tauriInvoke('tailscale_action_cmd', { action })
     mockTailscaleOnline = action === 'up'
     return buildMockOverlayMeshSnapshot()
+  },
+
+  async setOverlayAutostart(
+    target: 'network' | 'config_server' | 'managed_easytier' | 'tailscale',
+    enabled: boolean,
+    networkId?: string
+  ): Promise<OverlayMeshSnapshot> {
+    if (isTauriEnv()) {
+      return tauriInvoke('set_overlay_autostart_cmd', {
+        target,
+        networkId: networkId ?? null,
+        enabled
+      })
+    }
+    if (target === 'network') {
+      const list = mockOverlayMeshConfig.easytierNetworks ?? []
+      mockOverlayMeshConfig = {
+        ...mockOverlayMeshConfig,
+        easytierNetworks: list.map((n) => (n.id === networkId ? { ...n, autoStart: enabled } : n))
+      }
+    } else if (target === 'config_server') {
+      mockOverlayMeshConfig = { ...mockOverlayMeshConfig, easytierConfigServerEnabled: enabled }
+    } else if (target === 'managed_easytier') {
+      mockOverlayMeshConfig = {
+        ...mockOverlayMeshConfig,
+        managedEasytierEnabled: enabled,
+        ...(enabled ? { enabled: true, easytierCoexistEnabled: true, mode: 'single_tun_userspace' } : {})
+      }
+    } else if (target === 'tailscale') {
+      mockOverlayMeshConfig = { ...mockOverlayMeshConfig, tailscaleAutoStart: enabled }
+    }
+    return buildMockOverlayMeshSnapshot()
+  },
+
+  async getStartupPrivilegeSnapshot(): Promise<StartupPrivilegeSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('get_startup_privilege_snapshot_cmd')
+    const expectedArgs =
+      mockSettings.silentAutostart !== false || mockSettings.startMinimized
+        ? '--autostart --silent'
+        : '--autostart'
+    const hkcuOn = Boolean(mockSettings.launchAtLogin && !mockSettings.launchAtLoginElevated)
+    const taskOn = Boolean(mockSettings.launchAtLogin && mockSettings.launchAtLoginElevated)
+    return {
+      isElevated: true,
+      integrityRid: 0x3000,
+      integrityLabel: '管理员高权限 High (0x3000)',
+      currentPid: 12345,
+      exePath: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\Prismline\\Prismline.exe',
+      serviceInstalled: false,
+      serviceRunning: false,
+      servicePipeReachable: false,
+      launchAtLogin: Boolean(mockSettings.launchAtLogin),
+      launchAtLoginElevated: Boolean(mockSettings.launchAtLoginElevated),
+      silentAutostart: mockSettings.silentAutostart !== false,
+      startMinimized: Boolean(mockSettings.startMinimized),
+      closeToTray: mockSettings.closeToTray !== false,
+      autoStartCore: mockSettings.autoStartCore !== false,
+      autoRunBaselineAudit: mockSettings.autoRunBaselineAudit !== false,
+      hkcuRunRegistered: hkcuOn,
+      hkcuRunCommand: hkcuOn
+        ? `"C:\\Users\\Demo\\AppData\\Local\\Programs\\Prismline\\Prismline.exe" ${expectedArgs}`
+        : null,
+      scheduledTaskRegistered: taskOn,
+      scheduledTaskCommand: taskOn
+        ? `"C:\\Users\\Demo\\AppData\\Local\\Programs\\Prismline\\Prismline.exe" ${expectedArgs}`
+        : null,
+      registrationInSync: true,
+      expectedArgs,
+      latestAuditAt: mockLatestAuditReport?.checkedAt ?? null,
+      overlayConfigServerEnabled: Boolean(mockOverlayMeshConfig.easytierConfigServerEnabled),
+      overlayManagedEasytierEnabled: Boolean(mockOverlayMeshConfig.managedEasytierEnabled),
+      overlayTailscaleAutoStart: Boolean(mockOverlayMeshConfig.tailscaleAutoStart),
+      overlayNetworks: (mockOverlayMeshConfig.easytierNetworks ?? []).map((n) => ({
+        id: n.id,
+        label: n.instanceName || n.networkName,
+        autoStart: Boolean(n.autoStart),
+        running: false,
+        noTun: Boolean(n.flags?.noTun)
+      }))
+    }
+  },
+
+  async reconcileStartupRegistration(): Promise<StartupPrivilegeSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('reconcile_startup_registration_cmd')
+    return this.getStartupPrivilegeSnapshot()
+  },
+
+  async restartAsAdmin(): Promise<void> {
+    if (isTauriEnv()) return tauriInvoke('restart_as_admin_cmd')
+  },
+
+  async applyFirstLaunchPrivilegeSetup(opts: {
+    launchAtLogin: boolean
+    launchAtLoginElevated: boolean
+    silentAutostart: boolean
+    closeToTray: boolean
+    relaunchAsAdmin: boolean
+  }): Promise<AppSettings> {
+    if (isTauriEnv()) {
+      return tauriInvoke('apply_first_launch_privilege_setup_cmd', {
+        launchAtLogin: opts.launchAtLogin,
+        launchAtLoginElevated: opts.launchAtLoginElevated,
+        silentAutostart: opts.silentAutostart,
+        closeToTray: opts.closeToTray,
+        relaunchAsAdmin: opts.relaunchAsAdmin
+      })
+    }
+    const prevAdv = normalizeAdvancedCustomization(mockSettings.advanced)
+    mockSettings = {
+      ...mockSettings,
+      launchAtLogin: opts.launchAtLogin,
+      launchAtLoginElevated: opts.launchAtLoginElevated,
+      silentAutostart: opts.silentAutostart,
+      closeToTray: opts.closeToTray,
+      advanced: {
+        ...prevAdv,
+        privilegePromptDismissed: true
+      }
+    }
+    return structuredClone(mockSettings)
+  },
+
+  async installEasytierVirtualNic(useProxy?: boolean): Promise<string> {
+    if (isTauriEnv()) {
+      return tauriInvoke('install_easytier_virtual_nic_cmd', { useProxy: useProxy ?? null })
+    }
+    return 'EasyTier Wintun 虚拟网卡驱动已安装并验证通过 (v0.14)'
+  },
+
+  async checkTailscaleInstaller(useProxy?: boolean): Promise<TailscaleInstallerInfo> {
+    if (isTauriEnv()) {
+      return tauriInvoke('check_tailscale_installer_cmd', { useProxy: useProxy ?? null })
+    }
+    return {
+      version: '1.82.0',
+      fileName: 'tailscale-setup-1.82.0-amd64.msi',
+      downloadUrl: 'https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi',
+      arch: 'amd64'
+    }
+  },
+
+  async installTailscaleVirtualNic(useProxy?: boolean): Promise<string> {
+    if (isTauriEnv()) {
+      return tauriInvoke('install_tailscale_virtual_nic_cmd', { useProxy: useProxy ?? null })
+    }
+    return 'Tailscale 1.82.0 (amd64) 及虚拟网卡驱动已安装完成'
+  },
+
+  async importCustomAppIcon(pngBase64: string): Promise<string> {
+    if (isTauriEnv()) {
+      return tauriInvoke('import_custom_app_icon_cmd', { pngBase64 })
+    }
+    mockCustomAppIconDataUrl = pngBase64.startsWith('data:')
+      ? pngBase64
+      : `data:image/png;base64,${pngBase64}`
+    return mockCustomAppIconDataUrl
+  },
+
+  async resetCustomAppIcon(): Promise<void> {
+    if (isTauriEnv()) {
+      return tauriInvoke('reset_custom_app_icon_cmd')
+    }
+    mockCustomAppIconDataUrl = null
+  },
+
+  async getCustomAppIconDataUrl(): Promise<string | null> {
+    if (isTauriEnv()) {
+      return tauriInvoke('get_custom_app_icon_data_url_cmd')
+    }
+    return mockCustomAppIconDataUrl
+  },
+
+  async resizeFloatingWidget(width: number, height: number): Promise<void> {
+    if (isTauriEnv()) {
+      return tauriInvoke('resize_floating_widget_cmd', { width, height })
+    }
+  },
+
+  async setFloatingWidgetMode(mode: 'compact' | 'full'): Promise<AppSettings> {
+    if (isTauriEnv()) {
+      return tauriInvoke('set_floating_widget_mode_cmd', { mode })
+    }
+    mockSettings = {
+      ...mockSettings,
+      floatingWidgetEnabled: true,
+      floatingWidgetConfig: {
+        ...(mockSettings.floatingWidgetConfig ?? {
+          mode: 'compact',
+          compactFields: ['speed', 'mode', 'sysproxy'],
+          fullFields: ['speed', 'traffic', 'mode', 'group_node', 'delay', 'connections', 'mesh', 'graph'],
+          bgOpacity: 88,
+          blurPx: 14,
+          borderRadius: 14,
+          themeMode: 'auto',
+          scale: 1,
+          showGraph: true,
+          locked: false
+        }),
+        mode
+      }
+    }
+    return structuredClone(mockSettings)
+  },
+
+  async resetFloatingWidgetPosition(): Promise<void> {
+    if (isTauriEnv()) {
+      return tauriInvoke('reset_floating_widget_position_cmd')
+    }
+    mockSettings = { ...mockSettings, floatingWidgetX: null, floatingWidgetY: null }
+  },
+
+  async listLogArchives(): Promise<LogCacheSummary> {
+    if (isTauriEnv()) {
+      return tauriInvoke('list_log_archives_cmd')
+    }
+    return {
+      totalBytes: 42_500,
+      archiveCount: 2,
+      memoryLines: 120,
+      archives: [
+        {
+          fileName: 'mihomo-20261224-120000.log',
+          source: 'core',
+          sizeBytes: 31_200,
+          modifiedAt: new Date().toISOString()
+        },
+        {
+          fileName: 'startup-20261224-080000.log',
+          source: 'app',
+          sizeBytes: 11_300,
+          modifiedAt: new Date(Date.now() - 3600_000).toISOString()
+        }
+      ]
+    }
+  },
+
+  async readLogArchive(fileName: string, maxLines?: number): Promise<string[]> {
+    if (isTauriEnv()) {
+      return tauriInvoke('read_log_archive_cmd', { fileName, maxLines: maxLines ?? null })
+    }
+    return [`time="2026-12-24T12:00:00Z" level=info msg="[mock archive ${fileName}] sample log line"`]
+  },
+
+  async clearLogCache(scope: 'memory' | 'active' | 'all_disk'): Promise<number> {
+    if (isTauriEnv()) {
+      return tauriInvoke('clear_log_cache_cmd', { scope })
+    }
+    mockCoreLogsCleared = true
+    if (scope !== 'memory') mockAppLogsCleared = true
+    return scope === 'all_disk' ? 42_500 : 0
+  },
+
+  async listLocalBackups(dir?: string): Promise<LocalBackupEntry[]> {
+    if (isTauriEnv()) {
+      return tauriInvoke('list_local_backups_cmd', { dir: dir?.trim() || null })
+    }
+    return [...mockLocalBackups]
+  },
+
+  async saveLocalBackupToDir(dir?: string, includeWebdavPassword = false): Promise<LocalBackupEntry> {
+    if (isTauriEnv()) {
+      return tauriInvoke('save_local_backup_to_dir_cmd', {
+        dir: dir?.trim() || null,
+        includeWebdavPassword
+      })
+    }
+    const name = `prismline-backup-${new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)}.json`
+    const entry: LocalBackupEntry = {
+      fileName: name,
+      path: `${dir || 'C:\\Users\\Demo\\AppData\\Local\\Prismline\\backups'}\\${name}`,
+      sizeBytes: 14_820,
+      modifiedAt: new Date().toISOString()
+    }
+    mockLocalBackups = [entry, ...mockLocalBackups]
+    return entry
+  },
+
+  async deleteLocalBackup(dir: string | undefined, fileName: string): Promise<void> {
+    if (isTauriEnv()) {
+      return tauriInvoke('delete_local_backup_cmd', { dir: dir?.trim() || null, fileName })
+    }
+    mockLocalBackups = mockLocalBackups.filter((b) => b.fileName !== fileName)
+  },
+
+  async openLocalBackupDir(dir?: string): Promise<string> {
+    if (isTauriEnv()) {
+      return tauriInvoke('open_local_backup_dir_cmd', { dir: dir?.trim() || null })
+    }
+    return dir || 'C:\\Users\\Demo\\AppData\\Local\\Prismline\\backups'
+  },
+
+  async webdavListBackupEntries(useProxy?: boolean): Promise<WebDavBackupEntry[]> {
+    if (isTauriEnv()) {
+      return tauriInvoke('webdav_list_backup_entries_cmd', { useProxy: useProxy ?? false })
+    }
+    return [...mockWebDavEntries]
+  },
+
+  async runRouteTrace(target: string, maxHops = 20, viaProxy = false): Promise<RouteTraceReport> {
+    if (isTauriEnv()) {
+      return tauriInvoke('run_route_trace_cmd', { target, maxHops, viaProxy })
+    }
+    return {
+      target,
+      hops: [
+        { hop: 1, ip: '192.168.1.1', rttsMs: [1, 1, 1], avgRttMs: 1, timeout: false, asn: '', org: 'LAN Gateway', location: '局域网', carrierTag: '' },
+        { hop: 2, ip: '59.43.18.1', rttsMs: [28, 29, 30], avgRttMs: 29, timeout: false, asn: 'AS4809', org: 'China Telecom Next Generation Carrier Network', location: 'China · Shanghai', carrierTag: '电信 CN2 GIA/GT' },
+        { hop: 3, ip: '1.1.1.1', rttsMs: [45, 46, 44], avgRttMs: 45, timeout: false, asn: 'AS13335', org: 'Cloudflare', location: 'Singapore', carrierTag: 'Cloudflare' }
+      ],
+      outboundSummary: '去程观测到线路：电信 CN2 GIA/GT → Cloudflare',
+      returnRouteNote: '浏览器预览模式模拟路由；桌面实机执行真实 tracert 与 Geo/ASN 解析。',
+      carrierChain: ['电信 CN2 GIA/GT', 'Cloudflare'],
+      elapsedMs: 1240,
+      checkedAtMs: Date.now()
+    }
+  },
+
+  async runBandwidthSpeedtest(
+    provider: string,
+    customDownloadUrl?: string,
+    customUploadUrl?: string,
+    viaProxy = false,
+    durationSecs = 6
+  ): Promise<BandwidthSpeedtestReport> {
+    if (isTauriEnv()) {
+      return tauriInvoke('run_bandwidth_speedtest_cmd', {
+        provider,
+        customDownloadUrl: customDownloadUrl?.trim() || null,
+        customUploadUrl: customUploadUrl?.trim() || null,
+        viaProxy,
+        durationSecs
+      })
+    }
+    return {
+      provider: provider === 'cloudflare_large' ? 'Cloudflare 大文件 (50MB)' : 'Cloudflare (25MB)',
+      routeLabel: viaProxy ? `代理 :${mockSettings.mixedPort}` : '本机直连',
+      downloadMbps: 186.4,
+      peakDownloadMbps: 214.8,
+      uploadMbps: 42.7,
+      peakUploadMbps: 53.2,
+      latencyMs: 38.4,
+      jitterMs: 3.1,
+      downloadBytes: 25_000_000,
+      uploadBytes: 6_291_456,
+      ticks: [
+        { phase: 'download', elapsedMs: 300, downloadMbps: 112.2, uploadMbps: 0, bytesTransferred: 4_000_000 },
+        { phase: 'download', elapsedMs: 900, downloadMbps: 214.8, uploadMbps: 0, bytesTransferred: 14_000_000 },
+        { phase: 'download', elapsedMs: 1600, downloadMbps: 186.4, uploadMbps: 0, bytesTransferred: 25_000_000 },
+        { phase: 'upload', elapsedMs: 2200, downloadMbps: 0, uploadMbps: 38.5, bytesTransferred: 2_097_152 },
+        { phase: 'upload', elapsedMs: 2900, downloadMbps: 0, uploadMbps: 53.2, bytesTransferred: 6_291_456 }
+      ],
+      checkedAtMs: Date.now()
+    }
+  },
+
+  async checkAllUpdates(useProxy?: boolean): Promise<UnifiedUpdateCheckResult> {
+    if (isTauriEnv()) {
+      return tauriInvoke('check_all_updates_cmd', { useProxy: useProxy ?? null })
+    }
+    return {
+      app: {
+        currentVersion: '0.8.0',
+        latestVersion: '0.8.0',
+        publishedAt: new Date().toISOString(),
+        releaseUrl: 'https://github.com/shiranzby/Prismline/releases',
+        hasUpdate: false,
+        channel: 'stable'
+      },
+      mihomo: {
+        currentVersion: 'v1.19.33',
+        latestVersion: 'v1.19.33',
+        publishedAt: new Date().toISOString(),
+        releaseUrl: 'https://github.com/MetaCubeX/mihomo/releases',
+        hasUpdate: false,
+        channel: 'stable'
+      },
+      easytier: {
+        hasUpdate: false,
+        currentVersion: '2.6.4',
+        latestVersion: '2.6.4',
+        assetName: null,
+        downloadUrl: null,
+        assetSha256: null,
+        releaseUrl: 'https://github.com/EasyTier/EasyTier/releases'
+      },
+      checkedAtMs: Date.now()
+    }
+  },
+
+  async testGithubMirrors(): Promise<MirrorProbeResult[]> {
+    if (isTauriEnv()) {
+      return tauriInvoke('test_github_mirrors_cmd')
+    }
+    const list = mockSettings.githubMirrorPrefixes?.length
+      ? mockSettings.githubMirrorPrefixes
+      : ['https://ghfast.top/', 'https://gh-proxy.com/', 'https://mirror.ghproxy.com/', 'https://ghproxy.net/']
+    return list.map((prefix, idx) => ({
+      prefix,
+      reachable: idx < 3,
+      latencyMs: idx < 3 ? 115 + idx * 85 : null,
+      statusCode: idx < 3 ? 200 : null,
+      error: idx < 3 ? null : '请求超时'
+    }))
+  },
+
+  async getLiveTrayMetrics(): Promise<LiveTrayMetrics> {
+    if (isTauriEnv()) {
+      return tauriInvoke('get_live_tray_metrics_cmd')
+    }
+    return {
+      coreRunning: mockProxies.coreRunning,
+      proxyMode: mockSettings.proxyMode,
+      upBps: 18_400,
+      downBps: 245_000,
+      activeConnections: 14,
+      activeGroup: 'PROXY',
+      activeNode: 'SG|SG-HY2 · 新加坡',
+      activeDelayMs: 78,
+      meshPeersOnline: 6,
+      updatedAtMs: Date.now()
+    }
   },
 
   async getPacScriptPreview(): Promise<import('../types/sparklex').PacScriptPreview> {
@@ -2850,6 +3557,7 @@ function parseMockEasytierImport(
 const mockEasytierRunningIds = new Set<string>(['default-mesh'])
 let mockEasytierConfigServerRunning = false
 let mockTailscaleOnline = true
+let mockLatestAuditReport: SixLayerAuditReport | null = null
 
 let mockOverlayMeshConfig: OverlayMeshConfig = {
   enabled: true,
@@ -3270,8 +3978,77 @@ function buildMockOverlayMeshSnapshot(): OverlayMeshSnapshot {
     injectedRulesPreview: buildMockOverlayRules(mockOverlayMeshConfig),
     easytierInjectedRulesPreview: buildMockEasytierRules(mockOverlayMeshConfig),
     tailscaleInjectedRulesPreview: buildMockTailscaleRules(mockOverlayMeshConfig),
+    virtualNicStatus: {
+      easytierWintunPresent: true,
+      easytierWintunPath: 'C:\\Program Files\\EasyTier\\wintun.dll',
+      easytierPacketDllPresent: true,
+      easytierAdapterCount: 1,
+      easytierDriverReady: true,
+      tailscaleInstalled: true,
+      tailscaleBinPath: 'C:\\Program Files\\Tailscale\\tailscale.exe',
+      tailscaleServiceRunning: mockTailscaleOnline,
+      tailscaleAdapterCount: 1,
+      tailscaleDriverReady: true,
+      processElevated: true,
+      prismlineServiceRunning: false
+    },
     lastError: null
   }
+}
+
+let mockNicMetrics: NicMetricsSnapshot = {
+  elevated: true,
+  serviceAvailable: false,
+  items: [
+    {
+      ifIndex: 12,
+      alias: '以太网',
+      description: 'Realtek Gaming GbE Family Controller',
+      isPhysical: true,
+      connected: true,
+      ipv4: '192.0.2.15',
+      ipv6: null,
+      linkSpeedMbps: 1000,
+      hasIpv4: true,
+      ipv4Metric: 25,
+      ipv4Automatic: true,
+      hasIpv6: true,
+      ipv6Metric: 25,
+      ipv6Automatic: true
+    },
+    {
+      ifIndex: 7,
+      alias: 'WLAN',
+      description: 'Intel(R) Wi-Fi 6 AX201',
+      isPhysical: true,
+      connected: true,
+      ipv4: '198.51.100.42',
+      ipv6: null,
+      linkSpeedMbps: 1201,
+      hasIpv4: true,
+      ipv4Metric: 35,
+      ipv4Automatic: true,
+      hasIpv6: true,
+      ipv6Metric: 35,
+      ipv6Automatic: true
+    },
+    {
+      ifIndex: 21,
+      alias: 'et_mesh0',
+      description: 'Wintun Userspace Tunnel',
+      isPhysical: false,
+      connected: true,
+      ipv4: '10.144.144.2',
+      ipv6: null,
+      linkSpeedMbps: 100000,
+      hasIpv4: true,
+      ipv4Metric: 5,
+      ipv4Automatic: false,
+      hasIpv6: true,
+      ipv6Metric: 5,
+      ipv6Automatic: false
+    }
+  ]
 }
 
 let mockLinkAggConfig: LinkAggregationConfig = {
@@ -3404,6 +4181,23 @@ let mockNodeMonitor: NodeMonitorSnapshot = {
   updatedAtMs: 0
 }
 
+let mockCustomAppIconDataUrl: string | null = null
+let mockLocalBackups: LocalBackupEntry[] = [
+  {
+    fileName: 'prismline-backup-20261224-100000.json',
+    path: 'C:\\Users\\Demo\\AppData\\Local\\Prismline\\backups\\prismline-backup-20261224-100000.json',
+    sizeBytes: 18_240,
+    modifiedAt: new Date(Date.now() - 3600_000).toISOString()
+  }
+]
+const mockWebDavEntries: WebDavBackupEntry[] = [
+  {
+    fileName: 'prismline-backup-20261224-093000.json',
+    sizeBytes: 19_420,
+    modifiedAt: new Date(Date.now() - 7200_000).toISOString()
+  }
+]
+
 let mockWindowMaximized = false
 
 let mockProxyPool: ProxyPoolConfig = {
@@ -3416,6 +4210,189 @@ let mockProxyPool: ProxyPoolConfig = {
   maxRiskScore: 65,
   autoDisableHighRisk: false,
   entries: []
+}
+
+let mockCustomNodes: CustomProxyNodeView[] = []
+
+const mockAppProxySyncState: {
+  autoSyncOnPortChange: boolean
+  managedApps: Record<string, boolean>
+  disabledEntryIds: Set<string>
+  entries: Array<{
+    id: string
+    appId: string
+    label: string
+    displayPath: string
+    format: string
+    detectedPort: number | null
+    isCustomExternal?: boolean
+  }>
+} = {
+  autoSyncOnPortChange: true,
+  managedApps: { antigravity: false, t3code: false, codex: false, opencode: false, gemini: false },
+  disabledEntryIds: new Set<string>(),
+  entries: [
+    {
+      id: 'antigravity-powertools',
+      appId: 'antigravity',
+      label: 'AGY Powertools settings.json',
+      displayPath: '%USERPROFILE%\\.gemini\\antigravity\\plugin_data\\agy-powertools\\settings.json',
+      format: 'json',
+      detectedPort: 17890
+    },
+    {
+      id: 't3code-toolkit-json',
+      appId: 't3code',
+      label: 'Toolkit t3code-proxy.json',
+      displayPath: '%LOCALAPPDATA%\\AntigravityToolkit\\t3code-proxy.json',
+      format: 'json',
+      detectedPort: 17890
+    },
+    {
+      id: 'codex-env',
+      appId: 'codex',
+      label: '.codex\\.env',
+      displayPath: '%USERPROFILE%\\.codex\\.env',
+      format: 'env',
+      detectedPort: 17890
+    },
+    {
+      id: 'opencode-service',
+      appId: 'opencode',
+      label: 'OpenCode service.json',
+      displayPath: '%USERPROFILE%\\.config\\opencode\\service.json',
+      format: 'json',
+      detectedPort: 17890
+    },
+    {
+      id: 'gemini-toolkit-json',
+      appId: 'gemini',
+      label: 'Toolkit gemini-proxy.json',
+      displayPath: '%LOCALAPPDATA%\\AntigravityToolkit\\gemini-proxy.json',
+      format: 'json',
+      detectedPort: null,
+      isCustomExternal: true
+    }
+  ]
+}
+
+function buildMockAppProxySyncSnapshot(): AppProxySyncSnapshot {
+  const targetPort = mockSettings.mixedPort
+  const defs: Array<{
+    appId: string
+    appLabel: string
+    match: string[]
+    isCustom?: boolean
+    customEntryId?: string
+  }> = [
+    { appId: 'antigravity', appLabel: 'Antigravity', match: ['antigravity.exe', 'agy.exe'] },
+    { appId: 't3code', appLabel: 'T3 Code', match: ['t3 code.exe', 't3code.exe', 't3.exe'] },
+    { appId: 'codex', appLabel: 'Codex', match: ['codex.exe'] },
+    { appId: 'opencode', appLabel: 'OpenCode', match: ['opencode.exe'] },
+    { appId: 'gemini', appLabel: 'Gemini', match: ['gemini.exe'] }
+  ]
+  for (const e of mockAppProxySyncState.entries) {
+    if (e.appId.startsWith('custom-') && !defs.some((d) => d.appId === e.appId)) {
+      defs.push({
+        appId: e.appId,
+        appLabel: e.label,
+        match: [],
+        isCustom: true,
+        customEntryId: e.id.replace(/^custom-/, '')
+      })
+    }
+  }
+  const apps = defs.map((def) => {
+    const appManaged = Boolean(mockAppProxySyncState.managedApps[def.appId])
+    const entries = mockAppProxySyncState.entries
+      .filter((e) => e.appId === def.appId)
+      .map((e) => {
+        const entryManaged = appManaged && !mockAppProxySyncState.disabledEntryIds.has(e.id)
+        let state: AppProxySyncSnapshot['apps'][number]['entries'][number]['state'] = 'synced'
+        if (e.isCustomExternal) state = 'custom_external'
+        else if (e.detectedPort !== targetPort) state = 'drifted'
+        else if (!entryManaged) state = 'unmanaged'
+        return {
+          id: e.id,
+          appId: e.appId,
+          label: e.label,
+          displayPath: e.displayPath,
+          format: e.format,
+          exists: true,
+          managed: entryManaged,
+          state,
+          detectedPort: e.detectedPort,
+          targetPort,
+          lastBackupPath: null,
+          lastError: null
+        }
+      })
+    const matched = mockAppRules.filter(
+      (r) =>
+        r.enabled &&
+        def.match.includes((r.exePath?.split(/[\\/]/).pop() || r.matchValue).toLowerCase())
+    )
+    const verifiedHits = matched.reduce((acc, r) => acc + r.verifiedHits, 0)
+    const proxySyncState: AppProxySyncSnapshot['apps'][number]['proxySyncState'] = entries.some(
+      (e) => e.state === 'drifted'
+    )
+      ? 'drifted'
+      : !appManaged && entries.some((e) => e.state !== 'custom_external')
+        ? 'unmanaged'
+        : entries.some((e) => e.state === 'custom_external') &&
+            !entries.some((e) => e.state === 'synced')
+          ? 'custom_external'
+          : entries.some((e) => e.state === 'synced')
+            ? 'synced'
+            : 'missing'
+    return {
+      appId: def.appId,
+      appLabel: def.appLabel,
+      managed: appManaged,
+      ruleConfigured: matched.length > 0,
+      matchedRuleIds: matched.map((r) => r.id),
+      isCustom: def.isCustom,
+      customEntryId: def.customEntryId,
+      proxySyncState,
+      trafficHit: verifiedHits > 0,
+      verifiedHits,
+      activeConnections: 0,
+      processStatus: {
+        state: 'not_running' as const,
+        pids: [],
+        stalePorts: [],
+        detail: '进程未运行'
+      },
+      entries
+    }
+  })
+  const drifted = apps.filter((a) => a.proxySyncState === 'drifted').map((a) => a.appLabel)
+  return {
+    effectivePort: targetPort,
+    autoSyncOnPortChange: mockAppProxySyncState.autoSyncOnPortChange,
+    startupDriftDetected: drifted.length > 0,
+    startupDriftSummary:
+      drifted.length > 0
+        ? `启动检测：${drifted.join('、')} 的代理配置端口与当前内核端口 :${targetPort} 不一致`
+        : null,
+    apps,
+    lastError: null
+  }
+}
+
+export function resetMockAppProxySyncForTests(): void {
+  mockAppProxySyncState.autoSyncOnPortChange = true
+  mockAppProxySyncState.managedApps = {
+    antigravity: false,
+    t3code: false,
+    codex: false,
+    opencode: false,
+    gemini: false
+  }
+  mockAppProxySyncState.disabledEntryIds = new Set<string>()
+  for (const e of mockAppProxySyncState.entries) {
+    e.detectedPort = e.isCustomExternal ? null : 17890
+  }
 }
 
 export function resetMockTrafficStatsForTests(): void {

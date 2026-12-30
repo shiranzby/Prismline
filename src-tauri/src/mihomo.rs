@@ -21,12 +21,33 @@ const MAX_LOG_LINES: usize = 1000;
 const STARTUP_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const STARTUP_PROBE_INTERVAL: Duration = Duration::from_millis(100);
 
+#[derive(Debug, Clone)]
+pub struct LogRuntimeConfig {
+    pub base_dir: PathBuf,
+    pub max_lines: usize,
+    pub rotate_max_mb: u32,
+    pub rotate_max_files: usize,
+}
+
+impl Default for LogRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            base_dir: crate::storage::app_data_dir(),
+            max_lines: MAX_LOG_LINES,
+            rotate_max_mb: 5,
+            rotate_max_files: 5,
+        }
+    }
+}
+
 pub struct MihomoManager {
     pub child: Mutex<Option<Child>>,
     pub last_error: Mutex<Option<String>>,
     pub version: Mutex<Option<String>>,
     pub started_at_ms: Mutex<Option<i64>>,
     pub log_buffer: Arc<Mutex<Vec<String>>>,
+    pub log_config: Arc<std::sync::RwLock<LogRuntimeConfig>>,
+    pub disk_log_lines: Arc<std::sync::atomic::AtomicUsize>,
     pub http_client: Client,
     pub apply_lock: tokio::sync::Mutex<()>,
 }
@@ -46,6 +67,8 @@ impl Default for MihomoManager {
             version: Mutex::new(None),
             started_at_ms: Mutex::new(None),
             log_buffer: Arc::new(Mutex::new(Vec::new())),
+            log_config: Arc::new(std::sync::RwLock::new(LogRuntimeConfig::default())),
+            disk_log_lines: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             http_client,
             apply_lock: tokio::sync::Mutex::new(()),
         }
@@ -102,16 +125,73 @@ pub fn encode_path_segment(segment: &str) -> String {
     out
 }
 
-fn push_log_to_buffer(buf: &Arc<Mutex<Vec<String>>>, line: String) {
+static DISK_LOG_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+
+fn push_log_to_buffer(
+    buf: &Arc<Mutex<Vec<String>>>,
+    cfg: &Arc<std::sync::RwLock<LogRuntimeConfig>>,
+    disk_lines: &Arc<std::sync::atomic::AtomicUsize>,
+    line: String,
+    write_disk: bool,
+) {
     let cleaned = line.trim_end_matches(['\r', '\n']).to_string();
     if cleaned.is_empty() {
         return;
     }
+    let snapshot = cfg
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let max_lines = snapshot.max_lines.clamp(100, 50_000);
     if let Ok(mut logs) = buf.lock() {
-        logs.push(cleaned);
-        if logs.len() > MAX_LOG_LINES {
-            let overflow = logs.len() - MAX_LOG_LINES;
+        logs.push(cleaned.clone());
+        if logs.len() > max_lines {
+            let overflow = logs.len() - max_lines;
             logs.drain(0..overflow);
+        }
+    }
+    if write_disk {
+        let _guard = DISK_LOG_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let logs_dir = snapshot.base_dir.join("logs");
+        if crate::service_ipc::has_reparse_point_in_ancestry(&snapshot.base_dir)
+            || crate::service_ipc::has_reparse_point_in_ancestry(&logs_dir)
+        {
+            return;
+        }
+        if !logs_dir.exists() && fs::create_dir_all(&logs_dir).is_err() {
+            return;
+        }
+        let max_bytes = (snapshot.rotate_max_mb.clamp(1, 100) as u64) * 1024 * 1024;
+        let max_disk_lines = max_lines.saturating_mul(20).max(20_000);
+        let cur_lines = disk_lines.load(std::sync::atomic::Ordering::Relaxed);
+        if cur_lines >= max_disk_lines {
+            crate::startup::force_rotate_log(
+                &snapshot.base_dir,
+                "mihomo.log",
+                "mihomo",
+                snapshot.rotate_max_files,
+            );
+            disk_lines.store(0, std::sync::atomic::Ordering::Relaxed);
+        } else if cur_lines == 0 || cur_lines % 64 == 0 {
+            if crate::startup::rotate_log_if_needed(
+                &snapshot.base_dir,
+                "mihomo.log",
+                "mihomo",
+                max_bytes,
+                snapshot.rotate_max_files,
+            ) {
+                disk_lines.store(0, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let p = logs_dir.join("mihomo.log");
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&p) {
+            use std::io::Write;
+            if writeln!(f, "{}", cleaned).is_ok() {
+                disk_lines.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         }
     }
 }
@@ -119,6 +199,8 @@ fn push_log_to_buffer(buf: &Arc<Mutex<Vec<String>>>, line: String) {
 fn spawn_log_reader<R: Read + Send + 'static>(
     reader: R,
     buf: Arc<Mutex<Vec<String>>>,
+    cfg: Arc<std::sync::RwLock<LogRuntimeConfig>>,
+    disk_lines: Arc<std::sync::atomic::AtomicUsize>,
     is_stderr: bool,
 ) {
     std::thread::spawn(move || {
@@ -138,10 +220,16 @@ fn spawn_log_reader<R: Read + Send + 'static>(
                     } else {
                         text
                     };
-                    push_log_to_buffer(&buf, line);
+                    push_log_to_buffer(&buf, &cfg, &disk_lines, line, true);
                 }
                 Err(e) => {
-                    push_log_to_buffer(&buf, format!("[Prismline] 读取内核输出流失败: {}", e));
+                    push_log_to_buffer(
+                        &buf,
+                        &cfg,
+                        &disk_lines,
+                        format!("[Prismline] 读取内核输出流失败: {}", e),
+                        true,
+                    );
                     break;
                 }
             }
@@ -150,8 +238,24 @@ fn spawn_log_reader<R: Read + Send + 'static>(
 }
 
 impl MihomoManager {
+    pub fn set_log_runtime_config(&self, base_dir: PathBuf, settings: &AppSettings) {
+        let max_lines = settings.log_max_lines.clamp(100, 50_000);
+        if let Ok(mut g) = self.log_config.write() {
+            g.base_dir = base_dir;
+            g.max_lines = max_lines;
+            g.rotate_max_mb = settings.log_rotate_max_mb.clamp(1, 100);
+            g.rotate_max_files = settings.log_rotate_max_files.clamp(1, 50);
+        }
+        if let Ok(mut logs) = self.log_buffer.lock() {
+            if logs.len() > max_lines {
+                let overflow = logs.len() - max_lines;
+                logs.drain(0..overflow);
+            }
+        }
+    }
+
     pub fn push_log(&self, line: String) {
-        push_log_to_buffer(&self.log_buffer, line);
+        push_log_to_buffer(&self.log_buffer, &self.log_config, &self.disk_log_lines, line, false);
     }
 
     pub fn resolve_binary(base: &Path, configured: Option<&str>) -> Option<PathBuf> {
@@ -436,11 +540,24 @@ impl MihomoManager {
         };
         crate::startup::assign_child_to_kill_on_close_job(&child);
 
+        self.set_log_runtime_config(base.to_path_buf(), settings);
         if let Some(stdout) = child.stdout.take() {
-            spawn_log_reader(stdout, Arc::clone(&self.log_buffer), false);
+            spawn_log_reader(
+                stdout,
+                Arc::clone(&self.log_buffer),
+                Arc::clone(&self.log_config),
+                Arc::clone(&self.disk_log_lines),
+                false,
+            );
         }
         if let Some(stderr) = child.stderr.take() {
-            spawn_log_reader(stderr, Arc::clone(&self.log_buffer), true);
+            spawn_log_reader(
+                stderr,
+                Arc::clone(&self.log_buffer),
+                Arc::clone(&self.log_config),
+                Arc::clone(&self.disk_log_lines),
+                true,
+            );
         }
 
         let pid = child.id();
@@ -2203,6 +2320,131 @@ async fn fetch_authoritative_mihomo_sha256(
         .ok_or_else(|| format!("校验文件中未找到 {} 的 SHA256 记录", asset_name))
 }
 
+pub async fn stage_and_verify_mihomo_with_settings(
+    base: &Path,
+    download_url: &str,
+    asset_name: &str,
+    expected_sha256: Option<&str>,
+    checksum_url: Option<&str>,
+    settings: &AppSettings,
+    core_running: bool,
+    prefer_proxy: Option<bool>,
+) -> Result<StagedMihomoUpdate, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    const MAX_DOWNLOAD_BYTES: usize = 128 * 1024 * 1024;
+
+    if !asset_name.to_ascii_lowercase().ends_with(".zip")
+        || asset_name.contains('/')
+        || asset_name.contains('\\')
+        || asset_name.contains("..")
+        || asset_name.contains('\0')
+        || asset_name.contains('*')
+        || asset_name.contains('?')
+        || asset_name.contains('[')
+        || asset_name.contains(']')
+        || asset_name.starts_with('-')
+    {
+        return Err("仅允许从官方 Release 下载合法的 .zip 内核压缩包".to_string());
+    }
+    let (tag, url_file) = parse_github_release_download_url(download_url, "MetaCubeX/mihomo")?;
+    if url_file != asset_name {
+        return Err("下载地址文件名与目标资产名称不一致".to_string());
+    }
+    let caller_hash = match expected_sha256.filter(|s| !s.trim().is_empty()) {
+        Some(h) => Some(validate_hex_sha256(h)?),
+        None => None,
+    };
+    let proxy_opt = if prefer_proxy.unwrap_or(core_running) && core_running {
+        Some(settings.mixed_port)
+    } else {
+        None
+    };
+    let client = build_github_client(120, proxy_opt)?;
+    let want_hash = fetch_authoritative_mihomo_sha256(&client, &tag, asset_name, checksum_url)
+        .await
+        .map_err(|e| format!("获取 GitHub 官方 SHA256 校验摘要失败（出于安全考虑，拒绝从第三方镜像获取校验文件）: {}", e))?;
+    if let Some(ch) = caller_hash {
+        if ch != want_hash {
+            return Err("请求附带的 SHA256 与 GitHub 官方 Release 摘要不一致".to_string());
+        }
+    }
+
+    let dl_attempts = crate::github_mirror::build_candidate_attempts(
+        download_url,
+        settings,
+        core_running,
+        prefer_proxy,
+    );
+    let (bytes, _used_channel) = crate::github_mirror::fetch_capped_with_attempts(
+        &dl_attempts,
+        MAX_DOWNLOAD_BYTES,
+        120,
+        None,
+        "Mihomo 内核压缩包",
+    )
+    .await?;
+
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let got_hash: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect();
+    if got_hash != want_hash {
+        return Err(format!(
+            "SHA256 校验不匹配，已放弃安装（期望 {}，实际 {}）",
+            want_hash, got_hash
+        ));
+    }
+
+    let bin_dir = base.join("bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| format!("创建内核目录失败: {}", e))?;
+    if crate::service_ipc::has_reparse_point_in_ancestry(&bin_dir) {
+        return Err("内核目录包含符号链接或重解析点".to_string());
+    }
+    let stage_dir = bin_dir.join(format!(".staging-{}", uuid::Uuid::new_v4().simple()));
+    fs::create_dir_all(&stage_dir).map_err(|e| format!("创建暂存目录失败: {}", e))?;
+    struct StageCleanup(Option<PathBuf>);
+    impl Drop for StageCleanup {
+        fn drop(&mut self) {
+            if let Some(dir) = self.0.take() {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+    let mut cleanup = StageCleanup(Some(stage_dir.clone()));
+
+    let dl_path = stage_dir.join("download.zip");
+    let mut dl_file = fs::File::create(&dl_path).map_err(|e| format!("创建暂存文件失败: {}", e))?;
+    dl_file
+        .write_all(&bytes)
+        .map_err(|e| format!("写入暂存文件失败: {}", e))?;
+    dl_file.flush().map_err(|e| format!("刷新暂存文件失败: {}", e))?;
+    drop(dl_file);
+
+    let entry_name = inspect_zip_file_single_exe(&dl_path, MAX_DOWNLOAD_BYTES as u64)?;
+    let tar_bin = crate::service_ipc::system32_exe_path("tar.exe");
+    let mut tcmd = Command::new(tar_bin);
+    tcmd.arg("-xf")
+        .arg(&dl_path)
+        .arg("-C")
+        .arg(&stage_dir)
+        .arg("--")
+        .arg(&entry_name);
+    let _ = run_command_with_timeout(tcmd, Duration::from_secs(30), "tar.exe 解压内核")?;
+
+    let staged_exe = stage_dir.join(&entry_name);
+    let version_line = verify_staged_mihomo_binary(base, &staged_exe)?;
+    let owned_dir = cleanup.0.take().unwrap_or(stage_dir);
+    Ok(StagedMihomoUpdate {
+        _stage_dir: owned_dir,
+        staged_exe,
+        version_line,
+    })
+}
+
 pub async fn stage_and_verify_mihomo(
     base: &Path,
     download_url: &str,
@@ -2350,22 +2592,27 @@ pub async fn download_and_verify_mihomo(
     Ok(staged.version_line.clone())
 }
 
-pub async fn check_latest_app_release(
+pub async fn check_latest_app_release_with_settings(
     current_version: &str,
-    proxy_port: Option<u16>,
+    settings: &AppSettings,
+    core_running: bool,
+    prefer_proxy: Option<bool>,
 ) -> Result<CoreReleaseCheck, String> {
     const MAX_RELEASE_JSON_BYTES: usize = 2 * 1024 * 1024;
-    let client = build_github_client(10, proxy_port)?;
-    let resp = client
-        .get("https://api.github.com/repos/shiranzby/Prismline/releases/latest")
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|_| "检查 Prismline 应用更新失败".to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("GitHub Releases API 返回状态 {}", resp.status()));
-    }
-    let body = read_capped_response_bytes(resp, MAX_RELEASE_JSON_BYTES, "应用更新响应体").await?;
+    let attempts = crate::github_mirror::build_candidate_attempts(
+        "https://api.github.com/repos/shiranzby/Prismline/releases/latest",
+        settings,
+        core_running,
+        prefer_proxy,
+    );
+    let (body, _used) = crate::github_mirror::fetch_capped_with_attempts(
+        &attempts,
+        MAX_RELEASE_JSON_BYTES,
+        10,
+        Some("application/vnd.github+json"),
+        "应用更新响应体",
+    )
+    .await?;
     let json: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|_| "解析应用更新响应 JSON 失败".to_string())?;
     let latest_version = json
@@ -2399,10 +2646,26 @@ pub async fn check_latest_app_release(
     })
 }
 
-pub async fn check_latest_mihomo_release(
+pub async fn check_latest_app_release(
+    current_version: &str,
+    proxy_port: Option<u16>,
+) -> Result<CoreReleaseCheck, String> {
+    let mut s = AppSettings::default();
+    if let Some(p) = proxy_port {
+        s.mixed_port = p;
+        s.github_mirror_mode = "proxy_only".to_string();
+    } else {
+        s.github_mirror_mode = "direct".to_string();
+    }
+    check_latest_app_release_with_settings(current_version, &s, proxy_port.is_some(), proxy_port.map(|_| true)).await
+}
+
+pub async fn check_latest_mihomo_release_with_settings(
     current_version: Option<String>,
     channel: &str,
-    proxy_port: Option<u16>,
+    settings: &AppSettings,
+    core_running: bool,
+    prefer_proxy: Option<bool>,
 ) -> Result<CoreReleaseCheck, String> {
     const MAX_RELEASE_JSON_BYTES: usize = 2 * 1024 * 1024;
     let is_alpha = channel.trim().eq_ignore_ascii_case("alpha");
@@ -2411,66 +2674,45 @@ pub async fn check_latest_mihomo_release(
     } else {
         "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
     };
-    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 4 {
-            return attempt.error("重定向次数过多");
-        }
-        if is_allowed_github_release_url(attempt.url().as_str()) {
-            attempt.follow()
-        } else {
-            attempt.error("已阻止非 GitHub HTTPS 重定向")
-        }
-    });
-    let mut builder = Client::builder()
-        .timeout(Duration::from_secs(10))
-        .redirect(redirect_policy)
-        .user_agent("Prismline");
-    if let Some(port) = proxy_port {
-        if port < 1024 {
-            return Err("版本检查代理端口无效（需位于 1024 - 65535）".to_string());
-        }
-        let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{}", port))
-            .map_err(|e| format!("配置版本检查代理失败: {}", e))?;
-        builder = builder.proxy(proxy);
-    } else {
-        builder = builder.no_proxy();
-    }
-    let client = builder
-        .build()
-        .map_err(|e| format!("创建版本检查客户端失败: {}", e))?;
-    let resp = client
-        .get(api_url)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                "检查 Mihomo 更新超时，请重试或开启「走代理检查」".to_string()
-            } else {
-                "请求 GitHub Release 接口失败，请检查网络或开启「走代理检查」".to_string()
-            }
-        })?;
-    if !resp.status().is_success() {
-        return Err(format!("GitHub Release 接口返回 HTTP {}", resp.status()));
-    }
-    if resp.content_length().is_some_and(|len| len > MAX_RELEASE_JSON_BYTES as u64) {
-        return Err("GitHub Release 响应体过大，已拒绝解析".to_string());
-    }
-    let mut resp = resp;
-    let mut body: Vec<u8> = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|_| "读取 GitHub Release 响应体失败".to_string())?
-    {
-        if body.len().saturating_add(chunk.len()) > MAX_RELEASE_JSON_BYTES {
-            return Err("GitHub Release 响应体超出安全上限".to_string());
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let attempts = crate::github_mirror::build_candidate_attempts(
+        api_url,
+        settings,
+        core_running,
+        prefer_proxy,
+    );
+    let (body, _used) = crate::github_mirror::fetch_capped_with_attempts(
+        &attempts,
+        MAX_RELEASE_JSON_BYTES,
+        10,
+        Some("application/vnd.github+json"),
+        "Mihomo Release 响应体",
+    )
+    .await?;
     let json: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|_| "解析 GitHub Release 响应失败".to_string())?;
     parse_mihomo_release_json(&json, current_version, if is_alpha { "alpha" } else { "stable" })
+}
+
+pub async fn check_latest_mihomo_release(
+    current_version: Option<String>,
+    channel: &str,
+    proxy_port: Option<u16>,
+) -> Result<CoreReleaseCheck, String> {
+    let mut s = AppSettings::default();
+    if let Some(p) = proxy_port {
+        s.mixed_port = p;
+        s.github_mirror_mode = "proxy_only".to_string();
+    } else {
+        s.github_mirror_mode = "direct".to_string();
+    }
+    check_latest_mihomo_release_with_settings(
+        current_version,
+        channel,
+        &s,
+        proxy_port.is_some(),
+        proxy_port.map(|_| true),
+    )
+    .await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

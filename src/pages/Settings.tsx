@@ -2,20 +2,25 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  Cloud,
   Code2,
   Copy,
-  Cpu,
+  Download,
   Eye,
   EyeOff,
   FolderOpen,
+  Info,
   Keyboard,
   LayoutGrid,
+  MonitorUp,
   Network,
   Palette,
   Plus,
   RefreshCw,
   RotateCcw,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
   Type,
@@ -23,7 +28,16 @@ import {
   X
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BackupSyncPanel } from '../components/BackupSyncPanel'
 import { CodeEditor } from '../components/CodeEditor'
+import { PageSectionHost } from '../components/PageSectionHost'
+import { StartupPrivilegeCard } from '../components/StartupPrivilegeCard'
+import {
+  FloatingHudSettingsCard,
+  SidebarStatusFieldsCard,
+  TrayMenuStatusCard
+} from '../components/TrayHudSettingsPanel'
+import { UpdateCenterPanel } from '../components/UpdateCenterPanel'
 import {
   WORKSPACE_PRESETS,
   exportWorkspacePresetJson,
@@ -36,7 +50,7 @@ import { OnboardingModal } from '../components/OnboardingModal'
 import { RangeSlider } from '../components/RangeSlider'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ToggleSwitch } from '../components/ToggleSwitch'
-import { api, isTauriEnv } from '../services/api'
+import { api } from '../services/api'
 import { unloadCustomFontCache } from '../services/fontManager'
 import { useAppStore } from '../store/useAppStore'
 import pkgMeta from '../../package.json'
@@ -53,6 +67,7 @@ import {
   type NavPage,
   type PacScriptPreview,
   type ServiceStatusSnapshot,
+  type StartupPrivilegeSnapshot,
   type UrlSchemeStatus,
   type SystemProxyMode
 } from '../types/sparklex'
@@ -137,6 +152,8 @@ const TOOLBOX_WIDGET_LABELS: Array<{ id: string; label: string }> = [
   { id: 'env_audit', label: '网络基线体检与快照自愈' },
   { id: 'exit_matrix', label: '真实出口与双通道连通矩阵' },
   { id: 'dns_latency', label: 'DNS 劫持与三轮 TTFB 测速' },
+  { id: 'route_trace', label: '来回程路由追踪与线路识别' },
+  { id: 'bandwidth_speedtest', label: '真实吞吐带宽测速' },
   { id: 'deep_probes', label: '六维并发深层协议探测' },
   { id: 'terminal_proxy', label: '终端代理配置' },
   { id: 'kernel_maintenance', label: '内核缓存与数据目录维护' }
@@ -297,13 +314,58 @@ function validatePacPort(
   return { port: n, error: null }
 }
 
-type SettingsTab = 'appearance' | 'customization' | 'proxy_core' | 'network_dns'
+type SettingsTab = 'general' | 'proxy_net' | 'tray_hud' | 'core_update' | 'backup_sync' | 'about'
+
+function mapSettingsTabIntent(intent: string | null): SettingsTab | null {
+  if (!intent) return null
+  if (intent === 'general' || intent === 'appearance' || intent === 'customization') return 'general'
+  if (intent === 'proxy_net' || intent === 'proxy_core' || intent === 'network_dns') return 'proxy_net'
+  if (intent === 'tray_hud') return 'tray_hud'
+  if (intent === 'core_update') return 'core_update'
+  if (intent === 'backup_sync') return 'backup_sync'
+  if (intent === 'about') return 'about'
+  return null
+}
+
+const GENERAL_SECTION_DEFS = [
+  { id: 'workspace_presets', label: '工作区与外观预设', estimatedHeight: 165 },
+  { id: 'brand_accent', label: '主题强调色与品牌图标', estimatedHeight: 270 },
+  { id: 'sidebar_style', label: '侧边栏样式与状态卡', estimatedHeight: 210 },
+  { id: 'custom_fonts', label: '本地字体导入与管理', estimatedHeight: 190 },
+  { id: 'font_scale', label: '界面字体与排版', estimatedHeight: 370 },
+  { id: 'wallpaper_glass', label: '背景壁纸与毛玻璃', estimatedHeight: 420 },
+  { id: 'nav_order', label: '侧边栏导航排序与显隐', estimatedHeight: 450 },
+  { id: 'page_module_switches', label: '页面模块显示开关', estimatedHeight: 340 },
+  { id: 'proxy_card_layout', label: '代理卡片排版与测速参数', estimatedHeight: 280 },
+  { id: 'custom_css_editor', label: '自定义 CSS 样式注入', estimatedHeight: 300 }
+]
+
+const PROXY_NET_SECTION_DEFS = [
+  { id: 'ports_security', label: '端口与控制器安全', estimatedHeight: 240 },
+  { id: 'sysproxy_pac', label: '系统代理与 PAC 自动脚本', estimatedHeight: 330 },
+  { id: 'dns_protect', label: 'DNS 模式与防劫持保护', estimatedHeight: 260 },
+  { id: 'tun_config', label: 'TUN 虚拟网卡参数', estimatedHeight: 250 },
+  { id: 'lan_bypass', label: '直连旁路内网白名单', estimatedHeight: 250 },
+  { id: 'engine_kernel', label: '分流引擎与 Mihomo 内核', estimatedHeight: 300 },
+  { id: 'prismline_service', label: '系统服务与特权诊断', estimatedHeight: 240 },
+  { id: 'portable_scheme', label: '便携模式与协议关联', estimatedHeight: 210 }
+]
+
+const TRAY_HUD_SECTION_DEFS = [
+  { id: 'lifecycle', label: '提权管理、开机自启与静默启动', estimatedHeight: 520 },
+  { id: 'tray_menu_status', label: '系统托盘菜单与动态状态图标', estimatedHeight: 470 },
+  { id: 'floating_hud', label: '桌面悬浮窗 (HUD) 定制', estimatedHeight: 470 },
+  { id: 'sidebar_status_fields', label: '侧边栏左下角状态卡字段', estimatedHeight: 170 },
+  { id: 'hotkeys', label: '全局快捷键', estimatedHeight: 320 }
+]
 
 export function SettingsPage() {
   const {
     settings,
     coreStatus,
     profiles,
+    customAppIconUrl,
+    refreshCustomAppIcon,
     setPage,
     consumeSettingsTabIntent,
     settingsTabIntent,
@@ -319,9 +381,9 @@ export function SettingsPage() {
     () => normalizeAdvancedCustomization(settings?.advanced),
     [settings?.advanced]
   )
-  const [tab, setTab] = useState<SettingsTab>('appearance')
+  const [tab, setTab] = useState<SettingsTab>('general')
+  const [iconBusy, setIconBusy] = useState(false)
   const mountedRef = useRef(true)
-  const updateCheckSeqRef = useRef(0)
   const pacPreviewSeqRef = useRef(0)
 
   useEffect(() => {
@@ -333,8 +395,9 @@ export function SettingsPage() {
 
   useEffect(() => {
     if (!settingsTabIntent) return
-    const nextTab = consumeSettingsTabIntent()
-    if (nextTab) setTab(nextTab)
+    const raw = consumeSettingsTabIntent()
+    const mapped = mapSettingsTabIntent(raw)
+    if (mapped) setTab(mapped)
   }, [settingsTabIntent, consumeSettingsTabIntent])
 
   const [brandNameDraft, setBrandNameDraft] = useState(settings?.brandName ?? '')
@@ -391,29 +454,27 @@ export function SettingsPage() {
   const [shellOpacityDraft, setShellOpacityDraft] = useState(adv.shellOpacityPct)
   const [tunMtuDraft, setTunMtuDraft] = useState(String(adv.tunMtu))
   const [lanTargetDraft, setLanTargetDraft] = useState('')
-  const [webdavUrlDraft, setWebdavUrlDraft] = useState(
-    settings?.webdav?.url || 'https://dav.jianguoyun.com/dav/'
-  )
-  const [webdavDirDraft, setWebdavDirDraft] = useState(settings?.webdav?.backupPath || 'Prismline')
-  const [webdavUserDraft, setWebdavUserDraft] = useState(settings?.webdav?.username || '')
-  const [webdavPassDraft, setWebdavPassDraft] = useState(settings?.webdav?.password || '')
-  const [webdavBackups, setWebdavBackups] = useState<string[]>([])
-  const [backupBusy, setBackupBusy] = useState<string | null>(null)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
   const [onboardingOpen, setOnboardingOpen] = useState(false)
-  const [updateChannel, setUpdateChannel] = useState<'stable' | 'alpha'>('stable')
-  const [updateUseProxy, setUpdateUseProxy] = useState(false)
-  const [checkingUpdate, setCheckingUpdate] = useState(false)
-  const [releaseCheck, setReleaseCheck] = useState<CoreReleaseCheck | null>(null)
-  const [updatingCore, setUpdatingCore] = useState(false)
-  const [coreUpdateMsg, setCoreUpdateMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [privSnap, setPrivSnap] = useState<StartupPrivilegeSnapshot | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    void api
+      .getStartupPrivilegeSnapshot()
+      .then((snap) => {
+        if (!cancelled) setPrivSnap(snap)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [tab, settings?.launchAtLogin, settings?.launchAtLoginElevated, settings?.silentAutostart])
+  const [aboutUseProxy, setAboutUseProxy] = useState(false)
   const [appReleaseCheck, setAppReleaseCheck] = useState<CoreReleaseCheck | null>(null)
   const [checkingAppRelease, setCheckingAppRelease] = useState(false)
   const [appReleaseErr, setAppReleaseErr] = useState<string | null>(null)
-  const [releaseCheckErr, setReleaseCheckErr] = useState<string | null>(null)
-  const [webdavRestoreTarget, setWebdavRestoreTarget] = useState<string | null>(null)
-  const [backupJsonDraft, setBackupJsonDraft] = useState('')
-  const [showRestoreBox, setShowRestoreBox] = useState(false)
+  const iconFileInputRef = useRef<HTMLInputElement | null>(null)
 
   const focusedFieldRef = useRef<string | null>(null)
   const brandTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -513,18 +574,6 @@ export function SettingsPage() {
     if (cardBlurTimerRef.current === null) setCardBlurDraft(adv.cardBlurPx)
     if (shellOpacityTimerRef.current === null) setShellOpacityDraft(adv.shellOpacityPct)
     if (focusedFieldRef.current !== 'tunMtu') setTunMtuDraft(String(adv.tunMtu))
-    if (focusedFieldRef.current !== 'webdavUrl') {
-      setWebdavUrlDraft(settings.webdav?.url || 'https://dav.jianguoyun.com/dav/')
-    }
-    if (focusedFieldRef.current !== 'webdavDir') {
-      setWebdavDirDraft(settings.webdav?.backupPath || 'Prismline')
-    }
-    if (focusedFieldRef.current !== 'webdavUser') {
-      setWebdavUserDraft(settings.webdav?.username || '')
-    }
-    if (focusedFieldRef.current !== 'webdavPass') {
-      setWebdavPassDraft(settings.webdav?.password || '')
-    }
   }, [settings, adv.customCss, adv.accentColor, adv.uiScalePct, adv.fontScalePct, adv.sidebarWidth, adv.wallpaperOpacityPct, adv.wallpaperBlurPx, adv.cardOpacityPct, adv.cardBlurPx, adv.shellOpacityPct, adv.tunMtu])
 
   useEffect(() => {
@@ -679,14 +728,12 @@ export function SettingsPage() {
   }
 
   useEffect(() => {
-    if (tab !== 'proxy_core') {
-      if (recordingHotkey !== null) {
-        setRecordingHotkey(null)
-        setHotkeyErr(null)
-      }
-      if (serviceConfirmMode !== null) {
-        setServiceConfirmMode(null)
-      }
+    if (tab !== 'tray_hud' && recordingHotkey !== null) {
+      setRecordingHotkey(null)
+      setHotkeyErr(null)
+    }
+    if (tab !== 'proxy_net' && serviceConfirmMode !== null) {
+      setServiceConfirmMode(null)
     }
   }, [tab, recordingHotkey, serviceConfirmMode])
 
@@ -704,7 +751,7 @@ export function SettingsPage() {
       if (!mountedRef.current || reqId !== serviceReqSeqRef.current) return
       const msg = String(e)
       setServiceError(msg)
-      if (activeTabRef.current === 'proxy_core') {
+      if (activeTabRef.current === 'proxy_net') {
         notify('err', `读取系统服务状态失败：${msg}`)
       }
     } finally {
@@ -715,12 +762,12 @@ export function SettingsPage() {
   }, [notify])
 
   useEffect(() => {
-    if (tab !== 'proxy_core' || serviceBusyRef.current) return
+    if (tab !== 'proxy_net' || serviceBusyRef.current) return
     void loadServiceStatus()
   }, [tab, loadServiceStatus])
 
   useEffect(() => {
-    if (tab !== 'proxy_core') return
+    if (tab !== 'proxy_net') return
     let cancelled = false
     void api
       .getUrlSchemeStatus()
@@ -782,7 +829,7 @@ export function SettingsPage() {
       if (!mountedRef.current || reqId !== serviceReqSeqRef.current) return
       const msg = String(e)
       setServiceError(msg)
-      if (activeTabRef.current === 'proxy_core') {
+      if (activeTabRef.current === 'proxy_net') {
         notify('err', msg)
       }
     } finally {
@@ -1150,143 +1197,69 @@ export function SettingsPage() {
     }
   }
 
-  const saveWebDavDraft = async () => {
-    const cur = useAppStore.getState().settings?.webdav
-    const nextWebDav = {
-      url: webdavUrlDraft.trim() || 'https://dav.jianguoyun.com/dav/',
-      backupPath: webdavDirDraft.trim() || 'Prismline',
-      username: webdavUserDraft.trim(),
-      password: webdavPassDraft
-    }
-    if (
-      cur &&
-      cur.url === nextWebDav.url &&
-      cur.backupPath === nextWebDav.backupPath &&
-      cur.username === nextWebDav.username &&
-      cur.password === nextWebDav.password
-    ) {
+  const handleImportCustomAppIcon = async (file: File) => {
+    if (file.type !== 'image/png' && !file.name.toLowerCase().endsWith('.png')) {
+      notify('err', '仅支持上传 PNG 格式应用图标')
       return
     }
-    await patchSettings({ webdav: nextWebDav })
-  }
-
-  const handleExportLocalBackup = async () => {
-    setBackupBusy('export')
-    try {
-      if (isTauriEnv()) {
-        const { save } = await import('@tauri-apps/plugin-dialog')
-        const targetPath = await save({
-          defaultPath: `prismline-backup-${new Date().toISOString().slice(0, 10)}.json`,
-          filters: [{ name: 'Prismline Backup JSON', extensions: ['json'] }]
-        })
-        if (!targetPath) return
-        const savedPath = await api.exportLocalBackupToFile(targetPath, false)
-        notify('ok', `备份已保存至 ${savedPath}（已自动脱敏 WebDAV 与代理池密码）`)
-        return
-      }
-      const json = await api.exportLocalBackup(false)
-      const blob = new Blob([json], { type: 'application/json;charset=utf-8' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `prismline-backup-${new Date().toISOString().slice(0, 10)}.json`
-      document.body.appendChild(a)
-      try {
-        a.click()
-      } finally {
-        a.remove()
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-      }
-      notify('ok', '已导出全量配置备份 JSON（已自动脱敏 WebDAV 与代理池密码）')
-    } catch (e) {
-      notify('err', String(e))
-    } finally {
-      setBackupBusy(null)
-    }
-  }
-
-  const handleImportLocalBackupFile = async () => {
-    if (!isTauriEnv()) {
-      setShowRestoreBox(true)
+    if (file.size > 2 * 1024 * 1024) {
+      notify('err', '图标文件不能超过 2 MB')
       return
     }
-    setBackupBusy('import')
+    setIconBusy(true)
     try {
-      const { open } = await import('@tauri-apps/plugin-dialog')
-      const selected = await open({
-        multiple: false,
-        filters: [{ name: 'Prismline Backup JSON', extensions: ['json'] }]
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result || ''))
+        reader.onerror = () => reject(new Error('读取图片失败'))
+        reader.readAsDataURL(file)
       })
-      const filePath = typeof selected === 'string' ? selected : null
-      if (!filePath) return
-      await api.importLocalBackupFromFile(filePath)
-      setShowRestoreBox(false)
-      setBackupJsonDraft('')
-      await useAppStore.getState().bootstrap()
-      notify('ok', '已从本地备份文件恢复并同步刷新（系统代理保持未改动）')
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl
+      // Optional 128x128 canvas preview normalization when supported in browser/webview
+      let finalBase64 = base64
+      try {
+        const img = new Image()
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve()
+          img.onerror = () => reject(new Error('PNG 解码失败'))
+          img.src = dataUrl
+        })
+        const canvas = document.createElement('canvas')
+        canvas.width = 128
+        canvas.height = 128
+        const ctx = canvas.getContext('2d')
+        if (ctx) {
+          ctx.clearRect(0, 0, 128, 128)
+          const ratio = Math.min(128 / img.width, 128 / img.height)
+          const dw = img.width * ratio
+          const dh = img.height * ratio
+          ctx.drawImage(img, (128 - dw) / 2, (128 - dh) / 2, dw, dh)
+          const resized = canvas.toDataURL('image/png')
+          if (resized.includes(',')) finalBase64 = resized.split(',')[1]
+        }
+      } catch {
+        // Fallback to original base64 in jsdom or environments without canvas codec
+      }
+      await api.importCustomAppIcon(finalBase64)
+      await refreshCustomAppIcon()
+      notify('ok', '已更新自定义应用图标（主窗口 / 托盘 / Logo 已同步）')
     } catch (e) {
-      notify('err', String(e))
+      notify('err', `设置图标失败：${String(e)}`)
     } finally {
-      setBackupBusy(null)
+      setIconBusy(false)
     }
   }
 
-  const handleImportLocalBackup = async () => {
-    if (!backupJsonDraft.trim()) {
-      notify('err', '请先粘贴备份 JSON 内容')
-      return
-    }
-    setBackupBusy('import')
+  const handleResetCustomAppIcon = async () => {
+    setIconBusy(true)
     try {
-      await api.importLocalBackup(backupJsonDraft)
-      setShowRestoreBox(false)
-      setBackupJsonDraft('')
-      await useAppStore.getState().bootstrap()
-      notify('ok', '本地备份已恢复并同步刷新（系统代理保持未改动）')
+      await api.resetCustomAppIcon()
+      await refreshCustomAppIcon()
+      notify('ok', '已恢复默认 Prismline 应用图标')
     } catch (e) {
-      notify('err', String(e))
+      notify('err', `恢复默认图标失败：${String(e)}`)
     } finally {
-      setBackupBusy(null)
-    }
-  }
-
-  const handleWebDavUpload = async () => {
-    setBackupBusy('wd-upload')
-    try {
-      await saveWebDavDraft()
-      const file = await api.webdavUploadBackup()
-      notify('ok', `已上传备份至 WebDAV：${file}`)
-    } catch (e) {
-      notify('err', String(e))
-    } finally {
-      setBackupBusy(null)
-    }
-  }
-
-  const handleWebDavList = async () => {
-    setBackupBusy('wd-list')
-    try {
-      await saveWebDavDraft()
-      const files = await api.webdavListBackups()
-      setWebdavBackups(files)
-      notify('info', files.length > 0 ? `检测到 ${files.length} 份云端备份` : '云端目录暂无备份文件')
-    } catch (e) {
-      notify('err', String(e))
-    } finally {
-      setBackupBusy(null)
-    }
-  }
-
-  const handleWebDavRestore = async (filename: string) => {
-    setBackupBusy(`wd-restore-${filename}`)
-    try {
-      await api.webdavRestoreBackup(filename)
-      await useAppStore.getState().bootstrap()
-      notify('ok', `已从云端备份恢复：${filename}`)
-    } catch (e) {
-      notify('err', String(e))
-    } finally {
-      setBackupBusy(null)
+      setIconBusy(false)
     }
   }
 
@@ -1587,36 +1560,83 @@ export function SettingsPage() {
 
   return (
     <div className="space-y-4">
-      {/* Top Category Tabs */}
+      {/* Top 6-Category Navigation Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <SegmentedTabs<SettingsTab>
           value={tab}
           onChange={setTab}
+          wrap
           ariaLabel="设置分组"
           testId="settings-tabs"
           options={[
-            { value: 'appearance', label: '外观与字体', icon: Palette },
-            { value: 'customization', label: '界面与模块定制', icon: LayoutGrid },
-            { value: 'proxy_core', label: '代理与内核', icon: Cpu },
-            { value: 'network_dns', label: '网络与 DNS', icon: Shield }
+            { value: 'general', label: '常规与外观', icon: Palette },
+            { value: 'proxy_net', label: '代理与网络', icon: Network },
+            { value: 'tray_hud', label: '托盘与悬浮窗', icon: MonitorUp },
+            { value: 'core_update', label: '内核与更新', icon: Download },
+            { value: 'backup_sync', label: '备份与同步', icon: Cloud },
+            { value: 'about', label: '关于与许可', icon: Info }
           ]}
         />
 
-        <button
-          type="button"
-          className="sx-btn text-xs"
-          onClick={() => setResetConfirmOpen(true)}
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>恢复默认定制</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {privSnap && (
+            <button
+              type="button"
+              data-testid="settings-privilege-pill"
+              onClick={() => {
+                setTab('tray_hud')
+                window.setTimeout(() => {
+                  document
+                    .querySelector('[data-testid="settings-lifecycle-card"]')
+                    ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+                }, 60)
+              }}
+              className={`sx-btn-sm text-[11px] inline-flex items-center gap-1.5 ${
+                privSnap.isElevated
+                  ? 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green-ink)]'
+                  : 'border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber-ink)]'
+              }`}
+              title="查看并管理提权状态、开机自启动与静默启动"
+            >
+              {privSnap.isElevated ? (
+                <ShieldCheck className="w-3.5 h-3.5" />
+              ) : (
+                <ShieldAlert className="w-3.5 h-3.5" />
+              )}
+              <span>{privSnap.isElevated ? '管理员高权限' : '标准权限'}</span>
+              <span className="opacity-60">·</span>
+              <span>
+                {privSnap.launchAtLogin
+                  ? privSnap.launchAtLoginElevated
+                    ? '免 UAC 自启'
+                    : '自启已开'
+                  : '自启未开'}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="sx-btn text-xs"
+            onClick={() => setResetConfirmOpen(true)}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>恢复默认定制</span>
+          </button>
+        </div>
       </div>
 
-      {/* TAB 1: 外观与字体 (Balanced 2-Column) */}
-      {tab === 'appearance' && (
-        <div role="tabpanel" aria-label="外观与字体" className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-          {/* Left Column */}
-          <div className="space-y-4">
+      {/* TAB 1: 常规与外观 */}
+      {tab === 'general' && (
+        <div role="tabpanel" aria-label="常规与外观">
+          <PageSectionHost
+            pageKey="settings:general"
+            defs={GENERAL_SECTION_DEFS}
+            layoutMode="masonry-2"
+            toolbarTitle="常规与外观卡片布局"
+            renderSection={(sectionId) => {
+              switch (sectionId) {
+                case 'workspace_presets':
+                  return (
             <div className="sx-card p-5 space-y-3" data-testid="settings-workspace-presets-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1760,7 +1780,9 @@ export function SettingsPage() {
                 </div>
               </Modal>
             </div>
-
+                  )
+                case 'font_scale':
+                  return (
             <div className="sx-card p-5 space-y-4">
               <div className="flex items-center gap-2">
                 <Type className="w-4 h-4 text-[var(--brand)]" />
@@ -1937,7 +1959,9 @@ export function SettingsPage() {
                 </div>
               </div>
             </div>
-
+                  )
+                case 'brand_accent':
+                  return (
             <div className="sx-card p-5 space-y-4">
               <div className="flex items-center gap-2">
                 <Palette className="w-4 h-4 text-[var(--brand)]" />
@@ -2056,11 +2080,64 @@ export function SettingsPage() {
                   />
                 </div>
               </div>
+            
+              <div className="pt-3 border-t border-[var(--line)] space-y-2.5" data-testid="settings-custom-icon-box">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={customAppIconUrl || '/prismline-logo.png'}
+                      alt=""
+                      className="w-11 h-11 rounded-xl border border-[var(--line)] bg-[var(--surface-2)] object-contain p-1 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[var(--ink)]">自定义应用图标 (PNG)</div>
+                      <div className="text-[11px] text-[var(--muted)]">
+                        上传后自动规范化为 128×128 预览并同步到窗口标题、侧栏 Logo、Favicon 与系统托盘
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <input
+                      ref={iconFileInputRef}
+                      type="file"
+                      accept="image/png"
+                      className="hidden"
+                      aria-label="上传自定义 PNG 应用图标"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0]
+                        e.target.value = ''
+                        if (file) void handleImportCustomAppIcon(file)
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={iconBusy}
+                      data-testid="settings-upload-icon-btn"
+                      className="sx-btn sx-btn-primary text-xs"
+                      onClick={() => iconFileInputRef.current?.click()}
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{iconBusy ? '处理中...' : '上传 PNG 图标'}</span>
+                    </button>
+                    {customAppIconUrl && (
+                      <button
+                        type="button"
+                        disabled={iconBusy}
+                        data-testid="settings-reset-icon-btn"
+                        className="sx-btn text-xs"
+                        onClick={() => void handleResetCustomAppIcon()}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>恢复默认</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
-          </div>
-
-          {/* Right Column */}
-          <div className="space-y-4">
+                  )
+                case 'custom_fonts':
+                  return (
             <div className="sx-card p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -2144,7 +2221,9 @@ export function SettingsPage() {
                 </div>
               )}
             </div>
-
+                  )
+                case 'sidebar_style':
+                  return (
             <div className="sx-card p-5 space-y-4">
               <div className="flex items-center gap-2">
                 <SlidersHorizontal className="w-4 h-4 text-[var(--brand)]" />
@@ -2195,7 +2274,9 @@ export function SettingsPage() {
                 />
               </div>
             </div>
-
+                  )
+                case 'wallpaper_glass':
+                  return (
             <div className="sx-card p-5 space-y-3" data-testid="settings-wallpaper-card">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-sm font-semibold text-[var(--ink)]">背景壁纸与毛玻璃</div>
@@ -2434,15 +2515,9 @@ export function SettingsPage() {
                 </div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: 界面与模块定制 (Balanced 2-Column) */}
-      {tab === 'customization' && (
-        <div role="tabpanel" aria-label="界面与模块定制" className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-          {/* Left Column */}
-          <div className="space-y-4">
+                  )
+                case 'nav_order':
+                  return (
             <div className="sx-card p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
@@ -2505,7 +2580,9 @@ export function SettingsPage() {
                 })}
               </div>
             </div>
-
+                  )
+                case 'page_module_switches':
+                  return (
             <div className="sx-card p-5 space-y-4">
               <h2 className="text-sm font-semibold text-[var(--ink)]">页面模块显示开关</h2>
 
@@ -2621,10 +2698,9 @@ export function SettingsPage() {
                 </div>
               </div>
             </div>
-          </div>
-
-          {/* Right Column */}
-          <div className="space-y-4">
+                  )
+                case 'proxy_card_layout':
+                  return (
             <div className="sx-card p-5 space-y-4">
               <h2 className="text-sm font-semibold text-[var(--ink)]">代理卡片排版与测速参数</h2>
 
@@ -2720,7 +2796,9 @@ export function SettingsPage() {
                 </div>
               </div>
             </div>
-
+                  )
+                case 'custom_css_editor':
+                  return (
             <div className="sx-card p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
@@ -2776,18 +2854,30 @@ export function SettingsPage() {
                 placeholder="/* 例如：.sx-card { border-radius: 16px; } */"
               />
             </div>
-          </div>
+                  )
+                default:
+                  return null
+              }
+            }}
+          />
         </div>
       )}
 
-      {/* TAB 3: 代理与内核 (Balanced 2-Column) */}
-      {tab === 'proxy_core' && (
-        <div role="tabpanel" aria-label="代理与内核" className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-          {/* Left Column */}
-          <div className="space-y-4">
+      {/* TAB 2: 代理与网络 */}
+      {tab === 'proxy_net' && (
+        <div role="tabpanel" aria-label="代理与网络">
+          <PageSectionHost
+            pageKey="settings:proxy_net"
+            defs={PROXY_NET_SECTION_DEFS}
+            layoutMode="masonry-2"
+            toolbarTitle="代理与网络卡片布局"
+            renderSection={(sectionId) => {
+              switch (sectionId) {
+                case 'ports_security':
+                  return (
           <div className="sx-card p-5 space-y-4">
             <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-[var(--brand)]" />
+              <SlidersHorizontal className="w-4 h-4 text-[var(--brand)]" />
               <span>端口与控制器安全</span>
             </h2>
 
@@ -2957,40 +3047,9 @@ export function SettingsPage() {
               ))}
             </div>
           </div>
-
-            <div className="sx-card p-5 space-y-3" data-testid="settings-lifecycle-card">
-              <h2 className="text-sm font-semibold text-[var(--ink)]">桌面启动与托盘行为</h2>
-              {(
-                [
-                  ['launchAtLogin', '开机自动启动 Prismline（HKCU Run）'],
-                  ['startMinimized', '启动时最小化到系统托盘'],
-                  ['closeToTray', '关闭主窗口时隐藏到托盘而非退出']
-                ] as const
-              ).map(([key, label]) => (
-                <div key={key} className="flex items-center justify-between gap-3">
-                  <span className="text-xs text-[var(--ink-2)]">{label}</span>
-                  <ToggleSwitch
-                    checked={key === 'closeToTray' ? (settings.closeToTray ?? true) : Boolean(settings[key])}
-                    ariaLabel={label}
-                    onChange={(next) => safePatchSettings({ [key]: next })}
-                  />
-                </div>
-              ))}
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs text-[var(--ink-2)]">悬浮流量状态窗（置顶迷你 HUD）</span>
-                <ToggleSwitch
-                  checked={Boolean(settings.floatingWidgetEnabled)}
-                  ariaLabel="悬浮流量状态窗"
-                  onChange={(next) => {
-                    safePatchSettings({ floatingWidgetEnabled: next })
-                  }}
-                />
-              </div>
-              <div className="text-[11px] text-[var(--muted)] border-t border-[var(--line)] pt-2">
-                托管内核会随 Prismline 自动启动。系统代理与 TUN 仍由各自独立开关控制。
-              </div>
-            </div>
-
+                  )
+                case 'sysproxy_pac':
+                  return (
             <div className="sx-card p-5 space-y-3.5" data-testid="settings-pac-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
@@ -3223,77 +3282,230 @@ export function SettingsPage() {
                 )}
               </div>
             </div>
-
-            <div className="sx-card p-5 space-y-3" data-testid="settings-hotkeys-card">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
-                  <Keyboard className="w-4 h-4 text-[var(--brand)]" />
-                  <span>全局快捷键</span>
-                </h2>
-                <span className="text-[11px] text-[var(--muted)]">默认未绑定 · 支持 Ctrl/Alt/Shift/Win</span>
-              </div>
-              {hotkeyErr && (
-                <p role="alert" className="text-[11px] text-[var(--red-ink)]">
-                  {hotkeyErr}
-                </p>
-              )}
-              <div className="space-y-2">
-                {HOTKEY_FIELDS.map((field) => {
-                  const val = hotkeyCfg[field.key] || ''
-                  const isRec = recordingHotkey === field.key
-                  return (
-                    <div
-                      key={field.key}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-2)]/65 border border-[var(--line)] px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-[var(--ink)]">{field.label}</div>
-                        <div className="text-[11px] text-[var(--muted)]">{field.hint}</div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          data-testid={`settings-hotkey-record-${field.key}`}
-                          aria-pressed={isRec}
-                          className={`sx-btn text-[11px] font-mono min-h-[28px] px-2.5 ${
-                            isRec ? 'border-[var(--brand)] text-[var(--brand-text)] bg-[var(--brand-soft)]' : ''
-                          }`}
-                          onClick={() => {
-                            setHotkeyErr(null)
-                            setRecordingHotkey((cur) => (cur === field.key ? null : field.key))
-                          }}
-                        >
-                          {isRec ? '请按键 (Esc 取消)' : val || '点击录制'}
-                        </button>
-                        {val && (
-                          <button
-                            type="button"
-                            data-testid={`settings-hotkey-clear-${field.key}`}
-                            aria-label={`清除 ${field.label} 快捷键`}
-                            className="sx-btn text-[11px] min-h-[28px] px-2"
-                            onClick={() => {
-                              setHotkeyErr(null)
-                              if (recordingHotkey === field.key) setRecordingHotkey(null)
-                              const cur = useAppStore.getState().settings?.hotkeys ?? hotkeyCfg
-                              safePatchSettings({ hotkeys: { ...cur, [field.key]: '' } })
-                            }}
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
                   )
-                })}
+                case 'dns_protect':
+                  return (
+          <div className="sx-card p-5 space-y-4">
+            <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+              <Shield className="w-4 h-4 text-[var(--brand)]" />
+              <span>DNS 模式与防劫持保护</span>
+            </h2>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs text-[var(--ink-2)]">增强模式 (enhanced-mode)</span>
+              <SegmentedTabs<'redir-host' | 'fake-ip'>
+                size="xs"
+                role="group"
+                wrap
+                ariaLabel="DNS 增强模式"
+                value={settings.dnsEnhancedMode}
+                onChange={(v) => safePatchSettings({ dnsEnhancedMode: v })}
+                options={[
+                  { value: 'redir-host', label: 'redir-host（真实 IP）' },
+                  { value: 'fake-ip', label: 'fake-ip（极速）' }
+                ]}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-[var(--ink)]">DNS 覆写保护</div>
+                <div className="text-[11px] text-[var(--muted)]">清理订阅内劫持 fallback / policy，防止泄漏</div>
               </div>
-              <div className="text-[11px] text-[var(--muted)]">
-                隔离开发目录或测试模式下自动跳过系统级快捷键注册，不干扰宿主环境。
+              <ToggleSwitch
+                checked={settings.dnsOverrideProtection}
+                ariaLabel="DNS 覆写保护"
+                onChange={(next) => safePatchSettings({ dnsOverrideProtection: next })}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="settings-dns-servers" className="block text-xs text-[var(--muted)] mb-1">
+                上游 DNS 服务器（逗号或换行分隔）
+              </label>
+              <textarea
+                id="settings-dns-servers"
+                className={`sx-input min-h-[76px] font-mono text-xs resize-y ${
+                  dnsValidation.error ? 'border-[var(--red)]' : ''
+                }`}
+                value={nameserversDraft}
+                onFocus={() => {
+                  focusedFieldRef.current = 'nameservers'
+                }}
+                onChange={(e) => {
+                  const v = e.target.value
+                  setNameserversDraft(v)
+                  scheduleDnsCommit(v)
+                }}
+                onBlur={() => {
+                  focusedFieldRef.current = null
+                  flushDnsCommit()
+                }}
+              />
+              {dnsValidation.error && (
+                <p role="alert" className="text-[11px] text-[var(--red-ink)] mt-1">{dnsValidation.error}</p>
+              )}
+            </div>
+
+            <div className="space-y-2.5 pt-2 border-t border-[var(--line)]">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-[var(--ink-2)]">域名协议嗅探 (sniffer)</span>
+                <ToggleSwitch
+                  checked={adv.snifferEnabled}
+                  ariaLabel="域名协议嗅探"
+                  onChange={(next) => safePatchAdvanced({ snifferEnabled: next })}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-[var(--ink-2)]">启用 IPv6 监听与解析</span>
+                <ToggleSwitch
+                  checked={adv.ipv6}
+                  ariaLabel="启用 IPv6"
+                  onChange={(next) => safePatchAdvanced({ ipv6: next })}
+                />
               </div>
             </div>
           </div>
+                  )
+                case 'tun_config':
+                  return (
+            <div className="sx-card p-5 space-y-4">
+              <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+                <Network className="w-4 h-4 text-[var(--brand)]" />
+                <span>TUN 虚拟网卡参数</span>
+              </h2>
 
-          {/* Right Column */}
-          <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-[var(--ink-2)]">启用 TUN 接管流量</span>
+                <ToggleSwitch
+                  checked={settings.tunEnabled}
+                  ariaLabel="启用 TUN 模式"
+                  onChange={(next) => {
+                    void patchSettings({ tunEnabled: next })
+                      .then(() => refreshCore())
+                      .catch(() => undefined)
+                  }}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-[var(--muted)] mb-1">协议栈 (stack)</label>
+                  <CSelect
+                    ariaLabel="TUN 协议栈"
+                    value={adv.tunStack}
+                    options={[
+                      { value: 'mixed', label: 'mixed（推荐）' },
+                      { value: 'system', label: 'system' },
+                      { value: 'gvisor', label: 'gvisor' }
+                    ]}
+                    onChange={(v) =>
+                      safePatchAdvanced({ tunStack: v as 'system' | 'gvisor' | 'mixed' })
+                    }
+                  />
+                </div>
+                <div>
+                  <label htmlFor="sx-tun-mtu" className="block text-xs text-[var(--muted)] mb-1">
+                    MTU（576 - 65535）
+                  </label>
+                  <input
+                    id="sx-tun-mtu"
+                    type="text"
+                    inputMode="numeric"
+                    className="sx-input text-xs font-mono"
+                    value={tunMtuDraft}
+                    onFocus={() => {
+                      focusedFieldRef.current = 'tunMtu'
+                    }}
+                    onChange={(e) => setTunMtuDraft(e.target.value)}
+                    onBlur={() => {
+                      focusedFieldRef.current = null
+                      const trimmed = tunMtuDraft.trim()
+                      if (/^\d+$/.test(trimmed)) {
+                        const n = Number(trimmed)
+                        if (n >= 576 && n <= 65535) {
+                          if (n !== adv.tunMtu) {
+                            void patchAdvanced({ tunMtu: n }).catch(() => {
+                              setTunMtuDraft(String(normalizeAdvancedCustomization(useAppStore.getState().settings?.advanced).tunMtu))
+                            })
+                          }
+                          return
+                        }
+                      }
+                      setTunMtuDraft(String(adv.tunMtu))
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-[var(--ink-2)]">TUN 严格路由 (strict-route)</span>
+                <ToggleSwitch
+                  checked={adv.tunStrictRoute}
+                  ariaLabel="TUN 严格路由"
+                  onChange={(next) => safePatchAdvanced({ tunStrictRoute: next })}
+                />
+              </div>
+            </div>
+                  )
+                case 'lan_bypass':
+                  return (
+            <div className="sx-card p-5 space-y-3">
+              <h2 className="text-sm font-semibold text-[var(--ink)]">直连旁路内网白名单</h2>
+
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-[var(--ink-2)]">自动排除默认网关流量</span>
+                <ToggleSwitch
+                  checked={settings.directBypassExcludeGateway ?? true}
+                  ariaLabel="排除默认网关"
+                  onChange={(next) => safePatchSettings({ directBypassExcludeGateway: next })}
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  aria-label="新增内网直连目标"
+                  value={lanTargetDraft}
+                  onChange={(e) => setLanTargetDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                    if (e.key === 'Enter') void addLanBypassTarget()
+                  }}
+                  placeholder="例如 192.168.50.0/24 或 10.0.0.5"
+                  className="sx-input text-xs font-mono flex-1"
+                />
+                <button type="button" onClick={() => void addLanBypassTarget()} className="sx-btn text-xs shrink-0">
+                  <Plus className="w-3.5 h-3.5" />
+                  添加
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {(settings.directBypassLanTargets ?? []).map((item) => (
+                  <span
+                    key={item}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--surface-2)] border border-[var(--line)] text-xs font-mono text-[var(--ink)]"
+                  >
+                    <span>{item}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeLanBypassTarget(item)}
+                      className="text-[var(--muted)] hover:text-[var(--red-ink)] cursor-pointer"
+                      aria-label={`移除 ${item}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+                {(settings.directBypassLanTargets ?? []).length === 0 && (
+                  <span className="text-[11px] text-[var(--muted)]">暂未配置额外内网直连目标</span>
+                )}
+              </div>
+            </div>
+                  )
+                case 'engine_kernel':
+                  return (
             <div className="sx-card p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-[var(--ink)]">分流引擎与 Mihomo 内核</h2>
@@ -3360,158 +3572,7 @@ export function SettingsPage() {
               </div>
             </div>
 
-            <div className="sx-card-subtle p-3 space-y-2.5" data-testid="settings-core-update-box">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-[var(--ink)]">内核在线版本检查</span>
-                <SegmentedTabs<'stable' | 'alpha'>
-                  size="xs"
-                  role="group"
-                  ariaLabel="Mihomo 更新通道"
-                  value={updateChannel}
-                  onChange={setUpdateChannel}
-                  options={[
-                    { value: 'stable', label: '正式版' },
-                    { value: 'alpha', label: 'Alpha 预览' }
-                  ]}
-                />
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <ToggleSwitch
-                    checked={updateUseProxy}
-                    ariaLabel="通过本地代理检查内核更新"
-                    onChange={setUpdateUseProxy}
-                  />
-                  <span className="text-[11px] text-[var(--ink-2)]">通过本地代理检查</span>
-                </div>
-                <button
-                  type="button"
-                  disabled={checkingUpdate}
-                  data-testid="settings-check-mihomo-update"
-                  className="sx-btn text-xs"
-                  onClick={() => {
-                    const reqSeq = ++updateCheckSeqRef.current
-                    setCheckingUpdate(true)
-                    setReleaseCheckErr(null)
-                    void api
-                      .checkMihomoUpdate(updateChannel, updateUseProxy)
-                      .then((res) => {
-                        if (!mountedRef.current || reqSeq !== updateCheckSeqRef.current) return
-                        setReleaseCheck(res)
-                        notify(
-                          res.hasUpdate ? 'info' : 'ok',
-                          res.hasUpdate
-                            ? `发现新版本 ${res.latestVersion}`
-                            : res.channel === 'alpha'
-                              ? `已获取 Alpha 滚动构建信息 (${res.latestVersion})`
-                              : `当前已是最新 (${res.latestVersion})`
-                        )
-                      })
-                      .catch((e) => {
-                        if (!mountedRef.current || reqSeq !== updateCheckSeqRef.current) return
-                        setReleaseCheckErr(String(e))
-                      })
-                      .finally(() => {
-                        if (mountedRef.current && reqSeq === updateCheckSeqRef.current) {
-                          setCheckingUpdate(false)
-                        }
-                      })
-                  }}
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-                  <span>{checkingUpdate ? '检查中...' : '检查更新'}</span>
-                </button>
-              </div>
-              {releaseCheckErr && (
-                <div role="alert" className="text-[11px] text-[var(--red-ink)]">
-                  {releaseCheckErr}
-                </div>
-              )}
-              {releaseCheck && (
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 border-t border-[var(--line)]">
-                  <span className="text-[var(--ink-2)] font-mono">
-                    当前 {releaseCheck.currentVersion || '未运行'} · 最新 {releaseCheck.latestVersion}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className={`px-2 py-0.5 rounded-full font-medium ${
-                        releaseCheck.hasUpdate
-                          ? 'bg-[var(--amber-bg)] text-[var(--amber-ink)]'
-                          : releaseCheck.channel === 'alpha'
-                            ? 'bg-[var(--brand-soft)] text-[var(--brand-text)]'
-                            : 'bg-[var(--green-bg)] text-[var(--green-ink)]'
-                      }`}
-                    >
-                      {releaseCheck.hasUpdate
-                        ? '有新版本'
-                        : releaseCheck.channel === 'alpha'
-                          ? '已获取 Alpha 滚动构建信息'
-                          : '已是最新'}
-                    </span>
-                    {releaseCheck.hasUpdate &&
-                      releaseCheck.downloadUrl &&
-                      releaseCheck.assetName &&
-                      (releaseCheck.assetSha256 || releaseCheck.checksumUrl) && (
-                        <button
-                          type="button"
-                          data-testid="settings-core-verify-update-btn"
-                          disabled={updatingCore}
-                          className="sx-btn sx-btn-primary text-[11px] min-h-[26px] px-2 py-0.5"
-                          onClick={() => {
-                            if (!releaseCheck.downloadUrl || !releaseCheck.assetName) return
-                            setUpdatingCore(true)
-                            setCoreUpdateMsg(null)
-                            void api
-                              .downloadAndVerifyMihomo({
-                                downloadUrl: releaseCheck.downloadUrl,
-                                assetName: releaseCheck.assetName,
-                                expectedSha256: releaseCheck.assetSha256 ?? null,
-                                checksumUrl: releaseCheck.checksumUrl ?? null,
-                                useProxy: updateUseProxy
-                              })
-                              .then((ver) => {
-                                if (mountedRef.current) {
-                                  setCoreUpdateMsg({ ok: true, text: `已校验并更新内核：${ver}` })
-                                }
-                                void refreshCore()
-                              })
-                              .catch((e) => {
-                                if (mountedRef.current) {
-                                  setCoreUpdateMsg({ ok: false, text: String(e) })
-                                }
-                              })
-                              .finally(() => {
-                                if (mountedRef.current) setUpdatingCore(false)
-                              })
-                          }}
-                        >
-                          {updatingCore ? '校验更新中...' : '校验并更新内核'}
-                        </button>
-                      )}
-                    <button
-                      type="button"
-                      className="sx-btn text-[11px] min-h-[26px] px-2 py-0.5"
-                      onClick={() => openExternalUrl(releaseCheck.releaseUrl)}
-                    >
-                      前往 Release 下载
-                    </button>
-                  </div>
-                </div>
-              )}
-              {coreUpdateMsg && (
-                <div
-                  role={coreUpdateMsg.ok ? 'status' : 'alert'}
-                  data-testid="settings-core-update-status"
-                  className={`text-[11px] px-2.5 py-1.5 rounded-lg ${
-                    coreUpdateMsg.ok
-                      ? 'bg-[var(--green-bg)] text-[var(--green-ink)]'
-                      : 'bg-[var(--red-bg)] text-[var(--red-ink)]'
-                  }`}
-                >
-                  {coreUpdateMsg.text}
-                </div>
-              )}
-            </div>
+
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -3551,7 +3612,9 @@ export function SettingsPage() {
             </div>
 
             </div>
-
+                  )
+                case 'prismline_service':
+                  return (
             <div className="sx-card p-5 space-y-3" data-testid="settings-service-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
@@ -3661,7 +3724,9 @@ export function SettingsPage() {
                 )}
               </div>
             </div>
-
+                  )
+                case 'portable_scheme':
+                  return (
             <div className="sx-card p-5 space-y-3" data-testid="settings-portable-scheme-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-[var(--ink)]">便携模式与协议关联</h2>
@@ -3720,486 +3785,255 @@ export function SettingsPage() {
                 <div className="text-[11px] text-[var(--amber-ink)]">隔离数据目录已禁用注册表修改</div>
               )}
             </div>
-
-            <div className="sx-card p-5 space-y-3" data-testid="settings-backup-webdav-card">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--ink)]">本地备份与 WebDAV 云同步</h2>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={backupBusy !== null}
-                    onClick={() => void handleExportLocalBackup()}
-                    className="sx-btn text-xs py-1 px-2.5"
-                  >
-                    导出备份
-                  </button>
-                  <button
-                    type="button"
-                    disabled={backupBusy !== null}
-                    onClick={() => void handleImportLocalBackupFile()}
-                    className="sx-btn text-xs py-1 px-2.5"
-                  >
-                    从文件导入...
-                  </button>
-                  <button
-                    type="button"
-                    disabled={backupBusy !== null}
-                    onClick={() => setShowRestoreBox((v) => !v)}
-                    className="sx-btn text-xs py-1 px-2.5"
-                  >
-                    粘贴恢复
-                  </button>
-                </div>
-              </div>
-
-              {showRestoreBox && (
-                <div className="space-y-2 sx-card-subtle p-3">
-                  <textarea
-                    rows={4}
-                    aria-label="粘贴备份 JSON"
-                    className="sx-input font-mono text-[11px]"
-                    placeholder="粘贴此前导出的 prismline-backup-*.json（兼容旧版 sparklex-backup-*.json）内容..."
-                    value={backupJsonDraft}
-                    onChange={(e) => setBackupJsonDraft(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    disabled={backupBusy !== null}
-                    onClick={() => void handleImportLocalBackup()}
-                    className="sx-btn sx-btn-primary text-xs"
-                  >
-                    确认导入并恢复
-                  </button>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                <input
-                  type="text"
-                  aria-label="WebDAV 服务器地址"
-                  className="sx-input font-mono text-xs"
-                  placeholder="https://dav.jianguoyun.com/dav/"
-                  value={webdavUrlDraft}
-                  onFocus={() => {
-                    focusedFieldRef.current = 'webdavUrl'
-                  }}
-                  onChange={(e) => setWebdavUrlDraft(e.target.value)}
-                  onBlur={() => {
-                    focusedFieldRef.current = null
-                    void saveWebDavDraft().catch(() => undefined)
-                  }}
-                />
-                <input
-                  type="text"
-                  aria-label="WebDAV 备份目录"
-                  className="sx-input font-mono text-xs"
-                  placeholder="Prismline"
-                  value={webdavDirDraft}
-                  onFocus={() => {
-                    focusedFieldRef.current = 'webdavDir'
-                  }}
-                  onChange={(e) => setWebdavDirDraft(e.target.value)}
-                  onBlur={() => {
-                    focusedFieldRef.current = null
-                    void saveWebDavDraft().catch(() => undefined)
-                  }}
-                />
-                <input
-                  type="text"
-                  aria-label="WebDAV 账号"
-                  className="sx-input text-xs"
-                  placeholder="WebDAV 账号 / 邮箱"
-                  value={webdavUserDraft}
-                  onFocus={() => {
-                    focusedFieldRef.current = 'webdavUser'
-                  }}
-                  onChange={(e) => setWebdavUserDraft(e.target.value)}
-                  onBlur={() => {
-                    focusedFieldRef.current = null
-                    void saveWebDavDraft().catch(() => undefined)
-                  }}
-                />
-                <input
-                  type="password"
-                  aria-label="WebDAV 应用密码"
-                  className="sx-input text-xs"
-                  placeholder="应用专用密码"
-                  value={webdavPassDraft}
-                  onFocus={() => {
-                    focusedFieldRef.current = 'webdavPass'
-                  }}
-                  onChange={(e) => setWebdavPassDraft(e.target.value)}
-                  onBlur={() => {
-                    focusedFieldRef.current = null
-                    void saveWebDavDraft().catch(() => undefined)
-                  }}
-                />
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={backupBusy !== null}
-                  onClick={() => void handleWebDavUpload()}
-                  className="sx-btn sx-btn-primary text-xs"
-                >
-                  {backupBusy === 'wd-upload' ? '上传中...' : '上传到 WebDAV'}
-                </button>
-                <button
-                  type="button"
-                  disabled={backupBusy !== null}
-                  onClick={() => void handleWebDavList()}
-                  className="sx-btn text-xs"
-                >
-                  {backupBusy === 'wd-list' ? '读取中...' : '刷新云端列表'}
-                </button>
-              </div>
-              {webdavBackups.length > 0 && (
-                <div className="divide-y divide-[var(--line)] border border-[var(--line)] rounded-lg max-h-36 overflow-y-auto">
-                  {webdavBackups.map((file) => (
-                    <div key={file} className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-mono truncate">{file}</span>
-                      <button
-                        type="button"
-                        disabled={backupBusy !== null}
-                        onClick={() => setWebdavRestoreTarget(file)}
-                        className="sx-btn text-[10px] py-0.5 px-2 shrink-0"
-                      >
-                        恢复
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="sx-card p-5 space-y-2.5" data-testid="settings-about-license-card">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <img
-                    src="/prismline-logo.png"
-                    alt=""
-                    aria-hidden="true"
-                    className="w-8 h-8 shrink-0 object-contain drop-shadow-xs"
-                  />
-                  <div>
-                    <h2 className="text-sm font-semibold text-[var(--ink)]">关于 Prismline 与开源许可</h2>
-                    <div className="text-[11px] text-[var(--muted)]">Windows 按应用分流与代理工作台</div>
-                  </div>
-                </div>
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-[var(--brand-soft)] text-[var(--brand-text)]">
-                  v{pkgMeta.version} · GPL-3.0-or-later
-                </span>
-              </div>
-              <p className="text-xs text-[var(--ink-2)] leading-relaxed">
-                Copyright © 2026 <strong className="text-[var(--ink)]">shiranzby</strong>。依据 GNU GPL-3.0 第 7(b) 条款与仓库 <code className="font-mono text-[11px]">NOTICE</code>，任何分发、Fork 或二次开发均须保留原作者署名（shiranzby）与原始仓库地址。
-              </p>
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                <button
-                  type="button"
-                  data-testid="settings-check-app-release-btn"
-                  disabled={checkingAppRelease}
-                  className="sx-btn text-xs"
-                  onClick={() => {
-                    setCheckingAppRelease(true)
-                    setAppReleaseErr(null)
-                    void api
-                      .checkAppRelease(updateUseProxy)
-                      .then((res) => {
-                        if (mountedRef.current) setAppReleaseCheck(res)
-                      })
-                      .catch((e) => {
-                        if (mountedRef.current) setAppReleaseErr(String(e))
-                      })
-                      .finally(() => {
-                        if (mountedRef.current) setCheckingAppRelease(false)
-                      })
-                  }}
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${checkingAppRelease ? 'animate-spin' : ''}`} />
-                  <span>{checkingAppRelease ? '检查中...' : '检查应用更新'}</span>
-                </button>
-                <div className="flex items-center gap-1.5 text-[11px] text-[var(--ink-2)]">
-                  <ToggleSwitch
-                    checked={updateUseProxy}
-                    ariaLabel="检查应用更新时通过本地代理"
-                    onChange={setUpdateUseProxy}
-                  />
-                  <span>{updateUseProxy ? '经本地代理' : '直连'}</span>
-                </div>
-                <button
-                  type="button"
-                  className="sx-btn text-xs"
-                  onClick={() => openExternalUrl('https://github.com/shiranzby/Prismline')}
-                >
-                  GitHub 仓库 (shiranzby/Prismline)
-                </button>
-                <span className="text-[11px] text-[var(--muted)]">
-                  外部 Mihomo 内核遵循 GPL-3.0-only
-                </span>
-              </div>
-              {appReleaseErr && (
-                <div role="alert" className="text-[11px] text-[var(--red-ink)]">
-                  {appReleaseErr}
-                </div>
-              )}
-              {appReleaseCheck && (
-                <div
-                  role="status"
-                  data-testid="settings-app-release-status"
-                  className="text-[11px] text-[var(--ink-2)] flex flex-wrap items-center gap-2 font-mono"
-                >
-                  <span>
-                    当前 v{appReleaseCheck.currentVersion} · 最新 {appReleaseCheck.latestVersion}
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded-full font-sans font-medium ${
-                      appReleaseCheck.hasUpdate
-                        ? 'bg-[var(--amber-bg)] text-[var(--amber-ink)]'
-                        : 'bg-[var(--green-bg)] text-[var(--green-ink)]'
-                    }`}
-                  >
-                    {appReleaseCheck.hasUpdate ? '发现新版本' : '已是最新'}
-                  </span>
-                  {appReleaseCheck.hasUpdate && appReleaseCheck.releaseUrl && (
-                    <button
-                      type="button"
-                      data-testid="settings-app-release-link"
-                      className="sx-btn text-[11px] min-h-[26px] px-2 py-0.5 font-sans"
-                      onClick={() => openExternalUrl(appReleaseCheck.releaseUrl)}
-                    >
-                      前往 Release 下载
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
+                  )
+                default:
+                  return null
+              }
+            }}
+          />
         </div>
       )}
 
-      {/* TAB 4: 网络与 DNS (Balanced 2-Column) */}
-      {tab === 'network_dns' && (
-        <div role="tabpanel" aria-label="网络与 DNS" className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-          {/* Left Column */}
-          <div className="space-y-4">
-          <div className="sx-card p-5 space-y-4">
-            <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
-              <Shield className="w-4 h-4 text-[var(--brand)]" />
-              <span>DNS 模式与防劫持保护</span>
-            </h2>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-xs text-[var(--ink-2)]">增强模式 (enhanced-mode)</span>
-              <SegmentedTabs<'redir-host' | 'fake-ip'>
-                size="xs"
-                role="group"
-                wrap
-                ariaLabel="DNS 增强模式"
-                value={settings.dnsEnhancedMode}
-                onChange={(v) => safePatchSettings({ dnsEnhancedMode: v })}
-                options={[
-                  { value: 'redir-host', label: 'redir-host（真实 IP）' },
-                  { value: 'fake-ip', label: 'fake-ip（极速）' }
-                ]}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-medium text-[var(--ink)]">DNS 覆写保护</div>
-                <div className="text-[11px] text-[var(--muted)]">清理订阅内劫持 fallback / policy，防止泄漏</div>
+      {/* TAB 3: 托盘与悬浮窗 */}
+      {tab === 'tray_hud' && (
+        <div role="tabpanel" aria-label="托盘与悬浮窗" data-testid="tray-hud-settings-panel">
+          <PageSectionHost
+            pageKey="settings:tray_hud"
+            defs={TRAY_HUD_SECTION_DEFS}
+            layoutMode="masonry-2"
+            toolbarTitle="托盘与悬浮窗卡片布局"
+            renderSection={(sectionId) => {
+              switch (sectionId) {
+                case 'lifecycle':
+                  return <StartupPrivilegeCard />
+                case 'tray_menu_status':
+                  return <TrayMenuStatusCard />
+                case 'floating_hud':
+                  return <FloatingHudSettingsCard />
+                case 'sidebar_status_fields':
+                  return <SidebarStatusFieldsCard />
+                case 'hotkeys':
+                  return (
+            <div className="sx-card p-5 space-y-3" data-testid="settings-hotkeys-card">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+                  <Keyboard className="w-4 h-4 text-[var(--brand)]" />
+                  <span>全局快捷键</span>
+                </h2>
+                <span className="text-[11px] text-[var(--muted)]">默认未绑定 · 支持 Ctrl/Alt/Shift/Win</span>
               </div>
-              <ToggleSwitch
-                checked={settings.dnsOverrideProtection}
-                ariaLabel="DNS 覆写保护"
-                onChange={(next) => safePatchSettings({ dnsOverrideProtection: next })}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="settings-dns-servers" className="block text-xs text-[var(--muted)] mb-1">
-                上游 DNS 服务器（逗号或换行分隔）
-              </label>
-              <textarea
-                id="settings-dns-servers"
-                className={`sx-input min-h-[76px] font-mono text-xs resize-y ${
-                  dnsValidation.error ? 'border-[var(--red)]' : ''
-                }`}
-                value={nameserversDraft}
-                onFocus={() => {
-                  focusedFieldRef.current = 'nameservers'
-                }}
-                onChange={(e) => {
-                  const v = e.target.value
-                  setNameserversDraft(v)
-                  scheduleDnsCommit(v)
-                }}
-                onBlur={() => {
-                  focusedFieldRef.current = null
-                  flushDnsCommit()
-                }}
-              />
-              {dnsValidation.error && (
-                <p role="alert" className="text-[11px] text-[var(--red-ink)] mt-1">{dnsValidation.error}</p>
+              {hotkeyErr && (
+                <p role="alert" className="text-[11px] text-[var(--red-ink)]">
+                  {hotkeyErr}
+                </p>
               )}
-            </div>
-
-            <div className="space-y-2.5 pt-2 border-t border-[var(--line)]">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs text-[var(--ink-2)]">域名协议嗅探 (sniffer)</span>
-                <ToggleSwitch
-                  checked={adv.snifferEnabled}
-                  ariaLabel="域名协议嗅探"
-                  onChange={(next) => safePatchAdvanced({ snifferEnabled: next })}
-                />
+              <div className="space-y-2">
+                {HOTKEY_FIELDS.map((field) => {
+                  const val = hotkeyCfg[field.key] || ''
+                  const isRec = recordingHotkey === field.key
+                  return (
+                    <div
+                      key={field.key}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-2)]/65 border border-[var(--line)] px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-[var(--ink)]">{field.label}</div>
+                        <div className="text-[11px] text-[var(--muted)]">{field.hint}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          data-testid={`settings-hotkey-record-${field.key}`}
+                          aria-pressed={isRec}
+                          className={`sx-btn text-[11px] font-mono min-h-[28px] px-2.5 ${
+                            isRec ? 'border-[var(--brand)] text-[var(--brand-text)] bg-[var(--brand-soft)]' : ''
+                          }`}
+                          onClick={() => {
+                            setHotkeyErr(null)
+                            setRecordingHotkey((cur) => (cur === field.key ? null : field.key))
+                          }}
+                        >
+                          {isRec ? '请按键 (Esc 取消)' : val || '点击录制'}
+                        </button>
+                        {val && (
+                          <button
+                            type="button"
+                            data-testid={`settings-hotkey-clear-${field.key}`}
+                            aria-label={`清除 ${field.label} 快捷键`}
+                            className="sx-btn text-[11px] min-h-[28px] px-2"
+                            onClick={() => {
+                              setHotkeyErr(null)
+                              if (recordingHotkey === field.key) setRecordingHotkey(null)
+                              const cur = useAppStore.getState().settings?.hotkeys ?? hotkeyCfg
+                              safePatchSettings({ hotkeys: { ...cur, [field.key]: '' } })
+                            }}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
               </div>
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs text-[var(--ink-2)]">启用 IPv6 监听与解析</span>
-                <ToggleSwitch
-                  checked={adv.ipv6}
-                  ariaLabel="启用 IPv6"
-                  onChange={(next) => safePatchAdvanced({ ipv6: next })}
-                />
-              </div>
-            </div>
-          </div>
-          </div>
-
-          {/* Right Column */}
-          <div className="space-y-4">
-            <div className="sx-card p-5 space-y-4">
-              <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
-                <Network className="w-4 h-4 text-[var(--brand)]" />
-                <span>TUN 虚拟网卡参数</span>
-              </h2>
-
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs text-[var(--ink-2)]">启用 TUN 接管流量</span>
-                <ToggleSwitch
-                  checked={settings.tunEnabled}
-                  ariaLabel="启用 TUN 模式"
-                  onChange={(next) => {
-                    void patchSettings({ tunEnabled: next })
-                      .then(() => refreshCore())
-                      .catch(() => undefined)
-                  }}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs text-[var(--muted)] mb-1">协议栈 (stack)</label>
-                  <CSelect
-                    ariaLabel="TUN 协议栈"
-                    value={adv.tunStack}
-                    options={[
-                      { value: 'mixed', label: 'mixed（推荐）' },
-                      { value: 'system', label: 'system' },
-                      { value: 'gvisor', label: 'gvisor' }
-                    ]}
-                    onChange={(v) =>
-                      safePatchAdvanced({ tunStack: v as 'system' | 'gvisor' | 'mixed' })
-                    }
-                  />
-                </div>
-                <div>
-                  <label htmlFor="sx-tun-mtu" className="block text-xs text-[var(--muted)] mb-1">
-                    MTU（576 - 65535）
-                  </label>
-                  <input
-                    id="sx-tun-mtu"
-                    type="text"
-                    inputMode="numeric"
-                    className="sx-input text-xs font-mono"
-                    value={tunMtuDraft}
-                    onFocus={() => {
-                      focusedFieldRef.current = 'tunMtu'
-                    }}
-                    onChange={(e) => setTunMtuDraft(e.target.value)}
-                    onBlur={() => {
-                      focusedFieldRef.current = null
-                      const trimmed = tunMtuDraft.trim()
-                      if (/^\d+$/.test(trimmed)) {
-                        const n = Number(trimmed)
-                        if (n >= 576 && n <= 65535) {
-                          if (n !== adv.tunMtu) {
-                            void patchAdvanced({ tunMtu: n }).catch(() => {
-                              setTunMtuDraft(String(normalizeAdvancedCustomization(useAppStore.getState().settings?.advanced).tunMtu))
-                            })
-                          }
-                          return
-                        }
-                      }
-                      setTunMtuDraft(String(adv.tunMtu))
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs text-[var(--ink-2)]">TUN 严格路由 (strict-route)</span>
-                <ToggleSwitch
-                  checked={adv.tunStrictRoute}
-                  ariaLabel="TUN 严格路由"
-                  onChange={(next) => safePatchAdvanced({ tunStrictRoute: next })}
-                />
+              <div className="text-[11px] text-[var(--muted)]">
+                隔离开发目录或测试模式下自动跳过系统级快捷键注册，不干扰宿主环境。
               </div>
             </div>
+                  )
+                default:
+                  return null
+              }
+            }}
+          />
+        </div>
+      )}
 
-            <div className="sx-card p-5 space-y-3">
-              <h2 className="text-sm font-semibold text-[var(--ink)]">直连旁路内网白名单</h2>
+      {/* TAB 4: 内核与更新 */}
+      {tab === 'core_update' && (
+        <div role="tabpanel" aria-label="内核与更新">
+          <PageSectionHost
+            pageKey="settings:core_update"
+            defs={[{ id: 'update_center', label: 'GitHub 镜像与三端更新中心' }]}
+            toolbarTitle="内核与更新卡片布局"
+            renderSection={(sectionId) => (sectionId === 'update_center' ? <UpdateCenterPanel /> : null)}
+          />
+        </div>
+      )}
 
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs text-[var(--ink-2)]">自动排除默认网关流量</span>
-                <ToggleSwitch
-                  checked={settings.directBypassExcludeGateway ?? true}
-                  ariaLabel="排除默认网关"
-                  onChange={(next) => safePatchSettings({ directBypassExcludeGateway: next })}
-                />
-              </div>
+      {/* TAB 5: 备份与同步 */}
+      {tab === 'backup_sync' && (
+        <div role="tabpanel" aria-label="备份与同步">
+          <PageSectionHost
+            pageKey="settings:backup_sync"
+            defs={[{ id: 'backup_sync_panel', label: '本地快照与 WebDAV 云同步' }]}
+            toolbarTitle="备份与同步卡片布局"
+            renderSection={(sectionId) => (sectionId === 'backup_sync_panel' ? <BackupSyncPanel /> : null)}
+          />
+        </div>
+      )}
 
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  aria-label="新增内网直连目标"
-                  value={lanTargetDraft}
-                  onChange={(e) => setLanTargetDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                    if (e.key === 'Enter') void addLanBypassTarget()
-                  }}
-                  placeholder="例如 192.168.50.0/24 或 10.0.0.5"
-                  className="sx-input text-xs font-mono flex-1"
-                />
-                <button type="button" onClick={() => void addLanBypassTarget()} className="sx-btn text-xs shrink-0">
-                  <Plus className="w-3.5 h-3.5" />
-                  添加
-                </button>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {(settings.directBypassLanTargets ?? []).map((item) => (
-                  <span
-                    key={item}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--surface-2)] border border-[var(--line)] text-xs font-mono text-[var(--ink)]"
-                  >
-                    <span>{item}</span>
+      {/* TAB 6: 关于与许可 */}
+      {tab === 'about' && (
+        <div role="tabpanel" aria-label="关于与许可">
+          <PageSectionHost
+            pageKey="settings:about"
+            defs={[{ id: 'about_license', label: '关于与开源许可' }]}
+            toolbarTitle="关于页卡片布局"
+            renderSection={(sectionId) =>
+              sectionId === 'about_license' ? (
+                <div className="sx-card p-6 space-y-3 max-w-3xl" data-testid="settings-about-license-card">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={customAppIconUrl || '/prismline-logo.png'}
+                        alt=""
+                        aria-hidden="true"
+                        className="w-11 h-11 shrink-0 rounded-xl object-contain drop-shadow-xs bg-[var(--surface-2)] p-1 border border-[var(--line)]"
+                      />
+                      <div>
+                        <h2 className="text-base font-semibold text-[var(--ink)]">
+                          关于 {settings.brandName?.trim() || 'Prismline'} 与开源许可
+                        </h2>
+                        <div className="text-xs text-[var(--muted)]">
+                          {settings.brandSubtitle?.trim() || 'Windows 按应用分流与代理工作台'}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-[var(--brand-soft)] text-[var(--brand-text)]">
+                      v{pkgMeta.version} · GPL-3.0-or-later
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--ink-2)] leading-relaxed">
+                    Copyright © 2026 <strong className="text-[var(--ink)]">shiranzby</strong>。依据 GNU GPL-3.0 第 7(b) 条款与仓库 <code className="font-mono text-[11px]">NOTICE</code>，任何分发、Fork 或二次开发均须保留原作者署名（shiranzby）与原始仓库地址。
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => removeLanBypassTarget(item)}
-                      className="text-[var(--muted)] hover:text-[var(--red-ink)] cursor-pointer"
-                      aria-label={`移除 ${item}`}
+                      data-testid="settings-check-app-release-btn"
+                      disabled={checkingAppRelease}
+                      className="sx-btn text-xs"
+                      onClick={() => {
+                        setCheckingAppRelease(true)
+                        setAppReleaseErr(null)
+                        void api
+                          .checkAppRelease(aboutUseProxy)
+                          .then((res) => {
+                            if (mountedRef.current) setAppReleaseCheck(res)
+                          })
+                          .catch((e) => {
+                            if (mountedRef.current) setAppReleaseErr(String(e))
+                          })
+                          .finally(() => {
+                            if (mountedRef.current) setCheckingAppRelease(false)
+                          })
+                      }}
                     >
-                      <X className="w-3 h-3" />
+                      <RefreshCw className={`w-3.5 h-3.5 ${checkingAppRelease ? 'animate-spin' : ''}`} />
+                      <span>{checkingAppRelease ? '检查中...' : '检查应用更新'}</span>
                     </button>
-                  </span>
-                ))}
-                {(settings.directBypassLanTargets ?? []).length === 0 && (
-                  <span className="text-[11px] text-[var(--muted)]">暂未配置额外内网直连目标</span>
-                )}
-              </div>
-            </div>
-          </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--ink-2)]">
+                      <ToggleSwitch
+                        checked={aboutUseProxy}
+                        ariaLabel="检查应用更新时通过本地代理"
+                        onChange={setAboutUseProxy}
+                      />
+                      <span>{aboutUseProxy ? '经本地代理' : '直连'}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="sx-btn text-xs"
+                      onClick={() => openExternalUrl('https://github.com/shiranzby/Prismline')}
+                    >
+                      GitHub 仓库 (shiranzby/Prismline)
+                    </button>
+                    <button
+                      type="button"
+                      className="sx-btn text-xs"
+                      onClick={() => setTab('core_update')}
+                    >
+                      前往更新中心与镜像测速
+                    </button>
+                  </div>
+                  {appReleaseErr && (
+                    <div role="alert" className="text-[11px] text-[var(--red-ink)]">
+                      {appReleaseErr}
+                    </div>
+                  )}
+                  {appReleaseCheck && (
+                    <div
+                      role="status"
+                      data-testid="settings-app-release-status"
+                      className="text-[11px] text-[var(--ink-2)] flex flex-wrap items-center gap-2 font-mono"
+                    >
+                      <span>
+                        当前 v{appReleaseCheck.currentVersion} · 最新 {appReleaseCheck.latestVersion}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full font-sans font-medium ${
+                          appReleaseCheck.hasUpdate
+                            ? 'bg-[var(--amber-bg)] text-[var(--amber-ink)]'
+                            : 'bg-[var(--green-bg)] text-[var(--green-ink)]'
+                        }`}
+                      >
+                        {appReleaseCheck.hasUpdate ? '发现新版本' : '已是最新'}
+                      </span>
+                      {appReleaseCheck.hasUpdate && appReleaseCheck.releaseUrl && (
+                        <button
+                          type="button"
+                          data-testid="settings-app-release-link"
+                          className="sx-btn text-[11px] min-h-[26px] px-2 py-0.5 font-sans"
+                          onClick={() => openExternalUrl(appReleaseCheck.releaseUrl)}
+                        >
+                          前往 Release 下载
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : null
+            }
+          />
         </div>
       )}
 
@@ -4216,7 +4050,6 @@ export function SettingsPage() {
             </button>
             <button
               type="button"
-              disabled={backupBusy !== null}
               className="sx-btn bg-[var(--red-solid)] text-white border-transparent hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
               onClick={() => {
                 setResetConfirmOpen(false)
@@ -4268,37 +4101,6 @@ export function SettingsPage() {
       </Modal>
 
       <Modal
-        open={webdavRestoreTarget !== null}
-        title="确认从 WebDAV 云端恢复"
-        subtitle={webdavRestoreTarget ?? undefined}
-        onClose={() => setWebdavRestoreTarget(null)}
-        widthClass="max-w-md"
-        footer={
-          <>
-            <button type="button" className="sx-btn" onClick={() => setWebdavRestoreTarget(null)}>
-              取消
-            </button>
-            <button
-              type="button"
-              disabled={backupBusy !== null}
-              className="sx-btn bg-[var(--red-solid)] text-white border-transparent hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
-              onClick={() => {
-                if (!webdavRestoreTarget) return
-                const file = webdavRestoreTarget
-                setWebdavRestoreTarget(null)
-                void handleWebDavRestore(file)
-              }}
-            >
-              确认恢复
-            </button>
-          </>
-        }
-      >
-        <p className="text-xs text-[var(--ink-2)] leading-relaxed">
-          恢复云端备份将覆盖当前的设置、订阅列表、应用分流规则与链式配置，并在应用失败时自动回滚。确认继续吗？
-        </p>
-      </Modal>
-      <Modal
         open={serviceConfirmMode !== null}
         title={serviceConfirmMode === 'uninstall' ? '确认卸载 PrismlineService' : '确认安装 PrismlineService'}
         subtitle="该操作需要 Windows 管理员 UAC 授权"
@@ -4349,7 +4151,7 @@ export function SettingsPage() {
         profileCount={profiles.profiles.length}
         mixedPort={settings.mixedPort}
         controllerPort={settings.controllerPort}
-        onGoSettingsCore={() => setTab('proxy_core')}
+        onGoSettingsCore={() => setTab('core_update')}
         onGoProfiles={() => setPage('profiles')}
         onOpenMihomoReleases={() => openExternalUrl('https://github.com/MetaCubeX/mihomo/releases')}
       />

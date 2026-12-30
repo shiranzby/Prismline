@@ -1,16 +1,32 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
+  Archive,
   ArrowUpToLine,
   Check,
   Copy,
   Download,
   RefreshCw,
+  Regex,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   X
 } from 'lucide-react'
 import { CSelect } from '../components/CSelect'
+import { useContextMenu } from '../components/ContextMenu'
+import { FlagText } from '../components/FlagIcon'
+import { Modal } from '../components/Modal'
+import { ModuleCustomizerPopover } from '../components/ModuleCustomizerPopover'
+import { PageSectionHost } from '../components/PageSectionHost'
 import { SegmentedTabs } from '../components/SegmentedTabs'
+import { ToggleSwitch } from '../components/ToggleSwitch'
+import type { LogCacheSummary } from '../types/sparklex'
+import { formatBytes } from '../utils/format'
+import {
+  DEFAULT_LOG_VISIBLE_FIELDS,
+  LOG_FIELD_DEFS,
+  parseStructuredCoreLog
+} from '../utils/logParser'
 import { safeCompileRegex } from '../utils/powerFeatures'
 import { useDocumentVisible } from '../hooks/useDocumentVisible'
 import { api } from '../services/api'
@@ -156,8 +172,46 @@ function parseLogLine(
   return { key, raw: clean, timeDisplay, level, message, source, fresh: isFresh }
 }
 
+const LOGS_SECTION_DEFS = [
+  { id: 'toolbar', label: '日志筛选与控制栏' },
+  { id: 'console', label: '日志实时控制台' }
+]
+
 export function LogsPage() {
-  const { settings, coreStatus, patchAdvanced, notify } = useAppStore()
+  const { openContextMenu } = useContextMenu()
+  const { settings, coreStatus, patchSettings, patchAdvanced, notify } = useAppStore()
+  const logVisibleFields = useMemo(() => {
+    const raw = settings?.advanced?.logVisibleFields
+    return Array.isArray(raw) && raw.length > 0 ? raw : DEFAULT_LOG_VISIBLE_FIELDS
+  }, [settings?.advanced?.logVisibleFields])
+  const [logFieldOrder, setLogFieldOrder] = useState<string[]>(() => {
+    const allIds = LOG_FIELD_DEFS.map((d) => d.id)
+    try {
+      const saved = window.localStorage.getItem('prismline.logs.fieldOrder')
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter((id): id is string => typeof id === 'string' && allIds.includes(id))
+          for (const id of allIds) {
+            if (!valid.includes(id)) valid.push(id)
+          }
+          return valid
+        }
+      }
+    } catch {
+      // Ignore storage access errors in restricted webviews.
+    }
+    const seed = [...logVisibleFields]
+    for (const id of allIds) {
+      if (!seed.includes(id)) seed.push(id)
+    }
+    return seed
+  })
+  const logFieldSet = useMemo(() => new Set(logVisibleFields), [logVisibleFields])
+  const effectiveOrderedVisibleFields = useMemo(
+    () => logFieldOrder.filter((id) => logFieldSet.has(id)),
+    [logFieldOrder, logFieldSet]
+  )
   const [tab, setTab] = useState<LogSourceTab>('core')
   const [coreLines, setCoreLines] = useState<string[]>(
     () => getCachedLogsSnapshot()?.coreLines ?? []
@@ -173,6 +227,133 @@ export function LogsPage() {
   const [atTop, setAtTop] = useState(true)
   const [copied, setCopied] = useState(false)
   const [exportedPath, setExportedPath] = useState<string | null>(null)
+  const [logSettingsOpen, setLogSettingsOpen] = useState(false)
+  const [maxLinesDraft, setMaxLinesDraft] = useState<string>(String(settings?.logMaxLines ?? 1000))
+  const [rotateMbDraft, setRotateMbDraft] = useState<string>(String(settings?.logRotateMaxMb ?? 5))
+  const [rotateFilesDraft, setRotateFilesDraft] = useState<string>(String(settings?.logRotateMaxFiles ?? 5))
+  const [logFontSize, setLogFontSize] = useState<'compact' | 'normal' | 'large'>(() => {
+    try {
+      const v = window.localStorage.getItem('prismline.logs.fontSize')
+      if (v === 'compact' || v === 'large') return v
+    } catch {
+      // ignore
+    }
+    return 'normal'
+  })
+  const [logWrap, setLogWrap] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('prismline.logs.wrap') !== '0'
+    } catch {
+      return true
+    }
+  })
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [archiveSummary, setArchiveSummary] = useState<LogCacheSummary | null>(null)
+  const [selectedArchive, setSelectedArchive] = useState<string | null>(null)
+  const [archiveLines, setArchiveLines] = useState<string[]>([])
+  const [archiveLoading, setArchiveLoading] = useState(false)
+  const [clearModalOpen, setClearModalOpen] = useState(false)
+  const [clearBusy, setClearBusy] = useState(false)
+
+  useEffect(() => {
+    setMaxLinesDraft(String(settings?.logMaxLines ?? 1000))
+    setRotateMbDraft(String(settings?.logRotateMaxMb ?? 5))
+    setRotateFilesDraft(String(settings?.logRotateMaxFiles ?? 5))
+  }, [settings?.logMaxLines, settings?.logRotateMaxMb, settings?.logRotateMaxFiles])
+
+  const openArchiveViewer = useCallback(async () => {
+    setArchiveOpen(true)
+    setArchiveLoading(true)
+    try {
+      const summary = await api.listLogArchives()
+      setArchiveSummary(summary)
+      if (summary.archives.length > 0 && !selectedArchive) {
+        const first = summary.archives[0].fileName
+        setSelectedArchive(first)
+        const lines = await api.readLogArchive(first, 500)
+        setArchiveLines(lines)
+      }
+    } catch (e) {
+      notify('err', `读取日志归档失败：${String(e)}`)
+    } finally {
+      setArchiveLoading(false)
+    }
+  }, [notify, selectedArchive])
+
+  const loadArchiveFile = useCallback(async (fileName: string) => {
+    setSelectedArchive(fileName)
+    setArchiveLoading(true)
+    try {
+      const lines = await api.readLogArchive(fileName, 500)
+      setArchiveLines(lines)
+    } catch (e) {
+      notify('err', `读取归档文件失败：${String(e)}`)
+    } finally {
+      setArchiveLoading(false)
+    }
+  }, [notify])
+
+  const handleSaveLogPolicy = async () => {
+    const maxLines = Math.max(200, Math.min(20000, Math.round(Number(maxLinesDraft) || 1000)))
+    const maxMb = Math.max(1, Math.min(100, Math.round(Number(rotateMbDraft) || 5)))
+    const maxFiles = Math.max(1, Math.min(50, Math.round(Number(rotateFilesDraft) || 5)))
+    try {
+      await patchSettings({
+        logMaxLines: maxLines,
+        logRotateMaxMb: maxMb,
+        logRotateMaxFiles: maxFiles
+      })
+      setMaxLinesDraft(String(maxLines))
+      setRotateMbDraft(String(maxMb))
+      setRotateFilesDraft(String(maxFiles))
+      setLogSettingsOpen(false)
+      notify('ok', `日志策略已保存（上限 ${maxLines} 行 · 单文件 ${maxMb} MB · 保留 ${maxFiles} 份）`)
+    } catch (e) {
+      notify('err', `保存日志策略失败：${String(e)}`)
+    }
+  }
+
+  const handleScopedClear = async (scope: 'memory' | 'active' | 'all_disk') => {
+    setClearBusy(true)
+    try {
+      const freed = await api.clearLogCache(scope)
+      if (scope === 'memory') {
+        if (tab === 'core') {
+          setCoreLines([])
+          setCachedLogsSnapshot({ coreLines: [] })
+        } else {
+          setAppLines([])
+          setCachedLogsSnapshot({ appLines: [] })
+        }
+      } else {
+        setCoreLines([])
+        setAppLines([])
+        setCachedLogsSnapshot({ coreLines: [], appLines: [] })
+      }
+      seenKeysRef.current.core.clear()
+      seenKeysRef.current.app.clear()
+      prevScrollHeightRef.current = 0
+      prevNewestKeyRef.current = ''
+      setClearModalOpen(false)
+      if (scope === 'all_disk') {
+        setArchiveSummary({ totalBytes: 0, archiveCount: 0, memoryLines: 0, archives: [] })
+        setSelectedArchive(null)
+        setArchiveLines([])
+      }
+      notify(
+        'ok',
+        scope === 'memory'
+          ? '已清空当前内存日志视图'
+          : scope === 'active'
+            ? '已清空内存与当前活跃日志文件'
+            : `已清空全部日志与归档（释放 ${formatBytes(freed)}）`
+      )
+    } catch (e) {
+      notify('err', `清理日志失败：${String(e)}`)
+    } finally {
+      setClearBusy(false)
+    }
+  }
 
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const seenKeysRef = useRef<{ core: Set<string>; app: Set<string> }>({
@@ -249,14 +430,16 @@ export function LogsPage() {
     setAtTop(true)
   }, [tab])
 
+  const maxVisibleLines = Math.max(200, Math.min(20000, settings?.logMaxLines ?? 1000))
   const parsedEntries = useMemo<ParsedLogEntry[]>(() => {
     const rawList = tab === 'core' ? coreLines : appLines
+    const sliced = rawList.length > maxVisibleLines ? rawList.slice(-maxVisibleLines) : rawList
     const seedBaseline = !seededTabsRef.current[tab]
     const tabSeen = seenKeysRef.current[tab]
-    return rawList.map((line, i) =>
+    return sliced.map((line, i) =>
       parseLogLine(line, i, tab, tabSeen, seedBaseline)
     )
-  }, [tab, coreLines, appLines])
+  }, [tab, coreLines, appLines, maxVisibleLines])
 
   useEffect(() => {
     if (parsedEntries.length > 0) {
@@ -414,6 +597,16 @@ export function LogsPage() {
 
   return (
     <div className="flex flex-col gap-4 h-[calc(100vh-var(--topbar-h)-2.5rem)] min-h-[480px]">
+      <PageSectionHost
+        pageKey="logs"
+        defs={LOGS_SECTION_DEFS}
+        toolbarTitle="运行日志页布局"
+        rootClassName="flex flex-col flex-1 min-h-0 gap-3"
+        className="flex flex-col flex-1 min-h-0 gap-3"
+        itemClassNameFn={(id) => (id === 'console' ? 'flex-1 min-h-0 flex flex-col' : 'shrink-0')}
+        renderSection={(sectionId) => {
+          if (sectionId === 'toolbar') {
+            return (
       <div className="sx-card p-3.5 space-y-3 shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
@@ -453,6 +646,48 @@ export function LogsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <ModuleCustomizerPopover
+              size="sm"
+              buttonLabel="日志字段"
+              title="日志字段显示与顺序"
+              items={LOG_FIELD_DEFS}
+              orderedIds={logFieldOrder}
+              visibleIds={logVisibleFields}
+              onChangeVisible={(next) => {
+                const safe = next.length > 0 ? next : ['time', 'level']
+                const nextSet = new Set(safe)
+                const orderedVisible = logFieldOrder.filter((id) => nextSet.has(id))
+                for (const id of safe) {
+                  if (!orderedVisible.includes(id)) orderedVisible.push(id)
+                }
+                void patchAdvanced({ logVisibleFields: orderedVisible }).catch(() => undefined)
+              }}
+              onChangeOrder={(next) => {
+                setLogFieldOrder(next)
+                try {
+                  window.localStorage.setItem('prismline.logs.fieldOrder', JSON.stringify(next))
+                } catch {
+                  // Ignore storage errors.
+                }
+                const visibleOnly = next.filter((id) => logFieldSet.has(id))
+                if (visibleOnly.length > 0) {
+                  void patchAdvanced({ logVisibleFields: visibleOnly }).catch(() => undefined)
+                }
+              }}
+              onReset={() => {
+                const full = LOG_FIELD_DEFS.map((d) => d.id)
+                setLogFieldOrder(full)
+                try {
+                  window.localStorage.removeItem('prismline.logs.fieldOrder')
+                } catch {
+                  // Ignore storage errors.
+                }
+                void patchAdvanced({ logVisibleFields: [...DEFAULT_LOG_VISIBLE_FIELDS] }).catch(
+                  () => undefined
+                )
+              }}
+              testId="logs-field-customizer"
+            />
             {!atTop && (
               <button
                 type="button"
@@ -517,14 +752,15 @@ export function LogsPage() {
               aria-label="切换正则表达式过滤"
               aria-pressed={regexMode}
               onClick={() => setRegexMode((v) => !v)}
-              className={`sx-btn text-xs font-mono shrink-0 ${
+              className={`sx-btn text-xs inline-flex items-center gap-1.5 shrink-0 ${
                 regexMode
                   ? 'border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-text)]'
                   : ''
               }`}
               title="切换安全正则表达式过滤（最长 128 字符）"
             >
-              .*
+              <Regex className="w-3.5 h-3.5" />
+              <span>正则</span>
             </button>
             {query && (
               <button
@@ -561,6 +797,24 @@ export function LogsPage() {
             </div>
             <button
               type="button"
+              data-testid="logs-policy-btn"
+              onClick={() => setLogSettingsOpen((v) => !v)}
+              className={`sx-btn text-xs inline-flex items-center gap-1.5 ${
+                logSettingsOpen ? 'border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-text)]' : ''
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" /> 轮转 ({maxVisibleLines})
+            </button>
+            <button
+              type="button"
+              data-testid="logs-archives-btn"
+              onClick={() => void openArchiveViewer()}
+              className="sx-btn text-xs inline-flex items-center gap-1.5"
+            >
+              <Archive className="w-3.5 h-3.5" /> 归档
+            </button>
+            <button
+              type="button"
               onClick={() => void copySanitizedLogs()}
               className="sx-btn text-xs hover:border-[var(--brand)]"
             >
@@ -576,7 +830,11 @@ export function LogsPage() {
             </button>
             <button
               type="button"
-              onClick={() => void handleClearLogs()}
+              data-testid="logs-clear-btn"
+              onClick={() => {
+                void api.listLogArchives().then(setArchiveSummary).catch(() => undefined)
+                setClearModalOpen(true)
+              }}
               className="sx-btn text-xs text-[var(--red-ink)] hover:bg-[var(--red-bg)]"
             >
               <Trash2 className="w-3.5 h-3.5" /> 清空
@@ -600,14 +858,99 @@ export function LogsPage() {
           </div>
         )}
 
+        {logSettingsOpen && (
+          <div className="sx-card-subtle p-3 flex flex-wrap items-end gap-3 text-xs" data-testid="logs-policy-panel">
+            <label className="space-y-1">
+              <div className="text-[11px] text-[var(--muted)]">最大保留行数（200–20000）</div>
+              <input
+                type="number"
+                min={200}
+                max={20000}
+                step={100}
+                value={maxLinesDraft}
+                onChange={(e) => setMaxLinesDraft(e.target.value)}
+                className="sx-input w-32 font-mono text-xs"
+              />
+            </label>
+            <label className="space-y-1">
+              <div className="text-[11px] text-[var(--muted)]">单文件轮转上限 (MB)</div>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={rotateMbDraft}
+                onChange={(e) => setRotateMbDraft(e.target.value)}
+                className="sx-input w-28 font-mono text-xs"
+              />
+            </label>
+            <label className="space-y-1">
+              <div className="text-[11px] text-[var(--muted)]">归档保留份数</div>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                value={rotateFilesDraft}
+                onChange={(e) => setRotateFilesDraft(e.target.value)}
+                className="sx-input w-24 font-mono text-xs"
+              />
+            </label>
+            <div className="space-y-1">
+              <div className="text-[11px] text-[var(--muted)]">显示字号</div>
+              <SegmentedTabs<'compact' | 'normal' | 'large'>
+                size="xs"
+                value={logFontSize}
+                onChange={(v) => {
+                  setLogFontSize(v)
+                  try {
+                    window.localStorage.setItem('prismline.logs.fontSize', v)
+                  } catch {
+                    // ignore
+                  }
+                }}
+                options={[
+                  { value: 'compact', label: '紧凑' },
+                  { value: 'normal', label: '标准' },
+                  { value: 'large', label: '大号' }
+                ]}
+                ariaLabel="日志字号"
+              />
+            </div>
+            <div className="sx-ctrl-pill-sm h-8">
+              <ToggleSwitch
+                checked={logWrap}
+                onChange={(v) => {
+                  setLogWrap(v)
+                  try {
+                    window.localStorage.setItem('prismline.logs.wrap', v ? '1' : '0')
+                  } catch {
+                    // ignore
+                  }
+                }}
+                ariaLabel="自动换行"
+              />
+              <span>自动换行</span>
+            </div>
+            <button
+              type="button"
+              className="sx-btn sx-btn-primary text-xs ml-auto"
+              onClick={() => void handleSaveLogPolicy()}
+            >
+              保存策略
+            </button>
+          </div>
+        )}
+
         {exportedPath && (
           <div className="px-3 py-2 rounded-[9px] bg-[var(--brand-soft)] text-[var(--brand-text)] text-xs flex items-center gap-2 font-mono break-all">
             <ShieldCheck className="w-4 h-4 shrink-0" /> 已安全脱敏并导出诊断日志：{exportedPath}
           </div>
         )}
       </div>
+            )
+          }
 
-      {/* Reverse-chronological Log Console (Newest First + .sx-log-fresh-in) */}
+          if (sectionId === 'console') {
+            return (
       <div className="sx-card overflow-hidden flex-1 min-h-0 flex flex-col">
         <div
           ref={viewportRef}
@@ -615,7 +958,9 @@ export function LogsPage() {
             const top = e.currentTarget.scrollTop
             setAtTop(top < 48)
           }}
-          className="flex-1 min-h-0 overflow-y-auto divide-y divide-[var(--line)]/60 font-mono text-[13.5px] leading-relaxed"
+          className={`flex-1 min-h-0 overflow-y-auto divide-y divide-[var(--line)]/60 font-mono leading-relaxed ${
+            logFontSize === 'compact' ? 'text-[12px]' : logFontSize === 'large' ? 'text-[15px]' : 'text-[13.5px]'
+          } ${logWrap ? '' : 'overflow-x-auto whitespace-nowrap'}`}
         >
           {filteredNewestFirst.length === 0 ? (
             <div className="p-10 text-center text-sm text-[var(--muted)] font-sans">
@@ -637,32 +982,295 @@ export function LogsPage() {
                   : entry.level === 'warn'
                     ? 'text-[var(--amber-ink)]'
                     : 'text-[var(--ink)]'
+              const structured =
+                entry.source === 'core' ? parseStructuredCoreLog(entry.message || entry.raw) : null
+              const fieldOrder = effectiveOrderedVisibleFields
 
               return (
                 <div
                   key={entry.key}
-                  className={`px-3.5 py-2 flex items-start gap-2.5 hover:bg-[var(--surface-2)]/60 ${
+                  onContextMenu={(e) => {
+                    openContextMenu(e, [
+                      { kind: 'label', id: `lg-hdr-${entry.key}`, label: `日志 · ${entry.level.toUpperCase()}` },
+                      {
+                        id: `lg-copy-${entry.key}`,
+                        label: '复制日志条目',
+                        icon: <Copy className="w-3.5 h-3.5" />,
+                        onSelect: () => {
+                          void copyTextWithFallback(entry.raw).then((ok) => {
+                            if (ok) notify('ok', '已复制日志条目')
+                          })
+                        }
+                      },
+                      {
+                        id: `lg-filter-${entry.key}`,
+                        label: `仅看 ${entry.level.toUpperCase()} 级别`,
+                        onSelect: () => setLevelFilter(entry.level)
+                      },
+                      {
+                        id: `lg-filter-all-${entry.key}`,
+                        label: '显示全部级别',
+                        onSelect: () => setLevelFilter('all')
+                      },
+                      { kind: 'separator', id: `lg-sep-${entry.key}` },
+                      {
+                        id: `lg-clear-${entry.key}`,
+                        label: '清空当前日志',
+                        icon: <Trash2 className="w-3.5 h-3.5" />,
+                        tone: 'danger',
+                        onSelect: () => void handleClearLogs()
+                      }
+                    ])
+                  }}
+                  className={`px-3.5 py-2 flex items-start gap-x-2 gap-y-1 hover:bg-[var(--surface-2)]/60 ${
+                    logWrap ? 'flex-wrap' : 'flex-nowrap'
+                  } ${
                     entry.fresh ? 'sx-log-fresh-in' : ''
                   }`}
                 >
-                  <span className="text-[12px] text-[var(--muted)] shrink-0 num pt-0.5">
-                    {entry.timeDisplay}
-                  </span>
-                  <span className="text-[12px] w-[42px] text-center px-1 py-0.5 rounded bg-[var(--surface-2)] text-[var(--muted)] shrink-0 uppercase">
-                    {entry.source === 'core' ? 'CORE' : 'APP'}
-                  </span>
-                  <span className={`text-[12px] w-[52px] text-center px-1 py-0.5 rounded font-semibold uppercase shrink-0 ${badgeCls}`}>
-                    {entry.level}
-                  </span>
-                  <span className={`break-all leading-relaxed flex-1 ${textCls}`}>
-                    {entry.message || entry.raw}
-                  </span>
+                  {structured ? (
+                    fieldOrder.map((fid) => {
+                      switch (fid) {
+                        case 'time':
+                          return (
+                            <span key="time" className="text-[12px] text-[var(--muted)] shrink-0 num pt-0.5">
+                              {entry.timeDisplay}
+                            </span>
+                          )
+                        case 'source':
+                          return (
+                            <span
+                              key="source"
+                              className="text-[11px] w-[42px] text-center px-1 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)] shrink-0 uppercase"
+                            >
+                              {entry.source === 'core' ? 'CORE' : 'APP'}
+                            </span>
+                          )
+                        case 'level':
+                          return (
+                            <span
+                              key="level"
+                              className={`text-[11px] w-[48px] text-center px-1 py-0.5 rounded font-semibold uppercase shrink-0 ${badgeCls}`}
+                            >
+                              {entry.level}
+                            </span>
+                          )
+                        case 'protocol':
+                          return structured.protocol ? (
+                            <span
+                              key="protocol"
+                              className={`text-[11px] px-1.5 py-0.5 rounded font-semibold shrink-0 ${
+                                structured.protocol === 'UDP'
+                                  ? 'bg-[var(--amber-bg)] text-[var(--amber-ink)]'
+                                  : structured.protocol === 'DNS'
+                                    ? 'bg-[var(--secondary-soft)] text-[var(--secondary-text)]'
+                                    : 'bg-[var(--brand-soft)] text-[var(--brand-text)]'
+                              }`}
+                            >
+                              {structured.protocol}
+                            </span>
+                          ) : null
+                        case 'src':
+                          return structured.src ? (
+                            <span key="src" className="text-[12.5px] text-[var(--ink-2)] break-all">
+                              {structured.src}
+                            </span>
+                          ) : null
+                        case 'arrow':
+                          return logFieldSet.has('src') &&
+                            logFieldSet.has('dst') &&
+                            structured.src &&
+                            structured.dst ? (
+                            <span key="arrow" className="text-[12px] text-[var(--muted)] shrink-0">
+                              →
+                            </span>
+                          ) : null
+                        case 'dst':
+                          return structured.dst ? (
+                            <span key="dst" className="text-[12.5px] font-medium text-[var(--ink)] break-all">
+                              {structured.dst}
+                            </span>
+                          ) : null
+                        case 'rule':
+                          return structured.rule ? (
+                            <span
+                              key="rule"
+                              className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--green-bg)] text-[var(--green-ink)] break-all"
+                            >
+                              {structured.rule}
+                            </span>
+                          ) : null
+                        case 'processPath':
+                          return structured.processPath ? (
+                            <span
+                              key="processPath"
+                              className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--muted)] break-all"
+                            >
+                              {structured.processPath}
+                            </span>
+                          ) : null
+                        case 'group':
+                          return structured.group ? (
+                            <span
+                              key="group"
+                              className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--secondary-soft)] text-[var(--secondary-text)] inline-flex items-center gap-1 max-w-full"
+                            >
+                              <FlagText text={structured.group} inferMissingFlag size="xs" />
+                            </span>
+                          ) : null
+                        case 'node':
+                          return structured.node ? (
+                            <span
+                              key="node"
+                              className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand-text)] inline-flex items-center gap-1 max-w-full"
+                            >
+                              <FlagText text={structured.node} inferMissingFlag size="xs" />
+                            </span>
+                          ) : null
+                        default:
+                          return null
+                      }
+                    })
+                  ) : (
+                    <>
+                      {logFieldSet.has('time') && (
+                        <span className="text-[12px] text-[var(--muted)] shrink-0 num pt-0.5">
+                          {entry.timeDisplay}
+                        </span>
+                      )}
+                      {logFieldSet.has('source') && (
+                        <span className="text-[12px] w-[42px] text-center px-1 py-0.5 rounded bg-[var(--surface-2)] text-[var(--muted)] shrink-0 uppercase">
+                          {entry.source === 'core' ? 'CORE' : 'APP'}
+                        </span>
+                      )}
+                      {logFieldSet.has('level') && (
+                        <span className={`text-[12px] w-[52px] text-center px-1 py-0.5 rounded font-semibold uppercase shrink-0 ${badgeCls}`}>
+                          {entry.level}
+                        </span>
+                      )}
+                      <span className={`break-all leading-relaxed flex-1 ${textCls}`}>
+                        <FlagText text={entry.message || entry.raw} inferMissingFlag={false} size="xs" />
+                      </span>
+                    </>
+                  )}
                 </div>
               )
             })
           )}
         </div>
       </div>
+            )
+          }
+
+          return null
+        }}
+      />
+
+      {/* Log Archive Viewer Modal */}
+      <Modal
+        open={archiveOpen}
+        title="历史日志归档"
+        subtitle={
+          archiveSummary
+            ? `共 ${archiveSummary.archiveCount} 份归档 · 磁盘占用 ${formatBytes(archiveSummary.totalBytes)}`
+            : '自动在超过行数或体积上限时轮转归档'
+        }
+        onClose={() => setArchiveOpen(false)}
+        widthClass="max-w-4xl"
+      >
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs" data-testid="logs-archive-modal">
+          <div className="space-y-1.5 max-h-[52vh] overflow-y-auto pr-1">
+            {archiveSummary?.archives.length ? (
+              archiveSummary.archives.map((a) => (
+                <button
+                  key={a.fileName}
+                  type="button"
+                  onClick={() => void loadArchiveFile(a.fileName)}
+                  className={`w-full text-left rounded-lg border px-2.5 py-2 cursor-pointer transition-colors ${
+                    selectedArchive === a.fileName
+                      ? 'bg-[var(--brand-soft)] border-[var(--brand-line)] text-[var(--brand-text)]'
+                      : 'bg-[var(--surface-2)]/50 border-[var(--line)] text-[var(--ink-2)] hover:border-[var(--brand-line)]'
+                  }`}
+                >
+                  <div className="font-mono text-[11px] truncate font-medium">{a.fileName}</div>
+                  <div className="text-[10px] text-[var(--muted)] mt-0.5 num flex justify-between gap-2">
+                    <span>
+                      {a.source === 'core'
+                        ? '内核'
+                        : a.source === 'app'
+                          ? '启动'
+                          : a.source === 'diagnostic'
+                            ? '诊断'
+                            : '其他'}
+                    </span>
+                    <span>{formatBytes(a.sizeBytes)}</span>
+                  </div>
+                </button>
+              ))
+            ) : (
+              <div className="text-[var(--muted)] py-6 text-center">暂无轮转归档文件</div>
+            )}
+          </div>
+          <div className="md:col-span-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-3 max-h-[52vh] overflow-auto font-mono text-[11px] leading-relaxed">
+            {archiveLoading ? (
+              <div className="text-[var(--muted)] py-6 text-center">正在读取归档内容...</div>
+            ) : archiveLines.length > 0 ? (
+              archiveLines.map((line, i) => (
+                <div key={i} className="whitespace-pre-wrap break-all py-0.5 border-b border-[var(--line)]/40 last:border-0">
+                  {line}
+                </div>
+              ))
+            ) : (
+              <div className="text-[var(--muted)] py-6 text-center">请在左侧选择一份归档文件预览</div>
+            )}
+          </div>
+        </div>
+      </Modal>
+
+      {/* Scoped Log Cache Clear Modal */}
+      <Modal
+        open={clearModalOpen}
+        title="清空日志缓存"
+        subtitle={
+          archiveSummary
+            ? `磁盘归档 ${archiveSummary.archiveCount} 份（${formatBytes(archiveSummary.totalBytes)}）· 内存缓冲 ${coreLines.length + appLines.length} 行`
+            : '选择需要清理的日志范围'
+        }
+        onClose={() => {
+          if (!clearBusy) setClearModalOpen(false)
+        }}
+        widthClass="max-w-md"
+      >
+        <div className="space-y-2.5 text-xs" data-testid="logs-clear-modal">
+          <button
+            type="button"
+            disabled={clearBusy}
+            onClick={() => void handleScopedClear('memory')}
+            className="w-full text-left rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 hover:border-[var(--brand-line)] p-3 cursor-pointer transition-colors"
+          >
+            <div className="font-semibold text-[var(--ink)]">仅清空当前内存视图</div>
+            <div className="text-[11px] text-[var(--muted)] mt-0.5">保留磁盘活跃日志与所有轮转归档，适合临时清屏观察新流量</div>
+          </button>
+          <button
+            type="button"
+            disabled={clearBusy}
+            onClick={() => void handleScopedClear('active')}
+            className="w-full text-left rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 hover:border-[var(--brand-line)] p-3 cursor-pointer transition-colors"
+          >
+            <div className="font-semibold text-[var(--ink)]">清空内存 + 活跃日志文件</div>
+            <div className="text-[11px] text-[var(--muted)] mt-0.5">重置当前 mihomo.log 与 startup.log，保留历史归档</div>
+          </button>
+          <button
+            type="button"
+            disabled={clearBusy}
+            onClick={() => void handleScopedClear('all_disk')}
+            className="w-full text-left rounded-xl border border-[var(--red)]/35 bg-[var(--red-bg)]/60 hover:bg-[var(--red-bg)] p-3 cursor-pointer transition-colors"
+          >
+            <div className="font-semibold text-[var(--red-ink)]">清空全部内存、活跃日志与历史归档</div>
+            <div className="text-[11px] text-[var(--red-ink)]/80 mt-0.5">彻底释放磁盘日志缓存空间，此操作不可恢复</div>
+          </button>
+        </div>
+      </Modal>
     </div>
   )
 }

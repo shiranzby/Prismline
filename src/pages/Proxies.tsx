@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CollapseInput } from '../components/CollapseInput'
+import { useContextMenu } from '../components/ContextMenu'
 import { FlagIcon, FlagText } from '../components/FlagIcon'
 import {
   MAX_NODE_TAG_LABEL,
@@ -27,6 +28,7 @@ import {
   saveNodeTagRules,
   type NodeTagRule
 } from '../utils/powerFeatures'
+import { copyTextWithFallback } from '../utils/clipboard'
 import { inferCountryCodeFromText } from '../utils/countryFlags'
 import {
   formatIpLocationFull,
@@ -188,6 +190,9 @@ export interface ProxyNodeCardProps {
   onRegisterRef?: (groupName: string, nodeName: string, el: HTMLDivElement | null) => void
   onSelect?: (group: string, node: string) => void
   onTest?: (nodeName: string) => void
+  onProbeIp?: (nodeName: string) => void
+  onOpenTags?: (nodeName: string) => void
+  onHideNode?: (groupName: string, nodeName: string) => void
   onHoverStart?: (group: ProxyGroupView, nodeName: string, el: HTMLElement) => void
   onHoverEnd?: () => void
 }
@@ -210,9 +215,13 @@ export const ProxyNodeCard = memo(function ProxyNodeCard({
   onRegisterRef,
   onSelect,
   onTest,
+  onProbeIp,
+  onOpenTags,
+  onHideNode,
   onHoverStart,
   onHoverEnd
 }: ProxyNodeCardProps) {
+  const { openContextMenu } = useContextMenu()
   const paddingClass =
     density === 'compact' ? 'p-2' : density === 'comfortable' ? 'p-3.5' : 'p-2.5'
 
@@ -470,9 +479,94 @@ export const ProxyNodeCard = memo(function ProxyNodeCard({
       onMouseEnter={
         onHoverStart && !preview ? (e) => onHoverStart(group, nodeName, e.currentTarget) : undefined
       }
+      onPointerEnter={
+        onHoverStart && !preview ? (e) => onHoverStart(group, nodeName, e.currentTarget) : undefined
+      }
+      onPointerMove={
+        onHoverStart && !preview ? (e) => onHoverStart(group, nodeName, e.currentTarget) : undefined
+      }
       onMouseLeave={onHoverEnd && !preview ? onHoverEnd : undefined}
+      onPointerLeave={onHoverEnd && !preview ? onHoverEnd : undefined}
       onClick={
         selectable && !preview && onSelect ? () => onSelect(group.name, nodeName) : undefined
+      }
+      onContextMenu={
+        preview
+          ? undefined
+          : (e) => {
+              openContextMenu(e, [
+                { kind: 'label', id: `pn-hdr-${group.name}-${nodeName}`, label: nodeName },
+                ...(selectable && onSelect
+                  ? [
+                      {
+                        id: `pn-sel-${nodeName}`,
+                        label: selected ? '已选中此节点' : '切换到此节点',
+                        checked: selected,
+                        disabled: selected,
+                        onSelect: () => onSelect(group.name, nodeName)
+                      }
+                    ]
+                  : []),
+                {
+                  id: `pn-test-${nodeName}`,
+                  label: '单独测速',
+                  icon: <Zap className="w-3.5 h-3.5" />,
+                  disabled: testing,
+                  onSelect: () => onTest?.(nodeName)
+                },
+                ...(eligible && onProbeIp
+                  ? [
+                      {
+                        id: `pn-probe-${nodeName}`,
+                        label: '探测出口 IP 与纯净度',
+                        icon: <Radar className="w-3.5 h-3.5" />,
+                        onSelect: () => onProbeIp(nodeName)
+                      }
+                    ]
+                  : []),
+                { kind: 'separator', id: `pn-sep1-${nodeName}` },
+                {
+                  id: `pn-copy-name-${nodeName}`,
+                  label: '复制节点名称',
+                  onSelect: () => {
+                    void copyTextWithFallback(nodeName)
+                  }
+                },
+                ...(hasProbedIp && ipInfo?.ip
+                  ? [
+                      {
+                        id: `pn-copy-ip-${nodeName}`,
+                        label: `复制出口 IP (${ipInfo.ip})`,
+                        onSelect: () => {
+                          void copyTextWithFallback(ipInfo.ip)
+                        }
+                      }
+                    ]
+                  : []),
+                ...(onOpenTags
+                  ? [
+                      {
+                        id: `pn-tag-${nodeName}`,
+                        label: '管理自定义标签',
+                        icon: <Tag className="w-3.5 h-3.5" />,
+                        onSelect: () => onOpenTags(nodeName)
+                      }
+                    ]
+                  : []),
+                ...(onHideNode
+                  ? [
+                      { kind: 'separator' as const, id: `pn-sep2-${nodeName}` },
+                      {
+                        id: `pn-hide-${nodeName}`,
+                        label: '隐藏此节点',
+                        icon: <EyeOff className="w-3.5 h-3.5" />,
+                        tone: 'danger' as const,
+                        onSelect: () => onHideNode(group.name, nodeName)
+                      }
+                    ]
+                  : [])
+              ])
+            }
       }
       className={`group/card relative h-full sx-card ${
         selectable && !preview ? 'sx-pressable cursor-pointer' : 'cursor-default'
@@ -579,6 +673,7 @@ export const ProxyNodeCard = memo(function ProxyNodeCard({
 })
 
 export function ProxiesPage() {
+  const { openContextMenu } = useContextMenu()
   const {
     settings,
     profiles,
@@ -605,13 +700,23 @@ export function ProxiesPage() {
   const nodeRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const [containerWidth, setContainerWidth] = useState(900)
   const hoverProbeTimerRef = useRef<number | null>(null)
+  const glideFlushTimerRef = useRef<number | null>(null)
+  const activeHoverNodeRef = useRef<string | null>(null)
+  const hoverEnteredRef = useRef<{ nodeName: string; enteredAt: number; fired: boolean } | null>(null)
+  const glideCandidatesRef = useRef<string[]>([])
+  const hoverDelayQueueRef = useRef<string[]>([])
+  const activeHoverDelayWorkersRef = useRef(0)
+  const inFlightDelayNodesRef = useRef<Set<string>>(new Set())
   const lastHoverDelayAtRef = useRef<Map<string, number>>(new Map())
+  const localDelaysRef = useRef<Record<string, number>>({})
   const autoProbeOnHoverRef = useRef(adv.autoProbeOnHover)
   autoProbeOnHoverRef.current = adv.autoProbeOnHover
   const testingNodesRef = useRef<Record<string, boolean>>({})
   const nodesRef = useRef(proxies.nodes)
   nodesRef.current = proxies.nodes
-  const testNodeSilentRef = useRef<(nodeName: string, silent: boolean) => void>(() => undefined)
+  const testNodeSilentAsyncRef = useRef<(nodeName: string, silent: boolean) => Promise<void>>(
+    async () => undefined
+  )
   const [studioOpenManual, setStudioOpenManual] = useState(false)
   const [autoFocusSearchGroup, setAutoFocusSearchGroup] = useState<string | null>(null)
   const [nodeTagRules, setNodeTagRules] = useState<NodeTagRule[]>(() => loadNodeTagRules())
@@ -640,33 +745,130 @@ export function ProxiesPage() {
     }
   }, [])
 
-  const handleCardHoverStart = useCallback(
-    (_group: ProxyGroupView, nodeName: string, el: HTMLElement) => {
-      clearHoverProbeTimer()
+  const clearGlideFlushTimer = useCallback(() => {
+    if (glideFlushTimerRef.current !== null) {
+      window.clearTimeout(glideFlushTimerRef.current)
+      glideFlushTimerRef.current = null
+    }
+  }, [])
+
+  const pumpHoverDelayQueue = useCallback((startEpoch: number) => {
+    const MAX_HOVER_DELAY_WORKERS = 4
+    while (
+      activeHoverDelayWorkersRef.current < MAX_HOVER_DELAY_WORKERS &&
+      hoverDelayQueueRef.current.length > 0
+    ) {
+      if (!mountedRef.current || profileEpochRef.current !== startEpoch || !autoProbeOnHoverRef.current) {
+        hoverDelayQueueRef.current = []
+        break
+      }
+      const nextName = hoverDelayQueueRef.current.shift()
+      if (!nextName) break
+      if (testingNodesRef.current[nextName] || inFlightDelayNodesRef.current.has(nextName)) continue
+      const lastAt = lastHoverDelayAtRef.current.get(nextName) ?? 0
+      if (lastAt > 0 && Date.now() - lastAt < 12_000) continue
+      lastHoverDelayAtRef.current.set(nextName, Date.now())
+      activeHoverDelayWorkersRef.current += 1
+      void testNodeSilentAsyncRef.current(nextName, true).finally(() => {
+        if (!mountedRef.current || profileEpochRef.current !== startEpoch) return
+        activeHoverDelayWorkersRef.current = Math.max(0, activeHoverDelayWorkersRef.current - 1)
+        pumpHoverDelayQueue(startEpoch)
+      })
+    }
+  }, [])
+
+  const enqueueHoverDelayProbe = useCallback(
+    (nodeName: string, priority = true) => {
       if (!autoProbeOnHoverRef.current) return
       const detail = nodesRef.current[nodeName]
       if (!isProberEligibleNode(nodeName, detail)) return
+      const lastAt = lastHoverDelayAtRef.current.get(nodeName) ?? 0
+      if (lastAt > 0 && Date.now() - lastAt < 12_000) return
+      if (testingNodesRef.current[nodeName] || inFlightDelayNodesRef.current.has(nodeName)) return
+      const existingIdx = hoverDelayQueueRef.current.indexOf(nodeName)
+      if (existingIdx >= 0) {
+        if (!priority) return
+        hoverDelayQueueRef.current.splice(existingIdx, 1)
+      }
+      if (priority) {
+        hoverDelayQueueRef.current.unshift(nodeName)
+      } else {
+        hoverDelayQueueRef.current.push(nodeName)
+      }
+      if (hoverDelayQueueRef.current.length > 8) {
+        hoverDelayQueueRef.current.length = 8
+      }
+      pumpHoverDelayQueue(profileEpochRef.current)
+    },
+    [pumpHoverDelayQueue]
+  )
+
+  const handleCardHoverStart = useCallback(
+    (_group: ProxyGroupView, nodeName: string, el: HTMLElement) => {
+      if (!autoProbeOnHoverRef.current) return
+      if (activeHoverNodeRef.current === nodeName) return
+      const detail = nodesRef.current[nodeName]
+      if (!isProberEligibleNode(nodeName, detail)) return
+
+      clearHoverProbeTimer()
+      activeHoverNodeRef.current = nodeName
+      hoverEnteredRef.current = { nodeName, enteredAt: Date.now(), fired: false }
+
       hoverProbeTimerRef.current = window.setTimeout(() => {
         hoverProbeTimerRef.current = null
         if (!mountedRef.current || !el.isConnected || !autoProbeOnHoverRef.current) return
-        enqueueNodeIppureProbes([nodeName], false)
-        const now = Date.now()
-        const lastAt = lastHoverDelayAtRef.current.get(nodeName) ?? 0
-        const cooledDown = lastAt > 0 && now - lastAt < 30_000
-        if (!cooledDown && !testingNodesRef.current[nodeName]) {
-          lastHoverDelayAtRef.current.set(nodeName, now)
-          testNodeSilentRef.current(nodeName, true)
+        if (hoverEnteredRef.current?.nodeName === nodeName) {
+          hoverEnteredRef.current.fired = true
         }
-      }, 260)
+        enqueueNodeIppureProbes([nodeName], false, true)
+        enqueueHoverDelayProbe(nodeName, true)
+      }, 65)
     },
-    [clearHoverProbeTimer]
+    [clearHoverProbeTimer, enqueueHoverDelayProbe]
   )
 
   const handleCardHoverEnd = useCallback(() => {
     clearHoverProbeTimer()
-  }, [clearHoverProbeTimer])
+    const entry = hoverEnteredRef.current
+    activeHoverNodeRef.current = null
+    hoverEnteredRef.current = null
 
-  useEffect(() => clearHoverProbeTimer, [clearHoverProbeTimer])
+    if (!entry || entry.fired || !autoProbeOnHoverRef.current) return
+    const dwellMs = Date.now() - entry.enteredAt
+    const detail = nodesRef.current[entry.nodeName]
+    if (!isProberEligibleNode(entry.nodeName, detail)) return
+    const curDelay = localDelaysRef.current[entry.nodeName] ?? detail?.delay
+    const needsDelay = curDelay === null || curDelay === undefined
+    const needsIp = !getNodeProbeSnapshot().entries[entry.nodeName]?.ip
+    if (dwellMs < 18 && !needsDelay && !needsIp) return
+
+    const ring = glideCandidatesRef.current.filter((n) => n !== entry.nodeName)
+    ring.unshift(entry.nodeName)
+    if (ring.length > 4) ring.length = 4
+    glideCandidatesRef.current = ring
+
+    clearGlideFlushTimer()
+    glideFlushTimerRef.current = window.setTimeout(() => {
+      glideFlushTimerRef.current = null
+      if (!mountedRef.current || !autoProbeOnHoverRef.current) return
+      const recent = glideCandidatesRef.current.splice(0, 4)
+      if (recent.length === 0) return
+      enqueueNodeIppureProbes(recent, false, true)
+      for (let i = recent.length - 1; i >= 0; i -= 1) {
+        enqueueHoverDelayProbe(recent[i], true)
+      }
+    }, 90)
+  }, [clearGlideFlushTimer, clearHoverProbeTimer, enqueueHoverDelayProbe])
+
+  useEffect(
+    () => () => {
+      clearHoverProbeTimer()
+      clearGlideFlushTimer()
+      hoverDelayQueueRef.current = []
+      glideCandidatesRef.current = []
+    },
+    [clearGlideFlushTimer, clearHoverProbeTimer]
+  )
 
   useEffect(() => {
     const el = containerRef.current
@@ -707,6 +909,7 @@ export function ProxiesPage() {
   const nodeDelayEpochRef = useRef<Map<string, number>>(new Map())
   const [testingNodes, setTestingNodes] = useState<Record<string, boolean>>({})
   const [localDelays, setLocalDelays] = useState<Record<string, number>>({})
+  localDelaysRef.current = localDelays
   testingNodesRef.current = testingNodes
   const [delayHistoryMap, setDelayHistoryMap] = useState<Record<string, number[]>>({})
   const [nodeProbeSnap, setNodeProbeSnap] = useState<NodeProbeCacheSnapshot>(() =>
@@ -742,6 +945,14 @@ export function ProxiesPage() {
     profileEpochRef.current += 1
     autoFailedNodesRef.current.clear()
     lastHoverDelayAtRef.current.clear()
+    hoverDelayQueueRef.current = []
+    glideCandidatesRef.current = []
+    activeHoverNodeRef.current = null
+    hoverEnteredRef.current = null
+    activeHoverDelayWorkersRef.current = 0
+    inFlightDelayNodesRef.current.clear()
+    clearHoverProbeTimer()
+    clearGlideFlushTimer()
     testingGroupsRef.current.clear()
     testingAllRef.current = false
     nodeDelayEpochRef.current.clear()
@@ -850,7 +1061,7 @@ export function ProxiesPage() {
   const groupReorder = usePointerReorder({
     groupId: 'proxies-groups',
     items: visibleGroupNames,
-    disabled: globalSearch.trim() !== '',
+    disabled: globalSearch.trim() !== '' || (!layoutEditMode && visibleGroupNames.length < 2),
     holdMs: layoutEditMode ? 0 : 240,
     slopPx: 6,
     onReorder: (nextVisible) => {
@@ -936,6 +1147,19 @@ export function ProxiesPage() {
     activeProfileId,
     nodeProbeSnap.entries
   ])
+
+  const customTagsByNode = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof matchCompiledNodeTags>>()
+    if (compiledTagRules.length === 0) return map
+    for (const g of renderedGroups) {
+      for (const n of g.all) {
+        if (!map.has(n)) {
+          map.set(n, matchCompiledNodeTags(n, compiledTagRules))
+        }
+      }
+    }
+    return map
+  }, [compiledTagRules, renderedGroups])
 
   const filteredItemsPerGroup = useMemo(() => {
     const gq = globalSearch.trim().toLowerCase()
@@ -1111,9 +1335,62 @@ export function ProxiesPage() {
     }
   }
 
+  const hoverRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const scheduleProxiesRefresh = useCallback(() => {
+    if (!isTauriEnv()) return
+    if (hoverRefreshTimerRef.current !== null) return
+    hoverRefreshTimerRef.current = setTimeout(() => {
+      hoverRefreshTimerRef.current = null
+      if (mountedRef.current) {
+        void refreshProxies().catch(() => undefined)
+      }
+    }, 2000)
+  }, [refreshProxies])
+
+  useEffect(
+    () => () => {
+      if (hoverRefreshTimerRef.current !== null) {
+        clearTimeout(hoverRefreshTimerRef.current)
+        hoverRefreshTimerRef.current = null
+      }
+    },
+    []
+  )
+
+  const stableProbeIp = useCallback(
+    (name: string) => {
+      void api
+        .probeProxyNodeIppure(name, true)
+        .then(() => notify('ok', `已刷新「${name}」出口探测`))
+        .catch((err) => notify('err', String(err)))
+    },
+    [notify]
+  )
+
+  const stableOpenTags = useCallback((name: string) => {
+    setTagPatternDraft(name)
+    setTagModalOpen(true)
+  }, [])
+
+  const stableHideNode = useCallback(
+    (grpName: string, nName: string) => {
+      const curAdv = normalizeAdvancedCustomization(useAppStore.getState().settings?.advanced)
+      const prev = curAdv.hiddenProxyNodes[grpName] ?? []
+      void patchAdvanced({
+        hiddenProxyNodes: {
+          ...curAdv.hiddenProxyNodes,
+          [grpName]: Array.from(new Set([...prev, nName]))
+        }
+      }).catch(() => undefined)
+    },
+    [patchAdvanced]
+  )
+
   const handleTestNode = async (nodeName: string, silent = false) => {
     const startEpoch = profileEpochRef.current
     const startNodeEpoch = nodeDelayEpochRef.current.get(nodeName) ?? 0
+    inFlightDelayNodesRef.current.add(nodeName)
     setTestingNodes((prev) => ({ ...prev, [nodeName]: true }))
     try {
       const ms = await api.testProxyDelay(nodeName)
@@ -1125,9 +1402,7 @@ export function ProxiesPage() {
         return
       }
       recordDelays([[nodeName, ms]])
-      if (isTauriEnv()) {
-        void refreshProxies().catch(() => undefined)
-      }
+      scheduleProxiesRefresh()
     } catch (e) {
       if (
         !mountedRef.current ||
@@ -1139,14 +1414,15 @@ export function ProxiesPage() {
       const msg = String(e)
       if (/HTTP\s*50[34]|timeout|超时/i.test(msg)) {
         recordDelays([[nodeName, 0]])
-        if (isTauriEnv()) {
-          void refreshProxies().catch(() => undefined)
-        }
+        scheduleProxiesRefresh()
       }
       if (!silent) {
         notify('err', msg)
       }
     } finally {
+      if (profileEpochRef.current === startEpoch) {
+        inFlightDelayNodesRef.current.delete(nodeName)
+      }
       if (mountedRef.current && profileEpochRef.current === startEpoch) {
         setTestingNodes((prev) => ({ ...prev, [nodeName]: false }))
       }
@@ -1161,8 +1437,8 @@ export function ProxiesPage() {
   testNodeRef.current = (n) => {
     void handleTestNode(n, false)
   }
-  testNodeSilentRef.current = (n, silent) => {
-    void handleTestNode(n, silent)
+  testNodeSilentAsyncRef.current = async (n, silent) => {
+    await handleTestNode(n, silent)
   }
   const stableSelectNode = useCallback((g: string, n: string) => {
     selectNodeRef.current(g, n)
@@ -1768,13 +2044,13 @@ export function ProxiesPage() {
                   type="button"
                   aria-label={`定位到 ${g.name}`}
                   onClick={() => handleLocateGroup(g)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] border bg-[var(--surface-2)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-text)] cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] border bg-[var(--surface-2)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-text)] cursor-pointer transition-colors whitespace-nowrap"
                 >
-                  <span className="truncate max-w-[120px]">
+                  <span>
                     <FlagText text={g.name} inferMissingFlag size="xs" />
                   </span>
                   {g.now && (
-                    <span className="text-[10px] text-[var(--brand-text)] truncate max-w-[90px]">
+                    <span className="text-[10px] text-[var(--brand-text)]">
                       · <FlagText text={g.now} inferMissingFlag size="xs" />
                     </span>
                   )}
@@ -1851,8 +2127,44 @@ export function ProxiesPage() {
               >
                 <div
                   {...dragProps}
+                  onContextMenu={(e) => {
+                    openContextMenu(e, [
+                      { kind: 'label', id: `pg-hdr-${group.name}`, label: `策略组 · ${group.name}` },
+                      {
+                        id: `pg-toggle-${group.name}`,
+                        label: isOpen ? '收起策略组' : '展开策略组',
+                        onSelect: () => toggleGroup(group.name)
+                      },
+                      {
+                        id: `pg-test-${group.name}`,
+                        label: '整组测速',
+                        icon: <Zap className="w-3.5 h-3.5" />,
+                        onSelect: () => void handleTestGroup(group)
+                      },
+                      {
+                        id: `pg-locate-${group.name}`,
+                        label: '定位当前选中节点',
+                        onSelect: () => handleLocateGroup(group)
+                      },
+                      { kind: 'separator', id: `pg-sep-${group.name}` },
+                      {
+                        id: `pg-hide-${group.name}`,
+                        label: '隐藏此策略组',
+                        icon: <EyeOff className="w-3.5 h-3.5" />,
+                        tone: 'danger',
+                        onSelect: () => {
+                          const next = Array.from(new Set([...adv.hiddenProxyGroups, group.name]))
+                          void patchAdvanced({ hiddenProxyGroups: next }).catch(() => undefined)
+                        }
+                      }
+                    ])
+                  }}
                   className={`sx-card px-4 py-3 flex items-center justify-between gap-2 hover:border-[var(--brand-line)] transition-all select-none overflow-hidden ${
-                    layoutEditMode ? 'ring-1 ring-dashed ring-[var(--brand)]/50 cursor-grab' : ''
+                    groupReorder.draggingId === group.name
+                      ? 'cursor-grabbing'
+                      : layoutEditMode
+                        ? 'ring-1 ring-dashed ring-[var(--brand)]/50 cursor-grab'
+                        : ''
                   }`}
                 >
                   <div
@@ -1876,7 +2188,9 @@ export function ProxiesPage() {
                       }
                     }}
                   >
-                    <GripVertical className="w-3.5 h-3.5 text-[var(--muted)]/60 shrink-0" />
+                    {layoutEditMode && (
+                      <GripVertical className="w-3.5 h-3.5 text-[var(--muted)]/60 shrink-0" />
+                    )}
                     <span className="font-semibold text-sm text-[var(--ink)] truncate">
                       <FlagText text={group.name} inferMissingFlag size="sm" />
                     </span>
@@ -2068,14 +2382,13 @@ export function ProxiesPage() {
                                 selectable={group.groupType.toLowerCase() === 'selector'}
                                 testing={!!testingNodes[nodeName]}
                                 density={adv.proxyCardDensity}
-                                customTags={
-                                  compiledTagRules.length > 0
-                                    ? matchCompiledNodeTags(nodeName, compiledTagRules)
-                                    : undefined
-                                }
+                                customTags={customTagsByNode.get(nodeName)}
                                 onRegisterRef={registerNodeRef}
                                 onSelect={stableSelectNode}
                                 onTest={stableTestNode}
+                                onProbeIp={stableProbeIp}
+                                onOpenTags={stableOpenTags}
+                                onHideNode={stableHideNode}
                                 onHoverStart={handleCardHoverStart}
                                 onHoverEnd={handleCardHoverEnd}
                               />

@@ -3,16 +3,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use tauri::{
-    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
+    image::Image,
+    menu::{CheckMenuItem, IconMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, Wry,
 };
 
 use crate::commands::{
-    activate_profile_in_dir, mutate_settings_in_dir, select_proxy_in_dir, start_core_in_dir,
-    stop_core_in_dir, AppState,
+    activate_profile_in_dir, mutate_settings_in_dir, save_overlay_mesh_config_in_dir,
+    select_proxy_in_dir, start_core_in_dir, stop_core_in_dir, AppState,
 };
+use crate::easytier::EASYTIER_CONFIG_SERVER_ID;
 use crate::mihomo::fetch_proxies;
+use crate::overlay_mesh::{discover_easytier_binary, load_overlay_mesh_config};
 use crate::startup::append_startup_log;
 use crate::storage::{
     app_data_dir, load_app_rules, load_chains, load_group_selections, load_profile_store,
@@ -37,20 +40,29 @@ pub struct TrayMenuState {
     action_targets: Mutex<HashMap<String, TrayActionTarget>>,
 }
 
-const MAIN_TRAY_ID: &str = "prismline-main-tray";
+pub const MAIN_TRAY_ID: &str = "prismline-main-tray";
 const MAX_TRAY_PROFILES: usize = 12;
 const MAX_TRAY_NODES: usize = 16;
 
 struct TraySnapshot {
+    brand_name: String,
     status_label: String,
     toggle_label: String,
     tooltip: String,
     sysproxy_mode: String,
     tun_checked: bool,
     floating_widget_checked: bool,
+    floating_mode: String,
+    tray_config: crate::models::TrayCustomization,
     mode: String,
     profiles: Vec<(String, String, bool)>,
     primary_group: Option<(String, String, Vec<String>)>,
+    et_active_id: String,
+    et_active_name: String,
+    et_running: bool,
+    et_auto_start: bool,
+    et_coexist_enabled: bool,
+    et_config_server_mode: bool,
 }
 
 struct LiveSnapContext {
@@ -285,7 +297,97 @@ fn collect_tray_snapshot_sync(
             })
     };
 
+    let overlay_cfg = load_overlay_mesh_config(&base);
+    let et_config_server_mode = overlay_cfg.easytier_config_server_enabled
+        && !overlay_cfg.easytier_config_server.trim().is_empty();
+    let et_active_prof = overlay_cfg
+        .easytier_networks
+        .iter()
+        .find(|n| n.id == overlay_cfg.easytier_active_network_id)
+        .or_else(|| overlay_cfg.easytier_networks.first());
+    let et_active_id = et_active_prof
+        .map(|n| n.id.clone())
+        .unwrap_or_default();
+    let et_active_name = if et_config_server_mode {
+        "配置服务器".to_string()
+    } else {
+        et_active_prof
+            .map(|n| {
+                if !n.instance_name.trim().is_empty() {
+                    n.instance_name.trim().to_string()
+                } else if !n.network_name.trim().is_empty() {
+                    n.network_name.trim().to_string()
+                } else {
+                    n.id.clone()
+                }
+            })
+            .unwrap_or_else(|| "EasyTier".to_string())
+    };
+    let et_running = app
+        .try_state::<AppState>()
+        .map(|s| {
+            if et_config_server_mode {
+                s.overlay_mesh
+                    .easytier_runtime
+                    .is_instance_running(EASYTIER_CONFIG_SERVER_ID)
+            } else if !et_active_id.is_empty() {
+                s.overlay_mesh
+                    .easytier_runtime
+                    .is_instance_running(&et_active_id)
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+    let et_auto_start = if et_config_server_mode {
+        overlay_cfg.easytier_config_server_enabled
+    } else {
+        et_active_prof.map(|n| n.auto_start).unwrap_or(false)
+    };
+    let et_coexist_enabled = overlay_cfg.effective_easytier_coexist_enabled();
+
+    let brand = settings.effective_brand_name();
+    let live_metrics = app
+        .try_state::<AppState>()
+        .and_then(|s| s.live_tray_metrics.read().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+    let mut tt_parts: Vec<String> = Vec::new();
+    for field in &settings.tray_config.tooltip_fields {
+        match field.as_str() {
+            "status" => tt_parts.push(if running {
+                format!("{} · 运行中 (:{})", brand, settings.mixed_port)
+            } else {
+                format!("{} · 已停止", brand)
+            }),
+            "speed" => tt_parts.push(format!(
+                "↑ {}/s  ↓ {}/s",
+                crate::tray_status_icon::format_compact_rate(live_metrics.up_bps),
+                crate::tray_status_icon::format_compact_rate(live_metrics.down_bps)
+            )),
+            "node" if !live_metrics.active_node.is_empty() => tt_parts.push(format!(
+                "节点: {}",
+                crate::flag_raster::strip_regional_indicator_emojis(&live_metrics.active_node)
+            )),
+            "delay" => {
+                if let Some(d) = live_metrics.active_delay_ms {
+                    tt_parts.push(if d > 0 { format!("延迟: {}ms", d) } else { "延迟: 超时".to_string() });
+                }
+            }
+            "connections" => tt_parts.push(format!("连接: {}", live_metrics.active_connections)),
+            "mesh" if live_metrics.mesh_peers_online > 0 => {
+                tt_parts.push(format!("组网在线: {}", live_metrics.mesh_peers_online))
+            }
+            _ => {}
+        }
+    }
+    let tooltip = if tt_parts.is_empty() {
+        format!("{} · {}", brand, if running { "运行中" } else { "已停止" })
+    } else {
+        tt_parts.join("\n")
+    };
+
     TraySnapshot {
+        brand_name: brand,
         status_label: if running {
             format!("内核运行中 · Mixed :{}", settings.mixed_port)
         } else {
@@ -296,17 +398,21 @@ fn collect_tray_snapshot_sync(
         } else {
             "启动 Mihomo 内核".to_string()
         },
-        tooltip: if running {
-            format!("Prismline · 运行中 (:{})", settings.mixed_port)
-        } else {
-            "Prismline · 已停止".to_string()
-        },
+        tooltip,
         sysproxy_mode: settings.effective_system_proxy_mode().to_string(),
         tun_checked: settings.tun_enabled,
         floating_widget_checked: settings.floating_widget_enabled,
+        floating_mode: settings.floating_widget_config.mode.clone(),
+        tray_config: settings.tray_config.clone(),
         mode,
         profiles,
         primary_group,
+        et_active_id,
+        et_active_name,
+        et_running,
+        et_auto_start,
+        et_coexist_enabled,
+        et_config_server_mode,
     }
 }
 
@@ -363,6 +469,48 @@ fn build_tray_menu<M: tauri::Manager<Wry>>(
         snap.tun_checked,
         None::<&str>,
     )?;
+    let overlay_submenu = {
+        let safe_name = escape_menu_mnemonic(&snap.et_active_name);
+        let title = if snap.et_running {
+            format!("异地组网 · 运行中 ({})", safe_name)
+        } else {
+            "异地组网 · 已停止".to_string()
+        };
+        let sub = Submenu::with_id(manager, "submenu_overlay_mesh", title, true)?;
+        let toggle_label = if snap.et_running {
+            format!("停止 EasyTier ({})", safe_name)
+        } else {
+            format!("启动 EasyTier ({})", safe_name)
+        };
+        let can_toggle = snap.et_config_server_mode || !snap.et_active_id.is_empty();
+        let et_toggle =
+            MenuItem::with_id(manager, "tray_et_toggle_run", toggle_label, can_toggle, None::<&str>)?;
+        let et_auto = CheckMenuItem::with_id(
+            manager,
+            "tray_et_autostart",
+            format!("随软件自动启动 ({})", safe_name),
+            can_toggle,
+            snap.et_auto_start,
+            None::<&str>,
+        )?;
+        let et_coexist = CheckMenuItem::with_id(
+            manager,
+            "tray_et_coexist",
+            "EasyTier 规则共存直连",
+            true,
+            snap.et_coexist_enabled,
+            None::<&str>,
+        )?;
+        let et_sep = PredefinedMenuItem::separator(manager)?;
+        let et_open =
+            MenuItem::with_id(manager, "tray_open_overlay", "打开异地组网面板", true, None::<&str>)?;
+        sub.append(&et_toggle)?;
+        sub.append(&et_auto)?;
+        sub.append(&et_coexist)?;
+        sub.append(&et_sep)?;
+        sub.append(&et_open)?;
+        sub
+    };
     let mode_rule_item = CheckMenuItem::with_id(
         manager,
         "mode_rule",
@@ -413,18 +561,31 @@ fn build_tray_menu<M: tauri::Manager<Wry>>(
     };
 
     let group_submenu = {
-        let title = snap
-            .primary_group
-            .as_ref()
-            .map(|(gname, _, _)| format!("主策略组 · {}", escape_menu_mnemonic(gname)))
-            .unwrap_or_else(|| {
+        let (title, group_icon) = match &snap.primary_group {
+            Some((gname, _, _)) => {
+                let codes = crate::flag_raster::extract_country_codes(gname);
+                let clean = crate::flag_raster::strip_regional_indicator_emojis(gname);
+                let icon = if codes.is_empty() {
+                    None
+                } else {
+                    Some(Image::new_owned(
+                        crate::flag_raster::render_flag_rgba_16x16(&codes, false),
+                        16,
+                        16,
+                    ))
+                };
+                (format!("主策略组 · {}", escape_menu_mnemonic(&clean)), icon)
+            }
+            None => (
                 if snap.mode == "direct" {
                     "主策略组（直连模式已绕过）".to_string()
                 } else {
                     "主策略组节点".to_string()
-                }
-            });
-        let sub = Submenu::with_id(manager, "submenu_nodes", title, true)?;
+                },
+                None,
+            ),
+        };
+        let sub = Submenu::with_id_and_icon(manager, "submenu_nodes", title, true, group_icon)?;
         match &snap.primary_group {
             Some((gname, now, nodes)) if !nodes.is_empty() => {
                 for (idx, node) in nodes.iter().enumerate() {
@@ -436,14 +597,21 @@ fn build_tray_menu<M: tauri::Manager<Wry>>(
                             node: node.clone(),
                         },
                     );
-                    let item = CheckMenuItem::with_id(
-                        manager,
-                        item_id,
-                        escape_menu_mnemonic(node),
-                        true,
-                        node == now,
-                        None::<&str>,
-                    )?;
+                    let is_selected = node == now;
+                    let codes = crate::flag_raster::extract_country_codes(node);
+                    let clean_name = crate::flag_raster::strip_regional_indicator_emojis(node);
+                    let display = if is_selected {
+                        format!("● {}", escape_menu_mnemonic(&clean_name))
+                    } else {
+                        escape_menu_mnemonic(&clean_name)
+                    };
+                    let icon = Some(Image::new_owned(
+                        crate::flag_raster::render_flag_rgba_16x16(&codes, is_selected),
+                        16,
+                        16,
+                    ));
+                    let item =
+                        IconMenuItem::with_id(manager, item_id, display, true, icon, None::<&str>)?;
                     sub.append(&item)?;
                 }
             }
@@ -463,44 +631,83 @@ fn build_tray_menu<M: tauri::Manager<Wry>>(
 
     let copy_env_item =
         MenuItem::with_id(manager, "copy_env", "复制终端代理命令", true, None::<&str>)?;
-    let floating_item = CheckMenuItem::with_id(
+    let floating_submenu = {
+        let sub = Submenu::with_id(manager, "submenu_floating", "悬浮流量状态窗", true)?;
+        let toggle_fw = CheckMenuItem::with_id(
+            manager,
+            "toggle_floating_widget",
+            "显示悬浮窗",
+            true,
+            snap.floating_widget_checked,
+            None::<&str>,
+        )?;
+        let fw_compact = CheckMenuItem::with_id(
+            manager,
+            "floating_mode_compact",
+            "简洁模式",
+            true,
+            snap.floating_mode != "full",
+            None::<&str>,
+        )?;
+        let fw_full = CheckMenuItem::with_id(
+            manager,
+            "floating_mode_full",
+            "完整模式",
+            true,
+            snap.floating_mode == "full",
+            None::<&str>,
+        )?;
+        let fw_reset =
+            MenuItem::with_id(manager, "floating_reset_pos", "重置悬浮窗位置", true, None::<&str>)?;
+        sub.append(&toggle_fw)?;
+        sub.append(&PredefinedMenuItem::separator(manager)?)?;
+        sub.append(&fw_compact)?;
+        sub.append(&fw_full)?;
+        sub.append(&PredefinedMenuItem::separator(manager)?)?;
+        sub.append(&fw_reset)?;
+        sub
+    };
+    let show_item = MenuItem::with_id(manager, "show", "打开主面板", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(
         manager,
-        "toggle_floating_widget",
-        "悬浮流量状态窗",
+        "quit",
+        format!("退出 {}", escape_menu_mnemonic(&snap.brand_name)),
         true,
-        snap.floating_widget_checked,
         None::<&str>,
     )?;
-    let show_item = MenuItem::with_id(manager, "show", "打开主面板", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(manager, "quit", "退出 Prismline", true, None::<&str>)?;
 
-    let sep1 = PredefinedMenuItem::separator(manager)?;
-    let sep2 = PredefinedMenuItem::separator(manager)?;
-    let sep3 = PredefinedMenuItem::separator(manager)?;
-    let sep4 = PredefinedMenuItem::separator(manager)?;
-
-    let menu = Menu::with_items(
-        manager,
-        &[
-            &status_item,
-            &toggle_core_item,
-            &sep1,
-            &sysproxy_submenu,
-            &tun_item,
-            &sep2,
-            &mode_rule_item,
-            &mode_global_item,
-            &mode_direct_item,
-            &sep3,
-            &profile_submenu,
-            &group_submenu,
-            &sep4,
-            &copy_env_item,
-            &floating_item,
-            &show_item,
-            &quit_item,
-        ],
-    )?;
+    let tc = &snap.tray_config;
+    let menu = Menu::new(manager)?;
+    menu.append(&status_item)?;
+    menu.append(&toggle_core_item)?;
+    menu.append(&PredefinedMenuItem::separator(manager)?)?;
+    menu.append(&sysproxy_submenu)?;
+    menu.append(&tun_item)?;
+    if tc.show_overlay_item {
+        menu.append(&overlay_submenu)?;
+    }
+    if tc.show_mode_items {
+        menu.append(&PredefinedMenuItem::separator(manager)?)?;
+        menu.append(&mode_rule_item)?;
+        menu.append(&mode_global_item)?;
+        menu.append(&mode_direct_item)?;
+    }
+    if tc.show_profile_submenu || tc.show_group_submenu {
+        menu.append(&PredefinedMenuItem::separator(manager)?)?;
+        if tc.show_profile_submenu {
+            menu.append(&profile_submenu)?;
+        }
+        if tc.show_group_submenu {
+            menu.append(&group_submenu)?;
+        }
+    }
+    menu.append(&PredefinedMenuItem::separator(manager)?)?;
+    menu.append(&copy_env_item)?;
+    if tc.show_floating_item {
+        menu.append(&floating_submenu)?;
+    }
+    menu.append(&show_item)?;
+    menu.append(&quit_item)?;
     Ok((menu, targets))
 }
 
@@ -747,6 +954,150 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                         s.tun_enabled = !s.tun_enabled;
                     });
                 }
+                "tray_et_toggle_run" => {
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let base = app_data_dir();
+                        let cfg = load_overlay_mesh_config(&base);
+                        let state = handle.state::<AppState>();
+                        let use_srv = cfg.easytier_config_server_enabled
+                            && !cfg.easytier_config_server.trim().is_empty();
+                        let res: Result<(), String> = if use_srv {
+                            if state
+                                .overlay_mesh
+                                .easytier_runtime
+                                .is_instance_running(EASYTIER_CONFIG_SERVER_ID)
+                            {
+                                state
+                                    .overlay_mesh
+                                    .easytier_runtime
+                                    .stop_config_server()
+                                    .await
+                            } else if let Some(bin) =
+                                discover_easytier_binary(&base, &cfg.easytier_binary_path)
+                            {
+                                let cfg_dir = if cfg.easytier_config_dir.trim().is_empty() {
+                                    base.join("easytier").join("config.d")
+                                } else {
+                                    std::path::PathBuf::from(cfg.easytier_config_dir.trim())
+                                };
+                                let log_dir = if cfg.easytier_log_dir.trim().is_empty() {
+                                    base.join("easytier").join("logs")
+                                } else {
+                                    std::path::PathBuf::from(cfg.easytier_log_dir.trim())
+                                };
+                                state
+                                    .overlay_mesh
+                                    .easytier_runtime
+                                    .start_config_server_with_opts(
+                                        &base,
+                                        &cfg.easytier_config_server,
+                                        &cfg.easytier_machine_id,
+                                        &bin,
+                                        &cfg.easytier_run_mode,
+                                        &cfg.easytier_log_level,
+                                        Some(cfg.easytier_rpc_portal.as_str()),
+                                        Some(cfg_dir.as_path()),
+                                        Some(log_dir.as_path()),
+                                    )
+                                    .await
+                                    .map(|_| ())
+                            } else {
+                                Err("未检测到 easytier-core.exe，请先在异地组网页面下载内核".to_string())
+                            }
+                        } else if let Some(profile) = cfg
+                            .easytier_networks
+                            .iter()
+                            .find(|n| n.id == cfg.easytier_active_network_id)
+                            .or_else(|| cfg.easytier_networks.first())
+                            .cloned()
+                        {
+                            if state
+                                .overlay_mesh
+                                .easytier_runtime
+                                .is_instance_running(&profile.id)
+                            {
+                                state
+                                    .overlay_mesh
+                                    .easytier_runtime
+                                    .stop_instance(&profile.id)
+                                    .await
+                            } else if let Some(bin) =
+                                discover_easytier_binary(&base, &cfg.easytier_binary_path)
+                            {
+                                state
+                                    .overlay_mesh
+                                    .easytier_runtime
+                                    .start_instance(
+                                        &base,
+                                        &profile,
+                                        &bin,
+                                        &cfg.easytier_run_mode,
+                                        &cfg.easytier_log_level,
+                                    )
+                                    .await
+                                    .map(|_| ())
+                            } else {
+                                Err("未检测到 easytier-core.exe，请先在异地组网页面下载内核".to_string())
+                            }
+                        } else {
+                            Err("暂无可启动的 EasyTier 网络配置".to_string())
+                        };
+                        if let Err(err) = res {
+                            notify_tray_error(&handle, "tray_et_toggle_run", &err, true);
+                        }
+                        refresh_tray(&handle);
+                        let _ = handle.emit("prismline://state-changed", "tray-easytier");
+                    });
+                }
+                "tray_et_autostart" => {
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let base = app_data_dir();
+                        let state = handle.state::<AppState>();
+                        let mut cfg = load_overlay_mesh_config(&base);
+                        if cfg.easytier_config_server_enabled
+                            && !cfg.easytier_config_server.trim().is_empty()
+                        {
+                            cfg.easytier_config_server_enabled = false;
+                        } else if !cfg.easytier_networks.is_empty() {
+                            let idx = cfg
+                                .easytier_networks
+                                .iter()
+                                .position(|n| n.id == cfg.easytier_active_network_id)
+                                .unwrap_or(0);
+                            cfg.easytier_networks[idx].auto_start =
+                                !cfg.easytier_networks[idx].auto_start;
+                        }
+                        if let Err(err) = save_overlay_mesh_config_in_dir(&base, cfg, &state).await {
+                            notify_tray_error(&handle, "tray_et_autostart", &err, true);
+                        }
+                        refresh_tray(&handle);
+                        let _ = handle.emit("prismline://state-changed", "tray-easytier");
+                    });
+                }
+                "tray_et_coexist" => {
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let base = app_data_dir();
+                        let state = handle.state::<AppState>();
+                        let mut cfg = load_overlay_mesh_config(&base);
+                        let next_on = !cfg.effective_easytier_coexist_enabled();
+                        cfg.easytier_coexist_enabled = Some(next_on);
+                        if next_on {
+                            cfg.enabled = true;
+                        }
+                        if let Err(err) = save_overlay_mesh_config_in_dir(&base, cfg, &state).await {
+                            notify_tray_error(&handle, "tray_et_coexist", &err, true);
+                        }
+                        refresh_tray(&handle);
+                        let _ = handle.emit("prismline://state-changed", "tray-easytier");
+                    });
+                }
+                "tray_open_overlay" => {
+                    show_main_window(app);
+                    let _ = app.emit("prismline://navigate", "overlay_mesh");
+                }
                 "mode_rule" => {
                     spawn_tray_settings_mutation(app.clone(), "tray-mode", |s| {
                         s.proxy_mode = "rule".to_string();
@@ -798,6 +1149,52 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                         let _ = handle.emit("prismline://state-changed", "tray-floating-widget");
                     });
                 }
+                "floating_mode_compact" | "floating_mode_full" => {
+                    let target_mode = if id == "floating_mode_full" { "full" } else { "compact" }.to_string();
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let base = app_data_dir();
+                        let state = handle.state::<AppState>();
+                        let mode_cl = target_mode.clone();
+                        if let Ok(saved) = mutate_settings_in_dir(&base, &state, move |s| {
+                            s.floating_widget_config.mode = mode_cl;
+                            s.floating_widget_enabled = true;
+                        })
+                        .await
+                        {
+                            let h2 = handle.clone();
+                            let base_cl = base.clone();
+                            let _ = handle.run_on_main_thread(move || {
+                                crate::reconcile_floating_widget_window(&h2, &saved, &base_cl);
+                            });
+                        }
+                        refresh_tray(&handle);
+                        let _ = handle.emit("prismline://state-changed", "tray-floating-mode");
+                    });
+                }
+                "floating_reset_pos" => {
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let base = app_data_dir();
+                        let state = handle.state::<AppState>();
+                        if let Ok(saved) = mutate_settings_in_dir(&base, &state, |s| {
+                            s.floating_widget_x = None;
+                            s.floating_widget_y = None;
+                        })
+                        .await
+                        {
+                            let h2 = handle.clone();
+                            let base_cl = base.clone();
+                            let _ = handle.run_on_main_thread(move || {
+                                if let Some(fw) = h2.get_webview_window(crate::FLOATING_WIDGET_LABEL) {
+                                    let _ = fw.destroy();
+                                }
+                                crate::reconcile_floating_widget_window(&h2, &saved, &base_cl);
+                            });
+                        }
+                        let _ = handle.emit("prismline://state-changed", "tray-floating-reset");
+                    });
+                }
                 "quit" => {
                     let base = app_data_dir();
                     let s = load_settings(&base);
@@ -825,7 +1222,48 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 ..
             } = event
             {
-                show_main_window(tray.app_handle());
+                let app = tray.app_handle();
+                let s = load_settings(&app_data_dir());
+                match s.tray_config.left_click_action.as_str() {
+                    "toggle_floating" => {
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let base = app_data_dir();
+                            let state = handle.state::<AppState>();
+                            if let Ok(saved) = mutate_settings_in_dir(&base, &state, |st| {
+                                st.floating_widget_enabled = !st.floating_widget_enabled;
+                            })
+                            .await
+                            {
+                                let h2 = handle.clone();
+                                let base_cl = base.clone();
+                                let _ = handle.run_on_main_thread(move || {
+                                    crate::reconcile_floating_widget_window(&h2, &saved, &base_cl);
+                                });
+                            }
+                            refresh_tray(&handle);
+                            let _ = handle.emit("prismline://state-changed", "tray-floating-widget");
+                        });
+                    }
+                    "cycle_sysproxy" => {
+                        spawn_tray_settings_mutation(app.clone(), "tray-sysproxy", |st| {
+                            let next = !st.system_proxy_enabled;
+                            st.system_proxy_enabled = next;
+                            st.system_proxy_mode = if next { "manual" } else { "off" }.to_string();
+                        });
+                    }
+                    "cycle_mode" => {
+                        spawn_tray_settings_mutation(app.clone(), "tray-mode", |st| {
+                            st.proxy_mode = match st.proxy_mode.as_str() {
+                                "rule" => "global",
+                                "global" => "direct",
+                                _ => "rule",
+                            }
+                            .to_string();
+                        });
+                    }
+                    _ => show_main_window(app),
+                }
             }
         })
         .build(app)?;

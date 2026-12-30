@@ -27,16 +27,30 @@ pub const EPHEMERAL_HOP_PREFIX: &str = "_sx_mon_hop_";
 pub struct MonitorTargetConfig {
     pub id: String,
     pub name: String,
-    /// `"node"` (subscription proxy) or `"vps"` (custom self-hosted TCP endpoint).
+    /// `"node"` (subscription proxy), `"proxy_uri"` (direct URI), or `"vps"` (custom TCP endpoint).
     pub kind: String,
+    #[serde(default)]
+    pub proxy_group: Option<String>,
     #[serde(default)]
     pub proxy_name: Option<String>,
     #[serde(default)]
+    pub proxy_uri: Option<String>,
+    #[serde(default)]
+    pub proxy_uri_redacted: Option<String>,
+    #[serde(default)]
+    pub first_hop_group: Option<String>,
+    #[serde(default)]
     pub first_hop_node: Option<String>,
+    #[serde(default)]
+    pub first_hop_uri: Option<String>,
+    #[serde(default)]
+    pub first_hop_uri_redacted: Option<String>,
     #[serde(default)]
     pub vps_host: Option<String>,
     #[serde(default)]
     pub vps_port: Option<u16>,
+    #[serde(default)]
+    pub sample_interval_secs: Option<u64>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -151,10 +165,10 @@ impl NodeMonitorConfig {
         self.targets.retain_mut(|t| {
             t.id = t.id.trim().to_string();
             t.name = t.name.trim().to_string();
-            t.kind = if t.kind.trim().eq_ignore_ascii_case("vps") {
-                "vps".to_string()
-            } else {
-                "node".to_string()
+            t.kind = match t.kind.trim().to_ascii_lowercase().as_str() {
+                "vps" => "vps".to_string(),
+                "proxy_uri" => "proxy_uri".to_string(),
+                _ => "node".to_string(),
             };
             if t.id.is_empty()
                 || t.id.len() > 80
@@ -175,6 +189,29 @@ impl NodeMonitorConfig {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|s| s.chars().take(120).collect());
+            t.sample_interval_secs = t.sample_interval_secs.map(|v| v.clamp(15, 3600));
+            t.proxy_group = t
+                .proxy_group
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            t.first_hop_group = t
+                .first_hop_group
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            t.first_hop_uri = t
+                .first_hop_uri
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && crate::proxy_uri::parse_proxy_uri(s).is_ok())
+                .map(ToOwned::to_owned);
+            t.first_hop_uri_redacted = t
+                .first_hop_uri
+                .as_deref()
+                .map(crate::proxy_uri::redact_proxy_uri);
 
             if t.kind == "vps" {
                 let host = match t.vps_host.as_deref() {
@@ -191,7 +228,35 @@ impl NodeMonitorConfig {
                 t.vps_host = Some(host);
                 t.vps_port = Some(port);
                 t.proxy_name = None;
+                t.proxy_uri = None;
+                t.proxy_uri_redacted = None;
                 t.first_hop_node = None;
+                t.first_hop_uri = None;
+                t.first_hop_uri_redacted = None;
+            } else if t.kind == "proxy_uri" {
+                let raw_uri = match t
+                    .proxy_uri
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(s) => s.to_string(),
+                    None => return false,
+                };
+                if crate::proxy_uri::parse_proxy_uri(&raw_uri).is_err() {
+                    return false;
+                }
+                t.proxy_uri_redacted = Some(crate::proxy_uri::redact_proxy_uri(&raw_uri));
+                t.proxy_uri = Some(raw_uri);
+                t.proxy_name = None;
+                t.vps_host = None;
+                t.vps_port = None;
+                t.first_hop_node = t
+                    .first_hop_node
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
             } else {
                 let pn = match t
                     .proxy_name
@@ -209,6 +274,8 @@ impl NodeMonitorConfig {
                     .filter(|s| !s.is_empty() && *s != pn)
                     .map(ToOwned::to_owned);
                 t.proxy_name = Some(pn);
+                t.proxy_uri = None;
+                t.proxy_uri_redacted = None;
                 t.vps_host = None;
                 t.vps_port = None;
             }
@@ -312,7 +379,18 @@ pub struct NodeMonitorManager {
 
 impl NodeMonitorManager {
     pub fn snapshot(&self, base: &Path) -> NodeMonitorSnapshot {
-        let cfg = load_node_monitor_config(base);
+        let mut cfg = load_node_monitor_config(base);
+        // Never leak raw proxy URIs back to the WebView; keep redacted representations only
+        for t in &mut cfg.targets {
+            if let Some(ref raw) = t.proxy_uri {
+                t.proxy_uri_redacted = Some(crate::proxy_uri::redact_proxy_uri(raw));
+                t.proxy_uri = Some("***".to_string());
+            }
+            if let Some(ref raw) = t.first_hop_uri {
+                t.first_hop_uri_redacted = Some(crate::proxy_uri::redact_proxy_uri(raw));
+                t.first_hop_uri = Some("***".to_string());
+            }
+        }
         let guard = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         let mut states = Vec::with_capacity(cfg.targets.len());
         for t in &cfg.targets {
@@ -480,6 +558,10 @@ pub fn build_ephemeral_hop_chain(target: &MonitorTargetConfig) -> Option<Chained
     if target.kind != "node" {
         return None;
     }
+    if target.first_hop_uri.is_some() {
+        // Handled by `inject_monitor_ephemeral_proxies` directly
+        return None;
+    }
     let landing = target.proxy_name.as_deref()?.trim();
     let hop = target.first_hop_node.as_deref()?.trim();
     if landing.is_empty() || hop.is_empty() || landing == hop {
@@ -502,6 +584,96 @@ pub fn build_ephemeral_hop_chain(target: &MonitorTargetConfig) -> Option<Chained
         enabled: true,
         note: "节点监控临时首跳链路（不写入 chains.json）".to_string(),
     })
+}
+
+/// Injects ephemeral proxy URI target and/or ephemeral first-hop URI into a temporary YAML copy
+/// used only by isolated `ProbeMihomoWorker` runs. Returns `(patched_yaml, test_proxy_name)`.
+pub fn inject_monitor_ephemeral_proxies(
+    base_yaml: Option<&str>,
+    target: &MonitorTargetConfig,
+) -> Result<(String, String), String> {
+    let mut root: serde_yaml::Mapping = match base_yaml {
+        Some(text) if !text.trim().is_empty() => serde_yaml::from_str::<serde_yaml::Value>(text)
+            .map_err(|e| format!("监控临时配置解析失败: {}", e))?
+            .as_mapping()
+            .cloned()
+            .unwrap_or_default(),
+        _ => serde_yaml::Mapping::new(),
+    };
+    let s = |v: &str| serde_yaml::Value::String(v.to_string());
+    let mut proxies = root
+        .get(&s("proxies"))
+        .and_then(|v| v.as_sequence())
+        .cloned()
+        .unwrap_or_default();
+    let safe_id: String = target
+        .id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(32)
+        .collect();
+
+    let mut hop_name_override: Option<String> = None;
+    if let Some(ref raw_hop_uri) = target.first_hop_uri {
+        let parsed_hop = crate::proxy_uri::parse_proxy_uri(raw_hop_uri)?;
+        let hop_name = format!("{}fhop_{}", EPHEMERAL_HOP_PREFIX, safe_id);
+        let mut hop_val = serde_yaml::to_value(&parsed_hop.mihomo_proxy)
+            .map_err(|e| format!("序列化首跳 URI 失败: {}", e))?;
+        if let Some(m) = hop_val.as_mapping_mut() {
+            m.insert(s("name"), s(&hop_name));
+            proxies.push(hop_val);
+            hop_name_override = Some(hop_name);
+        }
+    }
+
+    let test_name = if target.kind == "proxy_uri" {
+        let raw_uri = target
+            .proxy_uri
+            .as_deref()
+            .ok_or_else(|| "缺少代理 URI".to_string())?;
+        let parsed = crate::proxy_uri::parse_proxy_uri(raw_uri)?;
+        let uri_name = format!("{}uri_{}", EPHEMERAL_HOP_PREFIX, safe_id);
+        let mut val = serde_yaml::to_value(&parsed.mihomo_proxy)
+            .map_err(|e| format!("序列化监控节点 URI 失败: {}", e))?;
+        if let Some(m) = val.as_mapping_mut() {
+            m.insert(s("name"), s(&uri_name));
+            if let Some(ref hop) = hop_name_override.or_else(|| target.first_hop_node.clone()) {
+                if !hop.trim().is_empty() {
+                    m.insert(s("dialer-proxy"), s(hop.trim()));
+                }
+            }
+            proxies.push(val);
+        }
+        uri_name
+    } else if let (Some(ref landing_name), Some(ref hop_name)) =
+        (&target.proxy_name, &hop_name_override)
+    {
+        let existing_landing = proxies
+            .iter()
+            .find_map(|p| {
+                p.as_mapping().and_then(|m| {
+                    (m.get(&s("name")).and_then(|v| v.as_str()) == Some(landing_name.as_str()))
+                        .then(|| m.clone())
+                })
+            })
+            .ok_or_else(|| format!("未找到监控目标节点: {}", landing_name))?;
+        let chained_name = format!("{}hop_{}", EPHEMERAL_HOP_PREFIX, safe_id);
+        let mut cloned = existing_landing;
+        cloned.insert(s("name"), s(&chained_name));
+        cloned.insert(s("dialer-proxy"), s(hop_name));
+        proxies.push(serde_yaml::Value::Mapping(cloned));
+        chained_name
+    } else {
+        target
+            .proxy_name
+            .clone()
+            .ok_or_else(|| "缺少监控目标".to_string())?
+    };
+
+    root.insert(s("proxies"), serde_yaml::Value::Sequence(proxies));
+    let out = serde_yaml::to_string(&serde_yaml::Value::Mapping(root))
+        .map_err(|e| format!("生成监控临时 YAML 失败: {}", e))?;
+    Ok((out, test_name))
 }
 
 pub fn compute_rtt_metrics(
@@ -833,9 +1005,16 @@ mod tests {
                     name: "SG-01".into(),
                     kind: "node".into(),
                     proxy_name: Some("SG-01".into()),
+                    proxy_group: None,
+                    proxy_uri: None,
+                    proxy_uri_redacted: None,
                     first_hop_node: Some("SG-01".into()), // self hop stripped
+                    first_hop_group: None,
+                    first_hop_uri: None,
+                    first_hop_uri_redacted: None,
                     vps_host: None,
                     vps_port: None,
+                    sample_interval_secs: None,
                     enabled: true,
                     note: None,
                 },
@@ -844,9 +1023,16 @@ mod tests {
                     name: "LAN".into(),
                     kind: "vps".into(),
                     proxy_name: None,
+                    proxy_group: None,
+                    proxy_uri: None,
+                    proxy_uri_redacted: None,
                     first_hop_node: None,
+                    first_hop_group: None,
+                    first_hop_uri: None,
+                    first_hop_uri_redacted: None,
                     vps_host: Some("192.168.1.1".into()),
                     vps_port: Some(443),
+                    sample_interval_secs: None,
                     enabled: true,
                     note: None,
                 },
@@ -855,9 +1041,16 @@ mod tests {
                     name: "Local".into(),
                     kind: "vps".into(),
                     proxy_name: None,
+                    proxy_group: None,
+                    proxy_uri: None,
+                    proxy_uri_redacted: None,
                     first_hop_node: None,
+                    first_hop_group: None,
+                    first_hop_uri: None,
+                    first_hop_uri_redacted: None,
                     vps_host: Some("localhost.".into()),
                     vps_port: Some(443),
+                    sample_interval_secs: None,
                     enabled: true,
                     note: None,
                 },
@@ -866,9 +1059,16 @@ mod tests {
                     name: "US-VPS".into(),
                     kind: "vps".into(),
                     proxy_name: None,
+                    proxy_group: None,
+                    proxy_uri: None,
+                    proxy_uri_redacted: None,
                     first_hop_node: None,
+                    first_hop_group: None,
+                    first_hop_uri: None,
+                    first_hop_uri_redacted: None,
                     vps_host: Some("1.1.1.1".into()),
                     vps_port: Some(443),
+                    sample_interval_secs: None,
                     enabled: true,
                     note: None,
                 },
@@ -915,9 +1115,16 @@ mod tests {
             name: "US-Chain".into(),
             kind: "node".into(),
             proxy_name: Some("US-Home".into()),
+            proxy_group: None,
+            proxy_uri: None,
+            proxy_uri_redacted: None,
             first_hop_node: Some("SG-Relay".into()),
+            first_hop_group: None,
+            first_hop_uri: None,
+            first_hop_uri_redacted: None,
             vps_host: None,
             vps_port: None,
+            sample_interval_secs: None,
             enabled: true,
             note: None,
         };
@@ -936,9 +1143,16 @@ mod tests {
                     name: "A".into(),
                     kind: "node".into(),
                     proxy_name: Some("Node-A".into()),
+                    proxy_group: None,
+                    proxy_uri: None,
+                    proxy_uri_redacted: None,
                     first_hop_node: None,
+                    first_hop_group: None,
+                    first_hop_uri: None,
+                    first_hop_uri_redacted: None,
                     vps_host: None,
                     vps_port: None,
+                    sample_interval_secs: None,
                     enabled: true,
                     note: None,
                 },
@@ -947,9 +1161,16 @@ mod tests {
                     name: "B".into(),
                     kind: "node".into(),
                     proxy_name: Some("Node-B".into()),
+                    proxy_group: None,
+                    proxy_uri: None,
+                    proxy_uri_redacted: None,
                     first_hop_node: None,
+                    first_hop_group: None,
+                    first_hop_uri: None,
+                    first_hop_uri_redacted: None,
                     vps_host: None,
                     vps_port: None,
+                    sample_interval_secs: None,
                     enabled: true,
                     note: None,
                 },
@@ -1016,5 +1237,41 @@ mod tests {
         let (samples, err) = probe_vps_tcp("127.0.0.1", 7890, 2, Duration::from_millis(200)).await;
         assert!(samples.iter().all(|s| s.is_none()));
         assert!(err.unwrap_or_default().contains("公网"));
+    }
+
+    #[test]
+    fn proxy_uri_target_normalizes_redacts_and_injects_ephemeral_yaml() {
+        let target = MonitorTargetConfig {
+            id: "uri-demo-1".to_string(),
+            name: "Demo-URI".to_string(),
+            kind: "proxy_uri".to_string(),
+            proxy_group: None,
+            proxy_name: None,
+            proxy_uri: Some("hysteria2://demo-pass@proxy.example.invalid:443#SG".to_string()),
+            proxy_uri_redacted: None,
+            first_hop_group: None,
+            first_hop_node: None,
+            first_hop_uri: Some("socks5://demo-user:demo-pass@203.0.113.10:1080#Hop".to_string()),
+            first_hop_uri_redacted: None,
+            vps_host: None,
+            vps_port: None,
+            sample_interval_secs: Some(30),
+            enabled: true,
+            note: None,
+        };
+        let mut cfg = NodeMonitorConfig {
+            targets: vec![target],
+            policy: MonitorPolicy::default(),
+        };
+        cfg.normalize();
+        assert_eq!(cfg.targets.len(), 1);
+        assert!(cfg.targets[0]
+            .proxy_uri_redacted
+            .as_deref()
+            .unwrap()
+            .contains("***"));
+        let (yaml, test_name) = inject_monitor_ephemeral_proxies(None, &cfg.targets[0]).unwrap();
+        assert!(yaml.contains("dialer-proxy"));
+        assert!(test_name.starts_with(EPHEMERAL_HOP_PREFIX));
     }
 }

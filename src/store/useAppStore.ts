@@ -125,6 +125,31 @@ export function applyVisualCustomizationToDocument(settings: AppSettings): void 
 
 const PROXY_OPEN_GROUPS_KEY = 'prismline-proxy-open-groups'
 const LEGACY_PROXY_OPEN_GROUPS_KEY = 'sparklex-proxy-open-groups'
+let openGroupsPersistTimer: ReturnType<typeof setTimeout> | null = null
+let pendingOpenGroupsPayload: Record<string, boolean> | null = null
+
+function scheduleOpenGroupsPersist(next: Record<string, boolean>): void {
+  pendingOpenGroupsPayload = next
+  if (openGroupsPersistTimer !== null) return
+  openGroupsPersistTimer = setTimeout(() => {
+    openGroupsPersistTimer = null
+    const payload = pendingOpenGroupsPayload
+    pendingOpenGroupsPayload = null
+    if (!payload || typeof localStorage === 'undefined') return
+    try {
+      localStorage.setItem(PROXY_OPEN_GROUPS_KEY, JSON.stringify(payload))
+    } catch {
+      // ignore storage quota errors
+    }
+  }, 250)
+}
+
+function applyFaviconToDocument(dataUrl: string | null): void {
+  if (typeof document === 'undefined') return
+  const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+  if (!link) return
+  link.href = dataUrl || '/favicon.png'
+}
 
 function loadPersistedOpenGroups(): Record<string, boolean> {
   if (typeof localStorage === 'undefined') return {}
@@ -149,6 +174,7 @@ interface AppStoreState {
   page: NavPage
   sidebarCollapsed: boolean
   layoutEditMode: boolean
+  customAppIconUrl: string | null
   loading: boolean
   settingsSaving: boolean
   toast: { id: number; type: 'ok' | 'err' | 'info'; text: string } | null
@@ -167,11 +193,23 @@ interface AppStoreState {
   winDivert: WinDivertStatus | null
   auditReport: SixLayerAuditReport | null
   pageFilterIntent: { page: NavPage; query: string; nonce: number } | null
-  settingsTabIntent: 'appearance' | 'customization' | 'proxy_core' | 'network_dns' | null
+  settingsTabIntent: string | null
+  topbarSearchQuery: string
+  searchFocusTarget: { page: NavPage; sectionId?: string; query: string; nonce: number } | null
 
   setPage: (p: NavPage) => void
-  navigateToSettingsTab: (tab: 'appearance' | 'customization' | 'proxy_core' | 'network_dns') => void
-  consumeSettingsTabIntent: () => 'appearance' | 'customization' | 'proxy_core' | 'network_dns' | null
+  navigateToSettingsTab: (tab: string) => void
+  consumeSettingsTabIntent: () => string | null
+  setTopbarSearchQuery: (q: string) => void
+  jumpToSearchTarget: (target: {
+    page: NavPage
+    settingsTab?: string
+    sectionId?: string
+    filterQuery?: string
+    highlightQuery?: string
+  }) => void
+  clearSearchFocusTarget: () => void
+  refreshCustomAppIcon: () => Promise<void>
   setCoreStatus: (status: CoreStatus) => void
   applyOptimisticProxySelection: (group: string, node: string) => void
   selectProxyNode: (
@@ -384,6 +422,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     page: 'dashboard',
     sidebarCollapsed: false,
     layoutEditMode: false,
+    customAppIconUrl: null,
     loading: true,
     settingsSaving: false,
     toast: null,
@@ -403,16 +442,51 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     auditReport: null,
     pageFilterIntent: null,
     settingsTabIntent: null,
+    topbarSearchQuery: '',
+    searchFocusTarget: null,
 
-    setPage: (page) => set({ page, pageFilterIntent: null, settingsTabIntent: null }),
+    setPage: (page) =>
+      set({
+        page,
+        pageFilterIntent: null,
+        settingsTabIntent: null,
+        topbarSearchQuery: '',
+        searchFocusTarget: null
+      }),
     navigateToSettingsTab: (tab) =>
-      set({ page: 'settings', pageFilterIntent: null, settingsTabIntent: tab }),
+      set({
+        page: 'settings',
+        pageFilterIntent: null,
+        settingsTabIntent: tab,
+        topbarSearchQuery: '',
+        searchFocusTarget: null
+      }),
     consumeSettingsTabIntent: () => {
       const intent = get().settingsTabIntent
       if (!intent) return null
       set({ settingsTabIntent: null })
       return intent
     },
+    setTopbarSearchQuery: (topbarSearchQuery) => set({ topbarSearchQuery }),
+    jumpToSearchTarget: (target) => {
+      const nextNonce = ++filterIntentSeq
+      const q = (target.highlightQuery ?? target.filterQuery ?? '').trim()
+      set({
+        page: target.page,
+        settingsTabIntent: target.settingsTab ?? null,
+        pageFilterIntent: target.filterQuery
+          ? { page: target.page, query: target.filterQuery.trim(), nonce: nextNonce }
+          : null,
+        topbarSearchQuery: q,
+        searchFocusTarget: {
+          page: target.page,
+          sectionId: target.sectionId,
+          query: q,
+          nonce: nextNonce
+        }
+      })
+    },
+    clearSearchFocusTarget: () => set({ searchFocusTarget: null }),
     setCoreStatus: (coreStatus) =>
       set(() => (coreStatus.running ? { coreStatus } : { coreStatus, connections: [] })),
     applyOptimisticProxySelection: (group, node) =>
@@ -496,15 +570,18 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     setProxyOpenGroups: (updater) =>
       set((s) => {
         const next = typeof updater === 'function' ? updater(s.proxyOpenGroups) : updater
-        if (typeof localStorage !== 'undefined') {
-          try {
-            localStorage.setItem(PROXY_OPEN_GROUPS_KEY, JSON.stringify(next))
-          } catch {
-            // ignore storage quota errors
-          }
-        }
+        scheduleOpenGroupsPersist(next)
         return { proxyOpenGroups: next }
       }),
+    refreshCustomAppIcon: async () => {
+      try {
+        const dataUrl = await api.getCustomAppIconDataUrl()
+        set({ customAppIconUrl: dataUrl || null })
+        applyFaviconToDocument(dataUrl || null)
+      } catch {
+        // ignore icon refresh failures
+      }
+    },
     notify: (type, text) => {
       const id = ++toastIdSeq
       set({ toast: { id, type, text } })
@@ -553,10 +630,18 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           api.readCustomFontDataUrl
         )
         applyVisualCustomizationToDocument(settings)
+        let customIconUrl: string | null = null
+        try {
+          customIconUrl = (await api.getCustomAppIconDataUrl()) || null
+        } catch {
+          customIconUrl = null
+        }
+        applyFaviconToDocument(customIconUrl)
         lastConfirmedSettings = settings
         lastOptimisticSettings = null
         set({
           settings,
+          customAppIconUrl: customIconUrl,
           fontInventory,
           activeFontStack: stack,
           profiles,

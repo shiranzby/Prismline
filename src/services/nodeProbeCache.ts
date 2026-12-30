@@ -24,16 +24,17 @@ let cacheGeneration = 0
 let hydratedProfileId: string | null = null
 let entries: Record<string, ExitIpInfo> = {}
 let probingNodes: Record<string, boolean> = {}
+let failedAt: Record<string, number> = {}
+const PROBE_FAIL_COOLDOWN_MS = 20_000
 let nodeInvalidationSeq = new Map<string, number>()
 let inFlightSingle = new Map<string, Promise<ExitIpInfo>>()
 let probeQueue: Array<{ name: string; force: boolean }> = []
-let queueActive = false
 
 function snapshot(): NodeProbeCacheSnapshot {
   return {
     entries: { ...entries },
     probingNodes: { ...probingNodes },
-    queuePending: probeQueue.length + (queueActive ? 1 : 0)
+    queuePending: probeQueue.length + activeProbeWorkers
   }
 }
 
@@ -76,15 +77,24 @@ export function subscribeNodeProbeCache(
   }
 }
 
+function clearNotifyTimer(): void {
+  if (notifyTimer !== null) {
+    clearTimeout(notifyTimer)
+    notifyTimer = null
+  }
+}
+
 export function invalidateAllNodeProbeEntries(): void {
   cacheGeneration += 1
   hydratedProfileId = null
   entries = {}
   probingNodes = {}
+  failedAt = {}
   nodeInvalidationSeq.clear()
   inFlightSingle.clear()
   probeQueue = []
-  queueActive = false
+  activeProbeWorkers = 0
+  clearNotifyTimer()
   emit()
 }
 
@@ -96,10 +106,12 @@ export function setActiveNodeProbeProfile(profileId: string): void {
   hydratedProfileId = null
   entries = {}
   probingNodes = {}
+  failedAt = {}
   nodeInvalidationSeq.clear()
   inFlightSingle.clear()
   probeQueue = []
-  queueActive = false
+  activeProbeWorkers = 0
+  clearNotifyTimer()
   emit()
 }
 
@@ -163,10 +175,20 @@ export async function probeSingleNodeIppure(
     try {
       const res = await api.probeProxyNodeIppure(nodeName, force)
       const isFresh = (nodeInvalidationSeq.get(nodeName) ?? 0) === startNodeSeq
-      if (gen === cacheGeneration && isFresh && inFlightSingle.get(nodeName) === task && res.ip) {
-        entries = { ...entries, [nodeName]: res }
+      if (gen === cacheGeneration && isFresh && inFlightSingle.get(nodeName) === task) {
+        if (res.ip) {
+          entries = { ...entries, [nodeName]: res }
+          delete failedAt[nodeName]
+        } else {
+          failedAt[nodeName] = Date.now()
+        }
       }
       return res
+    } catch (err) {
+      if (gen === cacheGeneration && inFlightSingle.get(nodeName) === task) {
+        failedAt[nodeName] = Date.now()
+      }
+      throw err
     } finally {
       if (gen === cacheGeneration && inFlightSingle.get(nodeName) === task) {
         inFlightSingle.delete(nodeName)
@@ -182,46 +204,90 @@ export async function probeSingleNodeIppure(
   return task
 }
 
-function pumpQueue(gen: number): void {
-  if (queueActive || gen !== cacheGeneration) return
-  const next = probeQueue.shift()
-  if (!next) {
+const MAX_PROBE_QUEUE_CONCURRENCY = 4
+let activeProbeWorkers = 0
+let notifyTimer: ReturnType<typeof setTimeout> | null = null
+
+function emitThrottled(): void {
+  if (notifyTimer !== null) return
+  notifyTimer = setTimeout(() => {
+    notifyTimer = null
     emit()
-    return
-  }
-  queueActive = true
-  emit()
-  void probeSingleNodeIppure(next.name, next.force)
-    .catch(() => undefined)
-    .finally(() => {
-      if (gen !== cacheGeneration) return
-      queueActive = false
-      pumpQueue(gen)
-    })
+  }, 100)
 }
 
-export function enqueueNodeIppureProbes(nodeNames: string[], force = false): void {
-  const gen = cacheGeneration
-  const byName = new Map(probeQueue.map((item) => [item.name, item]))
-  let changed = false
-  for (const raw of nodeNames) {
-    const name = raw.trim()
-    if (!name || NON_PROBE_NAMES.has(name.toUpperCase())) continue
-    if (!force && entries[name]?.ip) continue
-    const queued = byName.get(name)
-    if (queued) {
-      if (force && !queued.force) {
-        queued.force = true
-        changed = true
-      }
-      continue
-    }
-    if (!force && probingNodes[name]) continue
-    const item = { name, force }
-    byName.set(name, item)
-    probeQueue.push(item)
-    changed = true
+function pumpQueue(gen: number): void {
+  if (gen !== cacheGeneration) return
+  while (activeProbeWorkers < MAX_PROBE_QUEUE_CONCURRENCY && probeQueue.length > 0) {
+    const next = probeQueue.shift()
+    if (!next) break
+    activeProbeWorkers += 1
+    void probeSingleNodeIppure(next.name, next.force)
+      .catch(() => undefined)
+      .finally(() => {
+        if (gen !== cacheGeneration) return
+        activeProbeWorkers = Math.max(0, activeProbeWorkers - 1)
+        if (probeQueue.length > 0) {
+          pumpQueue(gen)
+        } else if (activeProbeWorkers === 0) {
+          emit()
+        } else {
+          emitThrottled()
+        }
+      })
   }
+}
+
+export function enqueueNodeIppureProbes(
+  nodeNames: string[],
+  force = false,
+  priority = false
+): void {
+  const gen = cacheGeneration
+  let changed = false
+
+  if (priority) {
+    // Iterate in reverse so earlier entries in `nodeNames` end up at the very front.
+    for (let i = nodeNames.length - 1; i >= 0; i -= 1) {
+      const name = nodeNames[i].trim()
+      if (!name || NON_PROBE_NAMES.has(name.toUpperCase())) continue
+      if (!force && entries[name]?.ip) continue
+      if (!force && failedAt[name] && Date.now() - failedAt[name] < PROBE_FAIL_COOLDOWN_MS) continue
+      const existingIdx = probeQueue.findIndex((item) => item.name === name)
+      if (existingIdx >= 0) {
+        const [queued] = probeQueue.splice(existingIdx, 1)
+        if (force && !queued.force) queued.force = true
+        probeQueue.unshift(queued)
+        changed = true
+        continue
+      }
+      if (!force && probingNodes[name]) continue
+      probeQueue.unshift({ name, force })
+      changed = true
+    }
+  } else {
+    const byName = new Map(probeQueue.map((item) => [item.name, item]))
+    for (const raw of nodeNames) {
+      const name = raw.trim()
+      if (!name || NON_PROBE_NAMES.has(name.toUpperCase())) continue
+      if (!force && entries[name]?.ip) continue
+      if (!force && failedAt[name] && Date.now() - failedAt[name] < PROBE_FAIL_COOLDOWN_MS) continue
+      const queued = byName.get(name)
+      if (queued) {
+        if (force && !queued.force) {
+          queued.force = true
+          changed = true
+        }
+        continue
+      }
+      if (!force && probingNodes[name]) continue
+      const item = { name, force }
+      byName.set(name, item)
+      probeQueue.push(item)
+      changed = true
+    }
+  }
+
   if (changed) {
     pumpQueue(gen)
   }
@@ -237,6 +303,9 @@ export function invalidateNodeProbeEntries(nodeNames: Iterable<string>): void {
     if (!name) continue
     dropSet.add(name)
     nodeInvalidationSeq.set(name, (nodeInvalidationSeq.get(name) ?? 0) + 1)
+    if (Object.prototype.hasOwnProperty.call(failedAt, name)) {
+      delete failedAt[name]
+    }
     if (Object.prototype.hasOwnProperty.call(nextEntries, name)) {
       delete nextEntries[name]
       changed = true
@@ -269,9 +338,11 @@ export function resetNodeProbeCacheForTests(): void {
   hydratedProfileId = null
   entries = {}
   probingNodes = {}
+  failedAt = {}
   nodeInvalidationSeq.clear()
   inFlightSingle.clear()
   probeQueue = []
-  queueActive = false
+  activeProbeWorkers = 0
+  clearNotifyTimer()
   emit()
 }

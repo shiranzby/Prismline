@@ -24,12 +24,22 @@ import {
   Zap
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { GroupNodeSplitPicker } from '../components/GroupNodeSplitPicker'
+import {
+  AppProxySyncPanel,
+  ThreeStageBadges,
+  syncStateBadgeMeta
+} from '../components/AppProxySyncPanel'
 import { CascadeRoutePicker, formatRouteTargetSummary } from '../components/CascadeRoutePicker'
+import { useContextMenu } from '../components/ContextMenu'
 import { CSelect } from '../components/CSelect'
+import { FlagText } from '../components/FlagIcon'
 import { Modal } from '../components/Modal'
+import { PageSectionHost } from '../components/PageSectionHost'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ToggleSwitch } from '../components/ToggleSwitch'
 import { api } from '../services/api'
+import { copyTextWithFallback } from '../utils/clipboard'
 import {
   clearCachedTelemetry,
   getCachedAppPicker,
@@ -41,6 +51,7 @@ import { invalidateExitMatrixCache } from '../services/exitMatrixCache'
 import { useAppStore } from '../store/useAppStore'
 import type {
   AppProxyRule,
+  AppProxySyncSnapshot,
   EngineMode,
   InstalledAppInfo,
   MatchKind,
@@ -50,9 +61,9 @@ import type {
 import {
   buildDeterministicAppRuleId,
   inspectRouteTargetHealth,
-  normalizeWindowsPath
+  normalizeWindowsPath,
+  resolveEffectiveDefaultTarget
 } from '../utils/appRouting'
-import { orderQuickSwitchGroups, pickPrimaryProxyGroup } from '../utils/proxyGroups'
 
 type AppCategory = 'browser' | 'dev' | 'chat' | 'game' | 'media' | 'custom'
 
@@ -180,6 +191,49 @@ interface CatalogRow {
   rule: AppProxyRule | null
 }
 
+function matchSyncAppId(
+  processName: string,
+  exePath?: string | null,
+  displayName?: string
+): string | null {
+  const exe = (exePath?.split(/[\\/]/).pop() || processName || '').trim().toLowerCase()
+  const mv = (processName || '').trim().toLowerCase()
+  const nm = (displayName || '').trim().toLowerCase()
+  if (
+    exe === 'antigravity.exe' ||
+    exe === 'agy.exe' ||
+    mv === 'antigravity.exe' ||
+    mv === 'agy.exe' ||
+    exe.startsWith('antigravity') ||
+    nm === 'antigravity' ||
+    nm === 'agy'
+  ) {
+    return 'antigravity'
+  }
+  if (
+    exe === 't3 code.exe' ||
+    exe === 't3code.exe' ||
+    exe === 't3.exe' ||
+    mv === 't3 code.exe' ||
+    mv === 't3code.exe' ||
+    mv === 't3.exe' ||
+    exe.startsWith('t3 code') ||
+    exe.startsWith('t3code')
+  ) {
+    return 't3code'
+  }
+  if (exe === 'codex.exe' || mv === 'codex.exe' || exe.startsWith('codex')) {
+    return 'codex'
+  }
+  if (exe === 'opencode.exe' || mv === 'opencode.exe' || exe.startsWith('opencode')) {
+    return 'opencode'
+  }
+  if (exe === 'gemini.exe' || mv === 'gemini.exe' || exe.startsWith('gemini')) {
+    return 'gemini'
+  }
+  return null
+}
+
 function getPolicyFromRule(rule: AppProxyRule | null): QuickPolicy {
   if (!rule || !rule.enabled) return 'rule'
   if (rule.target.kind === 'followRules') return 'rule'
@@ -188,7 +242,16 @@ function getPolicyFromRule(rule: AppProxyRule | null): QuickPolicy {
   return 'proxy'
 }
 
+const APP_PROXY_SECTION_DEFS = [
+  { id: 'engine_card', label: '分流拦截引擎' },
+  { id: 'mode_card', label: '应用分流模式与规则预览' },
+  { id: 'sync_panel', label: '应用代理配置自动同步' },
+  { id: 'drop_hint', label: '拖拽快捷建规提示栏' },
+  { id: 'apps_list', label: '应用与规则工作台' }
+]
+
 export function AppProxyPage() {
+  const { openContextMenu } = useContextMenu()
   const {
     settings,
     patchSettings,
@@ -235,6 +298,9 @@ export function AppProxyPage() {
   const [viewMode, setViewMode] = useState<ViewMode>('list')
   const [showPreview, setShowPreview] = useState(false)
   const [previewLines, setPreviewLines] = useState<string[]>([])
+  const [syncSnapshot, setSyncSnapshot] = useState<AppProxySyncSnapshot | null>(null)
+  const [syncLoading, setSyncLoading] = useState(false)
+  const [syncBusy, setSyncBusy] = useState(false)
 
   // Add/Edit rule modal state
   const [modalOpen, setModalOpen] = useState(false)
@@ -287,20 +353,46 @@ export function AppProxyPage() {
   const splitMode = settings?.appSplitMode ?? 'auto'
   const tunStrictAvailable =
     Boolean(settings?.tunEnabled) || settings?.engineMode === 'onDemandTun'
-  const defaultProxyGroup = useMemo(
-    () =>
-      pickPrimaryProxyGroup(
-        proxies.groups,
-        proxies.nodes,
-        settings?.appDefaultProxyGroup
-      )?.name ?? 'PROXY',
-    [proxies.groups, proxies.nodes, settings?.appDefaultProxyGroup]
+  const effectiveDefaultTarget = useMemo(
+    () => resolveEffectiveDefaultTarget(settings, proxies),
+    [settings?.appDefaultProxyGroup, settings?.appDefaultProxyTarget, proxies]
+  )
+  const defaultTargetHealth = useMemo(
+    () => inspectRouteTargetHealth(effectiveDefaultTarget, proxies, chains),
+    [effectiveDefaultTarget, proxies, chains]
   )
   const tunIntegration = settings?.appTunIntegration ?? false
 
   const defaultTarget = useCallback((): RouteTarget => {
-    return defaultProxyGroup ? { kind: 'proxyGroup', group: defaultProxyGroup } : { kind: 'direct' }
-  }, [defaultProxyGroup])
+    if (
+      settings?.appDefaultProxyTarget?.kind === 'proxyNode' ||
+      settings?.appDefaultProxyTarget?.kind === 'proxyGroup' ||
+      settings?.appDefaultProxyGroup?.trim() ||
+      proxies.groups.length > 0
+    ) {
+      return effectiveDefaultTarget
+    }
+    return { kind: 'direct' }
+  }, [
+    effectiveDefaultTarget,
+    proxies.groups.length,
+    settings?.appDefaultProxyGroup,
+    settings?.appDefaultProxyTarget
+  ])
+
+  const handleChangeDefaultTarget = useCallback(
+    (next: RouteTarget) => {
+      const nextGroup =
+        next.kind === 'proxyGroup' || next.kind === 'proxyNode' ? next.group : ''
+      void patchSettings({
+        appDefaultProxyTarget: next,
+        appDefaultProxyGroup: nextGroup
+      })
+        .then(() => invalidateRulesRuntimeCache())
+        .catch(() => undefined)
+    },
+    [patchSettings]
+  )
 
   const resetRuleModalForm = useCallback(
     (overrides?: {
@@ -373,15 +465,62 @@ export function AppProxyPage() {
     }
   }, [])
 
+  const refreshSyncSnapshot = useCallback(async () => {
+    setSyncLoading(true)
+    try {
+      const snap = await api.getAppProxySyncSnapshot()
+      setSyncSnapshot(snap)
+    } catch {
+      // Keep previous snapshot silently on transient read errors
+    } finally {
+      setSyncLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
     void loadPickerData(true)
   }, [loadPickerData])
 
   useEffect(() => {
+    void refreshSyncSnapshot()
+  }, [refreshSyncSnapshot, settings?.mixedPort, appRules])
+
+  useEffect(() => {
+    if (!api.isDesktop()) return
+    let disposed = false
+    let unlisten: (() => void) | null = null
+    void import('@tauri-apps/api/event')
+      .then(async ({ listen }) => {
+        if (disposed) return
+        const fn = await listen('prismline://app-proxy-sync-updated', () => {
+          void refreshSyncSnapshot()
+        })
+        if (disposed) {
+          fn()
+        } else {
+          unlisten = fn
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [refreshSyncSnapshot])
+
+  useEffect(() => {
     if (showPreview) {
       void refreshInjectedPreview()
     }
-  }, [showPreview, appRules, settings?.appSplitEnabled, settings?.appSplitMode, settings?.appDefaultProxyGroup, refreshInjectedPreview])
+  }, [
+    showPreview,
+    appRules,
+    settings?.appSplitEnabled,
+    settings?.appSplitMode,
+    settings?.appDefaultProxyGroup,
+    settings?.appDefaultProxyTarget,
+    refreshInjectedPreview
+  ])
 
   const refreshIconAsync = useCallback((binaryPath: string | null | undefined) => {
     const seq = ++iconReqSeqRef.current
@@ -803,7 +942,7 @@ export function AppProxyPage() {
         ? { kind: 'direct' }
         : policy === 'reject'
           ? { kind: 'reject' }
-          : { kind: 'proxyGroup', group: defaultProxyGroup }
+          : defaultTarget()
 
     const nextRule: AppProxyRule = row.rule
       ? {
@@ -1041,30 +1180,116 @@ export function AppProxyPage() {
     }
   }
 
+  const handleSyncApps = useCallback(
+    async (appId?: string) => {
+      setSyncBusy(true)
+      try {
+        const res = await api.syncAppProxyConfigs(appId)
+        setSyncSnapshot(res.snapshot)
+        if (res.failedCount > 0) {
+          notify('err', `同步完成：更新 ${res.updatedCount} 项，失败 ${res.failedCount} 项`)
+        } else if (res.updatedCount > 0) {
+          notify('ok', `已同步 ${res.updatedCount} 项应用代理配置至 :${res.snapshot.effectivePort}`)
+        } else {
+          notify('info', '没有需要更新的已托管配置项')
+        }
+      } catch (e) {
+        notify('err', String(e))
+      } finally {
+        setSyncBusy(false)
+      }
+    },
+    [notify]
+  )
+
+  const handleToggleAutoSyncPort = useCallback(
+    async (enabled: boolean) => {
+      try {
+        const snap = await api.setAppProxySyncManaged({ autoSyncOnPortChange: enabled })
+        setSyncSnapshot(snap)
+      } catch (e) {
+        notify('err', String(e))
+      }
+    },
+    [notify]
+  )
+
+  const handleToggleAppManaged = useCallback(
+    async (appId: string, managed: boolean) => {
+      try {
+        const snap = await api.setAppProxySyncManaged({ appId, appManaged: managed })
+        setSyncSnapshot(snap)
+      } catch (e) {
+        notify('err', String(e))
+      }
+    },
+    [notify]
+  )
+
+  const handleToggleEntryManaged = useCallback(
+    async (entryId: string, managed: boolean) => {
+      try {
+        const snap = await api.setAppProxySyncManaged({ entryId, entryManaged: managed })
+        setSyncSnapshot(snap)
+      } catch (e) {
+        notify('err', String(e))
+      }
+    },
+    [notify]
+  )
+
+  const handleOptInAndSyncApp = useCallback(
+    async (appId: string) => {
+      setSyncBusy(true)
+      try {
+        await api.setAppProxySyncManaged({ appId, appManaged: true })
+        const res = await api.syncAppProxyConfigs(appId)
+        setSyncSnapshot(res.snapshot)
+        if (res.failedCount > 0) {
+          notify('err', `已加入托管，但同步失败 ${res.failedCount} 项`)
+        } else {
+          notify('ok', `已加入托管并同步至 :${res.snapshot.effectivePort}（更新 ${res.updatedCount} 项）`)
+        }
+      } catch (e) {
+        notify('err', String(e))
+      } finally {
+        setSyncBusy(false)
+      }
+    },
+    [notify]
+  )
+
+  const syncAppById = useMemo(() => {
+    const map = new Map<string, NonNullable<AppProxySyncSnapshot>['apps'][number]>()
+    for (const a of syncSnapshot?.apps ?? []) {
+      map.set(a.appId, a)
+    }
+    return map
+  }, [syncSnapshot])
+
+  const modalSyncApp = useMemo(() => {
+    const appId = matchSyncAppId(matchValue, exePath, ruleName)
+    return appId ? syncAppById.get(appId) ?? null : null
+  }, [matchValue, exePath, ruleName, syncAppById])
+
   const isRuleInject = (settings?.engineMode ?? 'ruleInject') !== 'onDemandTun'
   const activeKillSwitch = killSwitch && tunStrictAvailable
   const showRuleInjectBoundaryHint =
     isRuleInject && (includeChildren || cmdlinePattern.trim().length > 0 || activeKillSwitch)
-
-  const groupOptions = useMemo(() => {
-    const ordered = orderQuickSwitchGroups(
-      proxies.groups.filter((g) => !g.hidden && g.name !== 'GLOBAL'),
-      proxies.nodes
-    ).map((g) => g.name)
-    const configured = settings?.appDefaultProxyGroup?.trim()
-    if (configured && !ordered.includes(configured)) {
-      ordered.unshift(configured)
-    }
-    if (ordered.length === 0) ordered.push('PROXY')
-    return Array.from(new Set(ordered)).map((name) => ({ value: name, label: name }))
-  }, [proxies.groups, proxies.nodes, settings?.appDefaultProxyGroup])
 
   const activeAdvancedCount =
     (allowQuic ? 0 : 1) + (bypassTailscale ? 1 : 0) + (bypassLanDirect ? 1 : 0)
 
   return (
     <div className="space-y-4">
-      {/* Engine Selector Bar */}
+      <PageSectionHost
+        pageKey="app_proxy"
+        defs={APP_PROXY_SECTION_DEFS}
+        toolbarTitle="应用分流页布局"
+        renderSection={(sectionId) => {
+          if (sectionId === 'engine_card') {
+            return (
+              <>
       <div className="sx-card p-4 flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
@@ -1120,8 +1345,12 @@ export function AppProxyPage() {
           </button>
         </div>
       )}
+              </>
+            )
+          }
 
-      {/* Clash App Proxy Global Mode + TUN Integration + Live Preview */}
+          if (sectionId === 'mode_card') {
+            return (
       <div className="sx-card p-4 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -1147,20 +1376,20 @@ export function AppProxyPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="w-44">
-              <CSelect
-                value={defaultProxyGroup}
-                options={groupOptions}
-                ariaLabel="默认代理组"
-                onChange={(val) =>
-                  void patchSettings({ appDefaultProxyGroup: val })
-                    .then(() => invalidateRulesRuntimeCache())
-                    .catch(() => undefined)
-                }
+          <div className="flex flex-wrap items-center gap-2.5 flex-1 justify-end min-w-0">
+            <div className="w-full sm:w-[340px] lg:w-[400px] min-w-0">
+              <GroupNodeSplitPicker
+                value={effectiveDefaultTarget}
+                proxies={proxies}
+                onChange={handleChangeDefaultTarget}
+                containerTestId="app-default-target-picker"
+                groupTestId="app-default-group-select"
+                nodeTestId="app-default-node-select"
+                groupAriaLabel="默认出站策略组"
+                nodeAriaLabel="默认出站节点"
               />
             </div>
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border bg-[var(--surface-2)] text-xs">
+            <div className="sx-ctrl-pill">
               <span>TUN 集成</span>
               <ToggleSwitch
                 checked={tunIntegration}
@@ -1240,6 +1469,29 @@ export function AppProxyPage() {
           })}
         </div>
 
+        {(!defaultTargetHealth.healthy || defaultTargetHealth.severity === 'moved') &&
+          defaultTargetHealth.reason && (
+            <div
+              data-testid="default-target-health-banner"
+              className="px-3 py-2 rounded-[var(--radius)] bg-[var(--amber-bg)] text-[var(--amber-ink)] border border-[var(--amber)]/35 text-xs flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span className="break-words">{defaultTargetHealth.reason}</span>
+              </div>
+              {defaultTargetHealth.fallback && (
+                <button
+                  type="button"
+                  data-testid="default-target-fix-btn"
+                  className="sx-btn text-[11px] py-1 px-2.5 shrink-0"
+                  onClick={() => handleChangeDefaultTarget(defaultTargetHealth.fallback!)}
+                >
+                  一键修复（{defaultTargetHealth.fallbackLabel ?? '恢复可用默认项'}）
+                </button>
+              )}
+            </div>
+          )}
+
         {showPreview && (
           <div className="sx-card-subtle p-3 space-y-1.5">
             <div className="flex items-center justify-between text-[11px] text-[var(--muted)]">
@@ -1269,8 +1521,48 @@ export function AppProxyPage() {
           </div>
         )}
       </div>
+            )
+          }
 
-      {/* Drag & Drop Quick Add Strip */}
+          if (sectionId === 'sync_panel') {
+            return (
+      <AppProxySyncPanel
+        snapshot={syncSnapshot}
+        loading={syncLoading}
+        syncing={syncBusy}
+        onRefresh={() => void refreshSyncSnapshot()}
+        onSyncAll={() => void handleSyncApps()}
+        onSyncApp={(appId) => void handleSyncApps(appId)}
+        onToggleAutoSync={(enabled) => void handleToggleAutoSyncPort(enabled)}
+        onToggleAppManaged={(appId, managed) => void handleToggleAppManaged(appId, managed)}
+        onToggleEntryManaged={(entryId, managed) => void handleToggleEntryManaged(entryId, managed)}
+        onSaveCustomApp={async (item) => {
+          try {
+            const next = await api.saveCustomAppProxySync(item)
+            setSyncSnapshot(next)
+            notify('ok', `已保存自定义应用配置「${item.label}」`)
+          } catch (e) {
+            notify('err', `保存自定义应用配置失败：${String(e)}`)
+            throw e
+          }
+        }}
+        onDeleteCustomApp={async (id) => {
+          try {
+            const next = await api.deleteCustomAppProxySync(id)
+            setSyncSnapshot(next)
+            notify('ok', '已移除自定义应用配置')
+          } catch (e) {
+            notify('err', `移除自定义应用配置失败：${String(e)}`)
+            throw e
+          }
+        }}
+        onNavigateConnections={(hint) => navigateWithFilter('connections', hint)}
+      />
+            )
+          }
+
+          if (sectionId === 'drop_hint') {
+            return (
       <div
         data-testid="app-dropzone"
         className={`sx-card px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-dashed transition-colors ${
@@ -1298,8 +1590,11 @@ export function AppProxyPage() {
           <span>选择本地可执行文件</span>
         </button>
       </div>
+            )
+          }
 
-      {/* Full Scrollable App & Rules Workbench (Zero 30-item truncation!) */}
+          if (sectionId === 'apps_list') {
+            return (
       <div className="sx-card p-4 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 flex-1 min-w-[240px]">
@@ -1442,11 +1737,76 @@ export function AppProxyPage() {
               const policy = getPolicyFromRule(row.rule)
               const { label: catLabel } = categoryMeta(row.category)
               const rule = row.rule
+              const syncAppId = matchSyncAppId(row.processName, row.exePath, row.displayName)
+              const rowSyncApp = syncAppId ? syncAppById.get(syncAppId) ?? null : null
 
               return (
                 <div
                   key={row.key}
                   style={{ contentVisibility: 'auto', containIntrinsicSize: '68px' }}
+                  onContextMenu={(e) => {
+                    openContextMenu(e, [
+                      { kind: 'label', id: `ap-hdr-${row.key}`, label: `${row.displayName} (${row.processName})` },
+                      ...(rule
+                        ? [
+                            {
+                              id: `ap-toggle-${row.key}`,
+                              label: rule.enabled ? '停用此分流规则' : '启用此分流规则',
+                              checked: rule.enabled,
+                              onSelect: () => {
+                                void api
+                                  .saveAppRule({ ...rule, enabled: !rule.enabled })
+                                  .then(() => {
+                                    invalidateRulesRuntimeCache()
+                                    clearCachedTelemetry()
+                                    invalidateEgressCache(['auto', 'proxy'])
+                                    invalidateExitMatrixCache()
+                                    return refreshRulesAndChains()
+                                  })
+                                  .catch((err) => notify('err', String(err)))
+                              }
+                            },
+                            {
+                              id: `ap-edit-${row.key}`,
+                              label: '编辑分流规则',
+                              icon: <Edit3 className="w-3.5 h-3.5" />,
+                              onSelect: () => void openEditModal(rule)
+                            }
+                          ]
+                        : []),
+                      {
+                        id: `ap-conns-${row.key}`,
+                        label: '查看该进程实时连接',
+                        icon: <Network className="w-3.5 h-3.5" />,
+                        onSelect: () => navigateWithFilter('connections', row.processName)
+                      },
+                      ...(row.exePath
+                        ? [
+                            {
+                              id: `ap-copy-${row.key}`,
+                              label: '复制程序路径',
+                              onSelect: () => {
+                                void copyTextWithFallback(row.exePath!).then((ok) => {
+                                  if (ok) notify('ok', '已复制程序路径')
+                                })
+                              }
+                            }
+                          ]
+                        : []),
+                      ...(rule
+                        ? [
+                            { kind: 'separator' as const, id: `ap-sep-${row.key}` },
+                            {
+                              id: `ap-del-${row.key}`,
+                              label: '删除分流规则',
+                              icon: <Trash2 className="w-3.5 h-3.5" />,
+                              tone: 'danger' as const,
+                              onSelect: () => setDeleteConfirmRule(rule)
+                            }
+                          ]
+                        : [])
+                    ])
+                  }}
                   className={`sx-card-subtle h-full px-3.5 py-3 flex ${
                     viewMode === 'card'
                       ? 'flex-col justify-between gap-2.5'
@@ -1520,14 +1880,29 @@ export function AppProxyPage() {
                             <span>目标已失效</span>
                           </span>
                         )}
+                        {rowSyncApp && (
+                          <ThreeStageBadges
+                            compact
+                            ruleConfigured={rowSyncApp.ruleConfigured}
+                            proxySyncState={rowSyncApp.proxySyncState}
+                            trafficHit={rowSyncApp.trafficHit}
+                            verifiedHits={rowSyncApp.verifiedHits}
+                            activeConnections={rowSyncApp.activeConnections}
+                          />
+                        )}
                       </div>
 
                       <div className="text-xs text-[var(--muted)] mt-1 flex flex-wrap items-center gap-2">
                         {rule ? (
-                          <span className="text-[var(--brand-text)] font-medium">
-                            {splitMode === 'blacklist' && rule.enabled
-                              ? '出口：黑名单强制直连 (DIRECT)'
-                              : `出口：${formatRouteTargetSummary(rule.target, chains)}`}
+                          <span className="text-[var(--brand-text)] font-medium inline-flex items-center gap-1">
+                            {splitMode === 'blacklist' && rule.enabled ? (
+                              '出口：黑名单强制直连 (DIRECT)'
+                            ) : (
+                              <>
+                                <span>出口：</span>
+                                <FlagText text={formatRouteTargetSummary(rule.target, chains)} inferMissingFlag size="xs" />
+                              </>
+                            )}
                           </span>
                         ) : (
                           <span>默认：{splitMode === 'whitelist' ? '直连 (未加白名单)' : '走订阅规则'}</span>
@@ -1677,6 +2052,12 @@ export function AppProxyPage() {
           </div>
         )}
       </div>
+            )
+          }
+
+          return null
+        }}
+      />
 
       {/* Add/Edit App Rule Modal */}
       <Modal
@@ -1960,6 +2341,76 @@ export function AppProxyPage() {
               proxies={proxies}
               chains={chains}
             />
+            {modalSyncApp && (
+              <div
+                data-testid="modal-proxy-sync-strip"
+                className="sx-card-subtle p-3 space-y-2 border border-[var(--line)]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="text-xs font-semibold text-[var(--ink)]">
+                      {modalSyncApp.appLabel} 本地代理配置检测
+                    </span>
+                    <ThreeStageBadges
+                      compact
+                      ruleConfigured={modalSyncApp.ruleConfigured}
+                      proxySyncState={modalSyncApp.proxySyncState}
+                      trafficHit={modalSyncApp.trafficHit}
+                      verifiedHits={modalSyncApp.verifiedHits}
+                      activeConnections={modalSyncApp.activeConnections}
+                    />
+                  </div>
+                  {modalSyncApp.entries.some((e) => e.exists) && (
+                    <button
+                      type="button"
+                      data-testid="modal-opt-in-sync-btn"
+                      disabled={syncBusy}
+                      className="sx-btn sx-btn-primary text-[11px] py-1 px-2.5 shrink-0"
+                      onClick={() => void handleOptInAndSyncApp(modalSyncApp.appId)}
+                    >
+                      {syncBusy
+                        ? '同步中...'
+                        : `加入托管并同步到当前端口 (:${syncSnapshot?.effectivePort ?? settings?.mixedPort ?? ''})`}
+                    </button>
+                  )}
+                </div>
+                {modalSyncApp.entries.filter((e) => e.exists).length === 0 ? (
+                  <div className="text-[11px] text-[var(--muted)]">
+                    未发现该应用的本地代理配置文件
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {modalSyncApp.entries
+                      .filter((e) => e.exists)
+                      .map((entry) => {
+                        const em = syncStateBadgeMeta(entry.state)
+                        return (
+                          <div
+                            key={entry.id}
+                            className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-2)]"
+                          >
+                            <span className="font-mono break-all min-w-0">{entry.displayPath}</span>
+                            <span className="inline-flex items-center gap-1.5 shrink-0">
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${em.className}`}
+                              >
+                                {entry.state === 'custom_external'
+                                  ? '自定义外部代理（已跳过）'
+                                  : em.label}
+                              </span>
+                              {entry.detectedPort !== null && (
+                                <span className="font-mono text-[10px] text-[var(--muted)] num">
+                                  :{entry.detectedPort} / :{entry.targetPort}
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                        )
+                      })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Core Protection & Collapsible Advanced Network Options */}

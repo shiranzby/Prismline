@@ -8,6 +8,213 @@ use std::sync::Mutex;
 const MAX_STARTUP_LOG_BYTES: u64 = 256 * 1024;
 static STARTUP_LOG_LOCK: Mutex<()> = Mutex::new(());
 
+fn rotate_archive_file(logs_dir: &Path, active_path: &Path, prefix: &str, max_files: usize) {
+    let ts = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut target = logs_dir.join(format!("{}-{}.log", prefix, ts));
+    let mut seq = 1u32;
+    while target.exists() && seq < 100 {
+        target = logs_dir.join(format!("{}-{}-{}.log", prefix, ts, seq));
+        seq += 1;
+    }
+    let _ = fs::rename(active_path, &target);
+
+    // Prune oldest archives matching `<prefix>-*.log` beyond `max_files`
+    let keep = max_files.clamp(1, 50);
+    if let Ok(entries) = fs::read_dir(logs_dir) {
+        let mut archives: Vec<(std::time::SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.to_string();
+                if name.starts_with(&format!("{}-", prefix)) && name.ends_with(".log") {
+                    let meta = e.metadata().ok()?;
+                    if meta.is_file() {
+                        let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                        return Some((mtime, e.path()));
+                    }
+                }
+                None
+            })
+            .collect();
+        if archives.len() > keep {
+            archives.sort_by_key(|(t, _)| *t);
+            let remove_count = archives.len() - keep;
+            for (_, p) in archives.into_iter().take(remove_count) {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+}
+
+/// Rotates any log file under `<base>/logs/` when it exceeds `max_bytes` or `force` is true.
+pub fn rotate_log_if_needed(
+    base: &Path,
+    active_file_name: &str,
+    prefix: &str,
+    max_bytes: u64,
+    max_files: usize,
+) -> bool {
+    let logs_dir = base.join("logs");
+    let path = logs_dir.join(active_file_name);
+    let oversized = fs::metadata(&path)
+        .map(|m| m.len() >= max_bytes.max(64 * 1024))
+        .unwrap_or(false);
+    if oversized {
+        rotate_archive_file(&logs_dir, &path, prefix, max_files);
+        return true;
+    }
+    false
+}
+
+/// Immediately rotates `<base>/logs/<active_file_name>` to a timestamped archive.
+pub fn force_rotate_log(
+    base: &Path,
+    active_file_name: &str,
+    prefix: &str,
+    max_files: usize,
+) {
+    let logs_dir = base.join("logs");
+    let path = logs_dir.join(active_file_name);
+    if path.is_file() {
+        rotate_archive_file(&logs_dir, &path, prefix, max_files);
+    }
+}
+
+/// Lists rotated `.log` archive files inside `<base>/logs/` (safe filenames only).
+pub fn list_log_archives(base: &Path) -> Vec<crate::models::LogArchiveEntry> {
+    let logs_dir = base.join("logs");
+    if !logs_dir.is_dir() || crate::service_ipc::has_reparse_point_in_ancestry(&logs_dir) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(&logs_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".log") || name.contains("..") || name.contains('/') || name.contains('\\') {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let source = if name.starts_with("mihomo") {
+            "core"
+        } else if name.starts_with("startup") {
+            "app"
+        } else if name.starts_with("prismline-diagnostic") {
+            "diagnostic"
+        } else {
+            "other"
+        }
+        .to_string();
+        let modified_at = meta
+            .modified()
+            .ok()
+            .map(|t| chrono::DateTime::<Utc>::from(t).to_rfc3339())
+            .unwrap_or_default();
+        out.push(crate::models::LogArchiveEntry {
+            file_name: name,
+            source,
+            size_bytes: meta.len(),
+            modified_at,
+        });
+    }
+    out.sort_by(|a, b| b.modified_at.cmp(&a.modified_at).then_with(|| b.file_name.cmp(&a.file_name)));
+    out
+}
+
+pub fn read_log_archive_lines(base: &Path, file_name: &str, max_lines: usize) -> Result<Vec<String>, String> {
+    let clean = file_name.trim();
+    if clean.is_empty()
+        || !clean.ends_with(".log")
+        || clean.contains("..")
+        || clean.contains('/')
+        || clean.contains('\\')
+        || clean.contains(':')
+    {
+        return Err("无效的日志归档文件名".to_string());
+    }
+    let logs_dir = base.join("logs");
+    if crate::service_ipc::has_reparse_point_in_ancestry(&logs_dir) {
+        return Err("拒绝读取包含符号链接的日志目录".to_string());
+    }
+    let path = logs_dir.join(clean);
+    if path.parent() != Some(logs_dir.as_path()) || crate::service_ipc::has_reparse_point_in_ancestry(&path) {
+        return Err("拒绝读取符号链接或越界日志文件".to_string());
+    }
+    let meta = fs::symlink_metadata(&path).map_err(|_| "指定日志文件不存在".to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("拒绝读取符号链接日志文件".to_string());
+    }
+    const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(&path).map_err(|e| format!("打开日志文件失败: {}", e))?;
+    let file_len = meta.len();
+    let mut skipped_partial = false;
+    if file_len > MAX_READ_BYTES {
+        file.seek(SeekFrom::End(-(MAX_READ_BYTES as i64)))
+            .map_err(|e| format!("定位日志尾部失败: {}", e))?;
+        skipped_partial = true;
+    }
+    let mut buf = Vec::with_capacity(file_len.min(MAX_READ_BYTES) as usize);
+    file.take(MAX_READ_BYTES)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取日志文件失败: {}", e))?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut all: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    if skipped_partial && !all.is_empty() {
+        all.remove(0);
+    }
+    let cap = max_lines.clamp(50, 50_000);
+    if all.len() > cap {
+        Ok(all[all.len() - cap..].to_vec())
+    } else {
+        Ok(all)
+    }
+}
+
+pub fn clear_disk_logs(base: &Path, include_archives: bool) -> Result<u64, String> {
+    let _guard = STARTUP_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let logs_dir = base.join("logs");
+    if !logs_dir.is_dir() {
+        return Ok(0);
+    }
+    if crate::service_ipc::has_reparse_point_in_ancestry(&logs_dir) {
+        return Err("拒绝清理包含符号链接的日志目录".to_string());
+    }
+    let mut cleared = 0u64;
+    for active in ["startup.log", "mihomo.log"] {
+        let p = logs_dir.join(active);
+        if let Ok(m) = fs::symlink_metadata(&p) {
+            if !m.file_type().is_symlink() && m.is_file() {
+                cleared = cleared.saturating_add(m.len());
+                if let Ok(f) = OpenOptions::new().write(true).truncate(true).open(&p) {
+                    let _ = f.sync_all();
+                }
+            }
+        }
+    }
+    if include_archives {
+        if let Ok(entries) = fs::read_dir(&logs_dir) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.ends_with(".log") && name != "startup.log" && name != "mihomo.log" {
+                    if let Ok(m) = fs::symlink_metadata(e.path()) {
+                        if !m.file_type().is_symlink() && m.is_file() {
+                            cleared = cleared.saturating_add(m.len());
+                            let _ = fs::remove_file(e.path());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(cleared)
+}
+
 /// Returns the current Windows process integrity RID (for example `0x1000` Low,
 /// `0x2000` Medium, `0x3000` High), or `None` on non-Windows targets or API failure.
 pub fn process_integrity_rid() -> Option<u32> {
@@ -121,8 +328,53 @@ pub fn format_low_integrity_message(exe_path: Option<&Path>, log_path: Option<&P
     msg
 }
 
-/// Returns `true` when the current Windows process holds an elevated administrator token.
-/// Fails safe to `false` if token inspection fails or on non-Windows targets.
+/// Removes any explicit Mandatory Label (e.g. legacy `Medium` or sandbox `Low`) on `path`
+/// and restores default inheritance so normal launches stay Medium while elevated launches
+/// retain High (`0x3000`) integrity instead of being capped at Medium.
+pub fn clear_explicit_file_integrity_ceiling(path: &Path) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT};
+        use windows::Win32::Security::{ACL, LABEL_SECURITY_INFORMATION};
+
+        if !path.exists() || crate::service_ipc::has_reparse_point_in_ancestry(path) {
+            return false;
+        }
+        // Pass an empty ACL with LABEL_SECURITY_INFORMATION (0x10) only — combining
+        // UNPROTECTED_SACL_SECURITY_INFORMATION requires SeSecurityPrivilege (Error 1314).
+        let empty_acl = ACL {
+            AclRevision: 2,
+            Sbz1: 0,
+            AclSize: std::mem::size_of::<ACL>() as u16,
+            AceCount: 0,
+            Sbz2: 0,
+        };
+        let path_w = to_wide_nul(&path.to_string_lossy());
+        let rc = unsafe {
+            SetNamedSecurityInfoW(
+                PCWSTR(path_w.as_ptr()),
+                SE_FILE_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                None,
+                None,
+                None,
+                Some(&empty_acl),
+            )
+        };
+        rc == ERROR_SUCCESS
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Returns `true` when the current Windows process holds a genuinely elevated High (`>= 0x3000`)
+/// administrator token. Fails safe to `false` if token inspection fails or if an explicit file
+/// Mandatory Label capped the token back down to Medium (`0x2000`).
 pub fn is_process_elevated() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -151,6 +403,7 @@ pub fn is_process_elevated() -> bool {
             .is_ok();
             let _ = CloseHandle(token);
             ok && elevation.TokenIsElevated != 0
+                && process_integrity_rid().map(|r| r >= 0x3000).unwrap_or(true)
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -218,17 +471,17 @@ pub fn append_startup_log(base: &Path, message: &str) {
             return;
         }
     }
-    let needs_truncate = fs::metadata(&path)
+    let needs_rotate = fs::metadata(&path)
         .map(|m| m.len() > MAX_STARTUP_LOG_BYTES)
         .unwrap_or(false);
+    if needs_rotate {
+        if let Some(parent) = path.parent() {
+            rotate_archive_file(parent, &path, "startup", 5);
+        }
+    }
 
     let mut opts = OpenOptions::new();
-    opts.create(true).write(true);
-    if needs_truncate {
-        opts.truncate(true);
-    } else {
-        opts.append(true);
-    }
+    opts.create(true).write(true).append(true);
 
     if let Ok(mut file) = opts.open(&path) {
         let line = format!("[{}] {}\n", Utc::now().to_rfc3339(), message);
@@ -406,7 +659,20 @@ pub fn assign_child_to_kill_on_close_job(child: &std::process::Child) {
 /// Terminates ONLY orphan `mihomo.exe` processes whose executable path strictly matches
 /// `<base>/bin/mihomo.exe`. Never touches external `mihomo.exe` binaries.
 pub fn reap_orphan_managed_mihomo_in_dir(base: &Path) {
-    let target = base.join("bin").join("mihomo.exe");
+    reap_orphan_managed_binary_in_dir(base, "mihomo.exe");
+}
+
+/// Terminates ONLY orphan `easytier-core.exe` processes whose executable path strictly matches
+/// `<base>/bin/easytier-core.exe`. Never touches external `easytier-core.exe` binaries.
+pub fn reap_orphan_managed_easytier_in_dir(base: &Path) {
+    reap_orphan_managed_binary_in_dir(base, "easytier-core.exe");
+}
+
+fn reap_orphan_managed_binary_in_dir(base: &Path, binary_name: &str) {
+    let target = base.join("bin").join(binary_name);
+    if crate::service_ipc::has_reparse_point_in_ancestry(&target) {
+        return;
+    }
     let Ok(target_canon) = fs::canonicalize(&target) else {
         return;
     };
@@ -449,6 +715,692 @@ pub fn reap_orphan_managed_mihomo_in_dir(base: &Path) {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+}
+
+pub const AUTORUN_TASK_NAME: &str = "PrismlineAutorun";
+pub const AUTORUN_RUN_VALUE_NAME: &str = "Prismline";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartupArgs {
+    pub autostart: bool,
+    pub silent: bool,
+    pub relaunch_wait_pid: Option<u32>,
+    pub reconcile_startup: bool,
+}
+
+pub fn parse_startup_args(args: &[String]) -> StartupArgs {
+    let mut out = StartupArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].trim().to_ascii_lowercase().as_str() {
+            "--autostart" => out.autostart = true,
+            "--silent" | "--minimized" => out.silent = true,
+            "--reconcile-startup" => out.reconcile_startup = true,
+            "--relaunch-wait-pid" => {
+                if let Some(next) = args.get(i + 1) {
+                    if let Ok(pid) = next.trim().parse::<u32>() {
+                        if pid > 0 {
+                            out.relaunch_wait_pid = Some(pid);
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            other => {
+                if let Some(rest) = other.strip_prefix("--relaunch-wait-pid=") {
+                    if let Ok(pid) = rest.trim().parse::<u32>() {
+                        if pid > 0 {
+                            out.relaunch_wait_pid = Some(pid);
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+pub fn wait_for_pid_exit(pid: u32, max_wait: std::time::Duration) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+        unsafe {
+            if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                let ms = max_wait.as_millis().min(u32::MAX as u128) as u32;
+                let _ = WaitForSingleObject(handle, ms) == WAIT_OBJECT_0;
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = max_wait;
+    }
+}
+
+pub fn should_hide_main_window_on_launch(
+    start_minimized: bool,
+    silent_autostart: bool,
+    args: &StartupArgs,
+) -> bool {
+    start_minimized || args.silent || (args.autostart && silent_autostart)
+}
+
+pub fn build_autostart_args(silent_autostart: bool, start_minimized: bool) -> String {
+    if silent_autostart || start_minimized {
+        "--autostart --silent".to_string()
+    } else {
+        "--autostart".to_string()
+    }
+}
+
+pub fn integrity_label_from_rid(rid: Option<u32>) -> String {
+    match rid {
+        Some(r) if r < 0x1000 => format!("极低完整性 (0x{:X})", r),
+        Some(r) if r < 0x2000 => format!("低完整性 Low (0x{:X})", r),
+        Some(r) if r < 0x3000 => format!("标准权限 Medium (0x{:X})", r),
+        Some(r) if r < 0x4000 => format!("管理员高权限 High (0x{:X})", r),
+        Some(r) => format!("系统权限 System (0x{:X})", r),
+        None => "未知".to_string(),
+    }
+}
+
+pub fn escape_xml_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn build_autorun_task_xml(
+    exe_path: &str,
+    args: &str,
+    user_id: &str,
+) -> Result<String, String> {
+    let exe = exe_path.trim();
+    if exe.is_empty() || exe.chars().any(|c| c.is_control()) {
+        return Err("无效的自启动可执行文件路径".to_string());
+    }
+    let clean_args = args.trim();
+    if clean_args.chars().any(|c| c.is_control()) {
+        return Err("无效的自启动参数".to_string());
+    }
+    let clean_user = user_id.trim();
+    if clean_user.chars().any(|c| c.is_control()) {
+        return Err("无效的当前用户标识".to_string());
+    }
+    let work_dir = Path::new(exe)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let user_tag = if clean_user.is_empty() {
+        String::new()
+    } else {
+        format!("\r\n      <UserId>{}</UserId>", escape_xml_text(clean_user))
+    };
+    let args_tag = if clean_args.is_empty() {
+        String::new()
+    } else {
+        format!("\r\n      <Arguments>{}</Arguments>", escape_xml_text(clean_args))
+    };
+    let wd_tag = if work_dir.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\r\n      <WorkingDirectory>{}</WorkingDirectory>",
+            escape_xml_text(&work_dir)
+        )
+    };
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
+<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n  \
+<RegistrationInfo>\r\n    <Description>Prismline elevated autostart task</Description>\r\n  </RegistrationInfo>\r\n  \
+<Triggers>\r\n    <LogonTrigger>\r\n      <Enabled>true</Enabled>{user_tag}\r\n    </LogonTrigger>\r\n  </Triggers>\r\n  \
+<Principals>\r\n    <Principal id=\"Author\">{user_tag}\r\n      <LogonType>InteractiveToken</LogonType>\r\n      <RunLevel>HighestAvailable</RunLevel>\r\n    </Principal>\r\n  </Principals>\r\n  \
+<Settings>\r\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n    <AllowHardTerminate>true</AllowHardTerminate>\r\n    <StartWhenAvailable>true</StartWhenAvailable>\r\n    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n    <Enabled>true</Enabled>\r\n    <Hidden>false</Hidden>\r\n    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n    <WakeToRun>false</WakeToRun>\r\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n    <Priority>7</Priority>\r\n  </Settings>\r\n  \
+<Actions Context=\"Author\">\r\n    <Exec>\r\n      <Command>{cmd}</Command>{args_tag}{wd_tag}\r\n    </Exec>\r\n  </Actions>\r\n</Task>\r\n",
+        user_tag = user_tag,
+        cmd = escape_xml_text(exe),
+        args_tag = args_tag,
+        wd_tag = wd_tag,
+    ))
+}
+
+pub fn encode_utf16_le_with_bom(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + s.len() * 2);
+    out.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in s.encode_utf16() {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out
+}
+
+pub fn decode_utf16_or_utf8(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() >= 2 {
+        let mut units = Vec::with_capacity((bytes.len() - 2) / 2);
+        for chunk in bytes[2..].chunks_exact(2) {
+            units.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+        String::from_utf16_lossy(&units)
+    } else if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() >= 2 {
+        let mut units = Vec::with_capacity((bytes.len() - 2) / 2);
+        for chunk in bytes[2..].chunks_exact(2) {
+            units.push(u16::from_be_bytes([chunk[0], chunk[1]]));
+        }
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+pub fn extract_task_exec_command_from_xml(xml: &str) -> Option<String> {
+    let unescape = |raw: &str| -> String {
+        raw.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
+    };
+    let find_tag = |src: &str, tag: &str| -> Option<String> {
+        let open = format!("<{}", tag);
+        let close = format!("</{}>", tag);
+        let mut cursor = 0;
+        while let Some(pos) = src[cursor..].find(&open) {
+            let start_tag = cursor + pos;
+            let after_open = start_tag + open.len();
+            let next_ch = src[after_open..].chars().next()?;
+            if next_ch != '>' && !next_ch.is_whitespace() {
+                cursor = after_open;
+                continue;
+            }
+            let gt = src[after_open..].find('>')? + after_open;
+            let body_start = gt + 1;
+            let end_pos = src[body_start..].find(&close)? + body_start;
+            return Some(unescape(src[body_start..end_pos].trim()));
+        }
+        None
+    };
+    // Scope strictly to <Exec> block if present (avoid matching <ExecutionTimeLimit>)
+    let mut exec_scope = xml;
+    let mut search_from = 0usize;
+    while let Some(rel) = xml[search_from..].find("<Exec") {
+        let pos = search_from + rel;
+        let after = pos + 5;
+        if let Some(ch) = xml[after..].chars().next() {
+            if ch == '>' || ch.is_whitespace() {
+                if let Some(gt_rel) = xml[after..].find('>') {
+                    let body_start = after + gt_rel + 1;
+                    if let Some(end_rel) = xml[body_start..].find("</Exec>") {
+                        exec_scope = &xml[body_start..body_start + end_rel];
+                        break;
+                    }
+                }
+            }
+        }
+        search_from = after;
+    }
+    let scope = exec_scope;
+    let cmd = find_tag(scope, "Command")?;
+    if cmd.is_empty() {
+        return None;
+    }
+    let args = find_tag(scope, "Arguments").unwrap_or_default();
+    if args.is_empty() {
+        Some(format!("\"{}\"", cmd))
+    } else {
+        Some(format!("\"{}\" {}", cmd, args))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn system32_schtasks_path() -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join("schtasks.exe")
+}
+
+#[cfg(target_os = "windows")]
+fn current_windows_user_id() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_default().trim().to_string();
+    let domain = std::env::var("USERDOMAIN").unwrap_or_default().trim().to_string();
+    if user.is_empty() {
+        String::new()
+    } else if !domain.is_empty() && !domain.eq_ignore_ascii_case(&user) {
+        format!("{}\\{}", domain, user)
+    } else {
+        user
+    }
+}
+
+pub fn query_hkcu_run_entry() -> (bool, Option<String>) {
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok(key) = hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run") {
+            if let Ok(val) = key.get_value::<String, _>(AUTORUN_RUN_VALUE_NAME) {
+                let trimmed = val.trim().to_string();
+                if !trimmed.is_empty() {
+                    return (true, Some(trimmed));
+                }
+            }
+        }
+        (false, None)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        (false, None)
+    }
+}
+
+pub fn query_scheduled_task_autorun() -> (bool, Option<String>) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let schtasks = system32_schtasks_path();
+        if !schtasks.is_file() {
+            return (false, None);
+        }
+        let Ok(out) = Command::new(&schtasks)
+            .args(["/Query", "/TN", AUTORUN_TASK_NAME, "/XML"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            return (false, None);
+        };
+        if !out.status.success() {
+            let stderr = crate::toolbox::decode_console_bytes(&out.stderr).to_ascii_lowercase();
+            if stderr.contains("access is denied") || stderr.contains("拒绝访问") {
+                return (true, None);
+            }
+            return (false, None);
+        }
+        let xml = decode_utf16_or_utf8(&out.stdout);
+        let cmd = extract_task_exec_command_from_xml(&xml);
+        (true, cmd)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        (false, None)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn quote_win32_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.chars().any(|c| matches!(c, ' ' | '\t' | '"')) {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat('\\').take(backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat('\\').take(backslashes));
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    out.extend(std::iter::repeat('\\').take(backslashes * 2));
+    out.push('"');
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn run_schtasks_args(args: &[&str], require_elevation: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let schtasks = system32_schtasks_path();
+    if !schtasks.is_file() {
+        return Err("未找到系统工具 schtasks.exe".to_string());
+    }
+    if !require_elevation || is_process_elevated() {
+        let out = Command::new(&schtasks)
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("启动 schtasks.exe 失败: {}", e))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let stderr = crate::toolbox::decode_console_bytes(&out.stderr);
+        let stdout = crate::toolbox::decode_console_bytes(&out.stdout);
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            stdout.trim().to_string()
+        };
+        return Err(format!(
+            "计划任务操作失败（退出码 {:?}）{}",
+            out.status.code(),
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", detail)
+            }
+        ));
+    }
+
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let params = args
+        .iter()
+        .map(|a| quote_win32_arg(a))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let verb_w = to_wide_nul("runas");
+    let file_w = to_wide_nul(&schtasks.to_string_lossy());
+    let params_w = to_wide_nul(&params);
+    let mut sei = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: PCWSTR(verb_w.as_ptr()),
+        lpFile: PCWSTR(file_w.as_ptr()),
+        lpParameters: PCWSTR(params_w.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    unsafe {
+        ShellExecuteExW(&mut sei)
+            .map_err(|_| "用户取消了 UAC 授权或无法提权配置计划任务".to_string())?;
+        if sei.hProcess.is_invalid() {
+            return Err("无法获取 schtasks.exe 进程句柄".to_string());
+        }
+        let wait = WaitForSingleObject(sei.hProcess, 15_000);
+        let mut exit_code = 1u32;
+        let got_code = wait == WAIT_OBJECT_0 && GetExitCodeProcess(sei.hProcess, &mut exit_code).is_ok();
+        let _ = CloseHandle(sei.hProcess);
+        if wait != WAIT_OBJECT_0 {
+            return Err("等待计划任务配置超时".to_string());
+        }
+        if !got_code || exit_code != 0 {
+            return Err(format!("提权配置计划任务失败（退出码 {}）", exit_code));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn delete_hkcu_run_entry() -> Result<(), String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (run_key, _) = hkcu
+        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .map_err(|e| format!("打开开机自启注册表失败: {}", e))?;
+    if let Err(e) = run_key.delete_value(AUTORUN_RUN_VALUE_NAME) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("删除开机自启项失败: {}", e));
+        }
+    }
+    Ok(())
+}
+
+pub fn apply_startup_registration(
+    base: &Path,
+    launch_at_login: bool,
+    elevated_task: bool,
+    silent_autostart: bool,
+    start_minimized: bool,
+) -> Result<(), String> {
+    if crate::storage::is_isolated_data_dir(base) || !crate::storage::is_live_app_dir(base) {
+        return Err("隔离环境禁止修改开机自启或计划任务".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let (task_exists, _) = query_scheduled_task_autorun();
+        if !launch_at_login {
+            delete_hkcu_run_entry()?;
+            if task_exists {
+                run_schtasks_args(&["/Delete", "/TN", AUTORUN_TASK_NAME, "/F"], true)?;
+            }
+            return Ok(());
+        }
+
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("获取当前程序路径失败: {}", e))?;
+        if crate::service_ipc::has_reparse_point_in_ancestry(&exe) {
+            return Err("拒绝将包含符号链接或重解析点的程序写入开机自启".to_string());
+        }
+        let clean_exe = crate::url_scheme::validate_handler_exe_path(&exe)?;
+        let args = build_autostart_args(silent_autostart, start_minimized);
+
+        if elevated_task {
+            let user_id = current_windows_user_id();
+            let xml = build_autorun_task_xml(&clean_exe, &args, &user_id)?;
+            let work_dir = base.join("work");
+            fs::create_dir_all(&work_dir)
+                .map_err(|e| format!("创建临时计划任务目录失败: {}", e))?;
+            if crate::service_ipc::has_reparse_point_in_ancestry(&work_dir) {
+                return Err("拒绝在包含符号链接的工作目录生成计划任务 XML".to_string());
+            }
+            let xml_path = work_dir.join(format!("autorun-{}.xml", uuid::Uuid::new_v4().simple()));
+            let xml_bytes = encode_utf16_le_with_bom(&xml);
+            {
+                let mut f = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&xml_path)
+                    .map_err(|e| format!("创建临时计划任务 XML 失败: {}", e))?;
+                f.write_all(&xml_bytes)
+                    .map_err(|e| format!("写入计划任务 XML 失败: {}", e))?;
+                let _ = f.sync_all();
+            }
+            let xml_str = xml_path.to_string_lossy().into_owned();
+            let res = run_schtasks_args(
+                &["/Create", "/TN", AUTORUN_TASK_NAME, "/XML", &xml_str, "/F"],
+                true,
+            );
+            let timed_out = res.as_ref().is_err_and(|m| m.contains("超时"));
+            if !timed_out {
+                let _ = fs::remove_file(&xml_path);
+            }
+            res?;
+            delete_hkcu_run_entry()?;
+            return Ok(());
+        }
+
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let (run_key, _) = hkcu
+            .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+            .map_err(|e| format!("打开开机自启注册表失败: {}", e))?;
+        let val = format!("\"{}\" {}", clean_exe, args);
+        run_key
+            .set_value(AUTORUN_RUN_VALUE_NAME, &val)
+            .map_err(|e| format!("写入开机自启项失败: {}", e))?;
+        if task_exists {
+            run_schtasks_args(&["/Delete", "/TN", AUTORUN_TASK_NAME, "/F"], true)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (launch_at_login, elevated_task, silent_autostart, start_minimized);
+        Ok(())
+    }
+}
+
+pub fn check_registration_in_sync(
+    settings: &crate::models::AppSettings,
+    hkcu_registered: bool,
+    hkcu_cmd: Option<&str>,
+    task_registered: bool,
+    task_cmd: Option<&str>,
+    expected_args: &str,
+) -> bool {
+    if !settings.launch_at_login {
+        return !hkcu_registered && !task_registered;
+    }
+    let has_expected_args = |cmd: Option<&str>| -> bool {
+        let Some(c) = cmd else {
+            return false;
+        };
+        let low = c.to_ascii_lowercase();
+        let need_silent = expected_args.contains("--silent");
+        low.contains("--autostart") && (!need_silent || low.contains("--silent"))
+    };
+    if settings.launch_at_login_elevated {
+        task_registered && !hkcu_registered && has_expected_args(task_cmd)
+    } else {
+        hkcu_registered && !task_registered && has_expected_args(hkcu_cmd)
+    }
+}
+
+pub fn build_startup_privilege_snapshot(
+    base: &Path,
+    settings: &crate::models::AppSettings,
+    overlay_cfg: &crate::models::OverlayMeshConfig,
+    svc_status: &crate::service_client::ServiceStatusSnapshot,
+    latest_audit_at: Option<String>,
+    overlay_running_ids: &[String],
+) -> crate::models::StartupPrivilegeSnapshot {
+    let elevated = is_process_elevated();
+    let rid = process_integrity_rid();
+    let exe_path = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let (hkcu_registered, hkcu_cmd) = query_hkcu_run_entry();
+    let (task_registered, task_cmd) = query_scheduled_task_autorun();
+    let expected_args = build_autostart_args(settings.silent_autostart, settings.start_minimized);
+    let in_sync = check_registration_in_sync(
+        settings,
+        hkcu_registered,
+        hkcu_cmd.as_deref(),
+        task_registered,
+        task_cmd.as_deref(),
+        &expected_args,
+    );
+    let overlay_networks = overlay_cfg
+        .easytier_networks
+        .iter()
+        .map(|n| crate::models::OverlayAutostartNetworkItem {
+            id: n.id.clone(),
+            label: if n.instance_name.trim().is_empty() {
+                n.network_name.clone()
+            } else {
+                n.instance_name.clone()
+            },
+            auto_start: n.auto_start,
+            running: overlay_running_ids.iter().any(|r| r == &n.id),
+            no_tun: n.flags.no_tun,
+        })
+        .collect();
+    let _ = base;
+    crate::models::StartupPrivilegeSnapshot {
+        is_elevated: elevated,
+        integrity_rid: rid,
+        integrity_label: integrity_label_from_rid(rid),
+        current_pid: std::process::id(),
+        exe_path,
+        service_installed: svc_status.installed,
+        service_running: svc_status.running,
+        service_pipe_reachable: svc_status.pipe_reachable,
+        launch_at_login: settings.launch_at_login,
+        launch_at_login_elevated: settings.launch_at_login_elevated,
+        silent_autostart: settings.silent_autostart,
+        start_minimized: settings.start_minimized,
+        close_to_tray: settings.close_to_tray,
+        auto_start_core: settings.auto_start_core,
+        auto_run_baseline_audit: settings.auto_run_baseline_audit,
+        hkcu_run_registered: hkcu_registered,
+        hkcu_run_command: hkcu_cmd,
+        scheduled_task_registered: task_registered,
+        scheduled_task_command: task_cmd,
+        registration_in_sync: in_sync,
+        expected_args,
+        latest_audit_at,
+        overlay_config_server_enabled: overlay_cfg.easytier_config_server_enabled,
+        overlay_managed_easytier_enabled: overlay_cfg.managed_easytier_enabled,
+        overlay_tailscale_auto_start: overlay_cfg.tailscale_auto_start,
+        overlay_networks,
+    }
+}
+
+pub fn spawn_relaunch_as_admin() -> Result<(), String> {
+    spawn_relaunch_as_admin_with_options(false)
+}
+
+pub fn spawn_relaunch_as_admin_with_options(reconcile_startup: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("获取当前程序路径失败: {}", e))?;
+        if crate::service_ipc::has_reparse_point_in_ancestry(&exe) {
+            return Err("拒绝提权重启包含符号链接或重解析点的程序路径".to_string());
+        }
+        let clean_exe = crate::url_scheme::validate_handler_exe_path(&exe)?;
+        // Heal any legacy explicit Mandatory Label ceiling before relaunching elevated.
+        if let Some(parent) = exe.parent() {
+            let low_parent = parent.to_string_lossy().to_ascii_lowercase();
+            if low_parent.contains(r"\appdata\local\programs\") {
+                let _ = clear_explicit_file_integrity_ceiling(parent);
+            }
+        }
+        let _ = clear_explicit_file_integrity_ceiling(&exe);
+        let params = if reconcile_startup {
+            format!("--relaunch-wait-pid {} --reconcile-startup", std::process::id())
+        } else {
+            format!("--relaunch-wait-pid {}", std::process::id())
+        };
+        let verb_w = to_wide_nul("runas");
+        let file_w = to_wide_nul(&clean_exe);
+        let params_w = to_wide_nul(&params);
+        let mut sei = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: 0,
+            lpVerb: PCWSTR(verb_w.as_ptr()),
+            lpFile: PCWSTR(file_w.as_ptr()),
+            lpParameters: PCWSTR(params_w.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        unsafe {
+            ShellExecuteExW(&mut sei)
+                .map_err(|_| "已取消 UAC 授权或无法以管理员身份重启".to_string())?;
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("仅 Windows 支持管理员提权重启".to_string())
     }
 }
 
@@ -553,5 +1505,128 @@ mod tests {
         assert!(msg.contains(r#"icacls "F:\Test\sparklex.exe" /setintegritylevel medium"#));
         assert!(msg.contains("Low Integrity"));
         assert!(msg.contains(r"C:\Users\Test\AppData\LocalLow\SparkleX\logs\startup.log"));
+    }
+
+    #[test]
+    fn parse_startup_args_and_hide_policy() {
+        let a = parse_startup_args(&[
+            "Prismline.exe".into(),
+            "--autostart".into(),
+            "--relaunch-wait-pid".into(),
+            "4321".into(),
+        ]);
+        assert!(a.autostart);
+        assert!(!a.silent);
+        assert_eq!(a.relaunch_wait_pid, Some(4321));
+        assert!(should_hide_main_window_on_launch(false, true, &a));
+        assert!(!should_hide_main_window_on_launch(false, false, &a));
+
+        let b = parse_startup_args(&["Prismline.exe".into(), "--silent".into(), "--relaunch-wait-pid=99".into(), "--reconcile-startup".into()]);
+        assert!(b.silent);
+        assert!(b.reconcile_startup);
+        assert_eq!(b.relaunch_wait_pid, Some(99));
+        assert!(should_hide_main_window_on_launch(false, false, &b));
+        assert!(!a.reconcile_startup);
+    }
+
+    #[test]
+    fn advanced_customization_defaults_privilege_prompt_not_dismissed() {
+        let adv = crate::models::AdvancedCustomization::default();
+        assert!(!adv.privilege_prompt_dismissed);
+    }
+
+    #[test]
+    fn autorun_task_xml_escapes_and_roundtrips_exec_command() {
+        assert_eq!(escape_xml_text("A&B<C>\"D\"'E'"), "A&amp;B&lt;C&gt;&quot;D&quot;&apos;E&apos;");
+        assert!(build_autorun_task_xml("C:\\Bad\nPath\\Prismline.exe", "--autostart", "PC\\User").is_err());
+        let xml = build_autorun_task_xml(
+            r"C:\Apps\A & B\Prismline.exe",
+            "--autostart --silent",
+            r"MYPC\User&1",
+        )
+        .unwrap();
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("A &amp; B"));
+        let bytes = encode_utf16_le_with_bom(&xml);
+        assert!(bytes.starts_with(&[0xFF, 0xFE]));
+        let decoded = decode_utf16_or_utf8(&bytes);
+        assert_eq!(
+            extract_task_exec_command_from_xml(&decoded).as_deref(),
+            Some(r#""C:\Apps\A & B\Prismline.exe" --autostart --silent"#)
+        );
+    }
+
+    #[test]
+    fn registration_sync_detects_duplicates_and_missing_args() {
+        let mut s = crate::models::AppSettings::default();
+        s.launch_at_login = true;
+        s.launch_at_login_elevated = true;
+        s.silent_autostart = true;
+        assert!(check_registration_in_sync(
+            &s,
+            false,
+            None,
+            true,
+            Some(r#""C:\Prismline.exe" --autostart --silent"#),
+            "--autostart --silent"
+        ));
+        assert!(!check_registration_in_sync(
+            &s,
+            true,
+            Some(r#""C:\Prismline.exe" --autostart --silent"#),
+            true,
+            Some(r#""C:\Prismline.exe" --autostart --silent"#),
+            "--autostart --silent"
+        ));
+        assert!(!check_registration_in_sync(
+            &s,
+            false,
+            None,
+            true,
+            Some(r#""C:\Prismline.exe""#),
+            "--autostart --silent"
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn clear_explicit_file_integrity_ceiling_removes_medium_label() {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let tmp_dir = std::env::temp_dir().join(format!("prismline-sacl-{}", Uuid::new_v4()));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let tmp_file = tmp_dir.join("probe.bin");
+        fs::write(&tmp_file, b"ok").unwrap();
+
+        let _ = Command::new("icacls")
+            .args([tmp_file.to_string_lossy().as_ref(), "/setintegritylevel", "medium"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .unwrap();
+        let before = Command::new("icacls")
+            .arg(&tmp_file)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .unwrap();
+        assert!(crate::toolbox::decode_console_bytes(&before.stdout).contains("Mandatory Label"));
+
+        let cleared = clear_explicit_file_integrity_ceiling(&tmp_file);
+        assert!(cleared, "SetNamedSecurityInfoW should succeed on owned temp file");
+
+        let after = Command::new("icacls")
+            .arg(&tmp_file)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .unwrap();
+        assert!(
+            !crate::toolbox::decode_console_bytes(&after.stdout).contains("Mandatory Label"),
+            "explicit Mandatory Label should be removed, got: {}",
+            crate::toolbox::decode_console_bytes(&after.stdout)
+        );
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
 use crate::easytier::{
-    discover_easytier_cli_binary, ensure_default_easytier_profile, normalize_config_server_url,
-    read_easytier_version, EasyTierRuntimeManager,
+    detect_easytier_virtual_nic_dlls, discover_easytier_cli_binary,
+    ensure_default_easytier_profile, normalize_config_server_url, read_easytier_version,
+    EasyTierRuntimeManager,
 };
 use crate::models::{
     AppSettings, LinkAggregationConfig, OverlayMeshConfig, OverlayMeshSnapshot, OverlayPeerItem,
-    ProxyPoolConfig, TailscaleSelfInfo,
+    OverlayVirtualNicStatus, ProxyPoolConfig, TailscaleInstallerInfo, TailscaleSelfInfo,
 };
 use crate::net_monitor::collect_physical_nic_counters;
 use crate::startup::assign_child_to_kill_on_close_job;
@@ -634,26 +635,232 @@ pub fn is_allowed_overlay_ping_ip(ip: IpAddr, cfg: &OverlayMeshConfig) -> bool {
         })
 }
 
-pub async fn ping_overlay_peer(host: &str, port: u16, cfg: &OverlayMeshConfig) -> Result<u64, String> {
-    if port == 0 {
-        return Err("探测端口必须为 1–65535".to_string());
+#[cfg(windows)]
+fn win_icmp_probe_once(ip: IpAddr, timeout_ms: u32) -> Result<u64, String> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::NetworkManagement::IpHelper::{
+        Icmp6CreateFile, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMPV6_ECHO_REPLY_LH,
+        ICMP_ECHO_REPLY, IP_OPTION_INFORMATION,
+    };
+    use windows::Win32::Networking::WinSock::{AF_INET6, IN6_ADDR, IN6_ADDR_0, SOCKADDR_IN6};
+
+    struct IcmpHandleGuard(HANDLE);
+    impl Drop for IcmpHandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = IcmpCloseHandle(self.0);
+                }
+            }
+        }
     }
-    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
-    let ip: IpAddr = trimmed
-        .parse()
-        .map_err(|_| format!("组网测速仅支持 IPv4/IPv6 字面量地址: {}", host))?;
-    if !is_allowed_overlay_ping_ip(ip, cfg) {
+
+    const PAYLOAD: &[u8] = b"prismline-ping00";
+
+    match ip {
+        IpAddr::V4(v4) => {
+            let handle = unsafe { IcmpCreateFile() }
+                .map_err(|e| format!("初始化 ICMPv4 句柄失败: {}", e))?;
+            let _guard = IcmpHandleGuard(handle);
+            let dest_addr = u32::from_ne_bytes(v4.octets());
+            let mut reply_buf = [0u64; 32]; // 256 bytes, 8-byte aligned
+            let reply_size = std::mem::size_of_val(&reply_buf) as u32;
+            let start = Instant::now();
+            let ret = unsafe {
+                IcmpSendEcho(
+                    handle,
+                    dest_addr,
+                    PAYLOAD.as_ptr() as *const c_void,
+                    PAYLOAD.len() as u16,
+                    None,
+                    reply_buf.as_mut_ptr() as *mut c_void,
+                    reply_size,
+                    timeout_ms,
+                )
+            };
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            if ret == 0 {
+                return Err(format!("ICMP 探测 {} 超时或不可达", v4));
+            }
+            let reply = unsafe { &*(reply_buf.as_ptr() as *const ICMP_ECHO_REPLY) };
+            if reply.Status != 0 {
+                return Err(format!(
+                    "ICMP 探测 {} 失败（Status={}）",
+                    v4, reply.Status
+                ));
+            }
+            if reply.Address != dest_addr {
+                return Err(format!("ICMP 响应来源不匹配（目标 {}）", v4));
+            }
+            let rtt = if reply.RoundTripTime > 0 {
+                reply.RoundTripTime as u64
+            } else {
+                elapsed_ms.round().max(1.0) as u64
+            };
+            Ok(rtt)
+        }
+        IpAddr::V6(v6) => {
+            #[link(name = "iphlpapi")]
+            extern "system" {
+                fn Icmp6SendEcho2(
+                    icmphandle: HANDLE,
+                    event: HANDLE,
+                    apcroutine: *const c_void,
+                    apccontext: *const c_void,
+                    sourceaddress: *const SOCKADDR_IN6,
+                    destinationaddress: *const SOCKADDR_IN6,
+                    requestdata: *const c_void,
+                    requestsize: u16,
+                    requestoptions: *const IP_OPTION_INFORMATION,
+                    replybuffer: *mut c_void,
+                    replysize: u32,
+                    timeout: u32,
+                ) -> u32;
+            }
+            let handle = unsafe { Icmp6CreateFile() }
+                .map_err(|e| format!("初始化 ICMPv6 句柄失败: {}", e))?;
+            let _guard = IcmpHandleGuard(handle);
+            let mut src = SOCKADDR_IN6::default();
+            src.sin6_family = AF_INET6;
+            let mut dst = SOCKADDR_IN6::default();
+            dst.sin6_family = AF_INET6;
+            dst.sin6_addr = IN6_ADDR {
+                u: IN6_ADDR_0 { Byte: v6.octets() },
+            };
+            let mut reply_buf = [0u64; 32];
+            let reply_size = std::mem::size_of_val(&reply_buf) as u32;
+            let start = Instant::now();
+            let ret = unsafe {
+                Icmp6SendEcho2(
+                    handle,
+                    HANDLE(std::ptr::null_mut()),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &src,
+                    &dst,
+                    PAYLOAD.as_ptr() as *const c_void,
+                    PAYLOAD.len() as u16,
+                    std::ptr::null(),
+                    reply_buf.as_mut_ptr() as *mut c_void,
+                    reply_size,
+                    timeout_ms,
+                )
+            };
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            if ret == 0 {
+                return Err(format!("ICMPv6 探测 {} 超时或不可达", v6));
+            }
+            let reply = unsafe { &*(reply_buf.as_ptr() as *const ICMPV6_ECHO_REPLY_LH) };
+            if reply.Status != 0 {
+                return Err(format!(
+                    "ICMPv6 探测 {} 失败（Status={}）",
+                    v6, reply.Status
+                ));
+            }
+            // WinSDK IPExport.h packs _IPV6_ADDRESS_EX with pshpack1.h (sin6_addr at bytes 6..22),
+            // whereas windows-0.62.2 omits #[repr(C, packed)] so reply.Address.sin6_addr shifts +2B.
+            // Verify source IPv6 bytes directly from the raw packed header.
+            let raw_reply = unsafe {
+                std::slice::from_raw_parts(reply_buf.as_ptr() as *const u8, 36)
+            };
+            if raw_reply[6..22] != v6.octets() {
+                return Err(format!("ICMPv6 响应来源不匹配（目标 {}）", v6));
+            }
+            let rtt = if reply.RoundTripTime > 0 {
+                reply.RoundTripTime as u64
+            } else {
+                elapsed_ms.round().max(1.0) as u64
+            };
+            Ok(rtt)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn win_icmp_ping(ip: IpAddr) -> Result<u64, String> {
+    let first = win_icmp_probe_once(ip, 1800);
+    match first {
+        Ok(rtt1) => {
+            if rtt1 <= 80 {
+                return Ok(rtt1);
+            }
+            let second = win_icmp_probe_once(ip, 800);
+            Ok(match second {
+                Ok(rtt2) => rtt1.min(rtt2),
+                Err(_) => rtt1,
+            })
+        }
+        Err(err1) => win_icmp_probe_once(ip, 1200).map_err(|err2| {
+            if err2.is_empty() {
+                err1
+            } else {
+                err2
+            }
+        }),
+    }
+}
+
+#[cfg(not(windows))]
+fn win_icmp_ping(ip: IpAddr) -> Result<u64, String> {
+    Err(format!("当前平台不支持原生 ICMP 测速（目标 {}）", ip))
+}
+
+static OVERLAY_PING_SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+
+pub async fn ping_overlay_peer(
+    host: &str,
+    port: Option<u16>,
+    cfg: &OverlayMeshConfig,
+) -> Result<u64, String> {
+    let raw_trimmed = host.trim();
+    let ip_part = if let Some((addr_str, prefix_str)) = raw_trimmed.split_once('/') {
+        let stripped = addr_str.trim().trim_start_matches('[').trim_end_matches(']');
+        let parsed_ip: IpAddr = stripped
+            .parse()
+            .map_err(|_| format!("组网测速仅支持 IPv4/IPv6 字面量地址: {}", host))?;
+        let max_prefix = match parsed_ip {
+            IpAddr::V4(_) => 32u8,
+            IpAddr::V6(_) => 128u8,
+        };
+        let prefix = prefix_str
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| format!("组网测速 CIDR 前缀无效: {}", host))?;
+        if prefix > max_prefix {
+            return Err(format!("组网测速 CIDR 前缀超出范围: {}", host));
+        }
+        parsed_ip
+    } else {
+        let stripped = raw_trimmed.trim_start_matches('[').trim_end_matches(']');
+        stripped
+            .parse::<IpAddr>()
+            .map_err(|_| format!("组网测速仅支持 IPv4/IPv6 字面量地址: {}", host))?
+    };
+    if !is_allowed_overlay_ping_ip(ip_part, cfg) {
         return Err(format!(
             "安全限制：仅允许探测 CGNAT / RFC1918 / Tailscale ULA 或已配置虚拟网段内的 IP（已拒绝 {}）",
-            ip
+            ip_part
         ));
     }
-    let addr = SocketAddr::new(ip, port);
-    let start = Instant::now();
-    match tokio::time::timeout(PING_TIMEOUT, TcpStream::connect(addr)).await {
-        Ok(Ok(_stream)) => Ok(start.elapsed().as_millis().max(1) as u64),
-        Ok(Err(e)) => Err(format!("连接 {} 失败: {}", addr, e)),
-        Err(_) => Err(format!("连接 {} 超时（{}s）", addr, PING_TIMEOUT.as_secs())),
+    let sem = OVERLAY_PING_SEM.get_or_init(|| tokio::sync::Semaphore::new(6));
+    let _permit = sem
+        .acquire()
+        .await
+        .map_err(|_| "组网测速并发信号量已关闭".to_string())?;
+    match port {
+        None | Some(0) => tokio::task::spawn_blocking(move || win_icmp_ping(ip_part))
+            .await
+            .map_err(|e| format!("ICMP 探测任务异常: {}", e))?,
+        Some(p) => {
+            let addr = SocketAddr::new(ip_part, p);
+            let start = Instant::now();
+            match tokio::time::timeout(PING_TIMEOUT, TcpStream::connect(addr)).await {
+                Ok(Ok(_stream)) => Ok(start.elapsed().as_millis().max(1) as u64),
+                Ok(Err(e)) => Err(format!("连接 {} 失败: {}", addr, e)),
+                Err(_) => Err(format!("连接 {} 超时（{}s）", addr, PING_TIMEOUT.as_secs())),
+            }
+        }
     }
 }
 
@@ -896,7 +1103,7 @@ impl Default for OverlayMeshManager {
 
 impl Drop for OverlayMeshManager {
     fn drop(&mut self) {
-        self.stop();
+        self.stop_mode_a_only();
     }
 }
 
@@ -929,7 +1136,7 @@ impl OverlayMeshManager {
         }
     }
 
-    pub fn stop(&self) {
+    pub fn stop_mode_a_only(&self) {
         self.stop_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let taken = self.child.lock().ok().and_then(|mut g| g.take());
         if let Some(ch) = taken {
@@ -938,6 +1145,10 @@ impl OverlayMeshManager {
         if let Ok(mut spec) = self.active_spec.lock() {
             *spec = None;
         }
+    }
+
+    pub fn stop(&self) {
+        self.stop_mode_a_only();
         self.easytier_runtime.stop_all();
     }
 
@@ -947,7 +1158,7 @@ impl OverlayMeshManager {
             && cfg.mode == "single_tun_userspace"
             && cfg.managed_easytier_enabled;
         if !should_run {
-            self.stop();
+            self.stop_mode_a_only();
             if let Ok(mut e) = self.last_error.lock() {
                 *e = None;
             }
@@ -995,7 +1206,7 @@ impl OverlayMeshManager {
             return Ok(());
         }
 
-        self.stop();
+        self.stop_mode_a_only();
         let expected_gen = self.stop_gen.load(std::sync::atomic::Ordering::SeqCst);
 
         let mut cmd = Command::new(&bin);
@@ -1076,10 +1287,12 @@ impl OverlayMeshManager {
         let mut external_easytier_running = false;
         let mut external_tailscale_running = false;
         let (managed_running, managed_pid) = self.reap_and_pid();
+        let managed_et_pids = self.easytier_runtime.managed_pids();
         for (pid, proc_info) in sys.processes() {
             let pname = proc_info.name().to_string_lossy().to_ascii_lowercase();
             if EASYTIER_PROCESSES.iter().any(|k| *k == pname) {
-                if managed_pid != Some(pid.as_u32()) {
+                let raw_pid = pid.as_u32();
+                if managed_pid != Some(raw_pid) && !managed_et_pids.contains(&raw_pid) {
                     external_easytier_running = true;
                 }
             }
@@ -1092,6 +1305,27 @@ impl OverlayMeshManager {
         let et_cli_bin = discover_easytier_cli_binary(base, &cfg.easytier_cli_path, et_bin.as_deref());
         let easytier_version = et_bin.as_deref().and_then(read_easytier_version);
         let ts_bin = discover_tailscale_binary();
+        let (et_wintun_path, et_packet_present) =
+            detect_easytier_virtual_nic_dlls(base, et_bin.as_deref());
+        let process_elevated = crate::startup::is_process_elevated();
+        let (_, prismline_service_running, _) = crate::service_client::query_scm_service_status();
+        let tailscale_service_running = query_tailscale_service_running();
+        let virtual_nic_status = OverlayVirtualNicStatus {
+            easytier_wintun_present: et_wintun_path.is_some(),
+            easytier_wintun_path: et_wintun_path.as_ref().map(|p| p.display().to_string()),
+            easytier_packet_dll_present: et_packet_present,
+            easytier_adapter_count: detected_easytier_nics.len(),
+            easytier_driver_ready: et_wintun_path.is_some()
+                && (et_packet_present || !detected_easytier_nics.is_empty()),
+            tailscale_installed: ts_bin.is_some(),
+            tailscale_bin_path: ts_bin.as_ref().map(|p| p.display().to_string()),
+            tailscale_service_running,
+            tailscale_adapter_count: detected_tailscale_nics.len(),
+            tailscale_driver_ready: ts_bin.is_some()
+                && (tailscale_service_running || !detected_tailscale_nics.is_empty()),
+            process_elevated,
+            prismline_service_running,
+        };
         let (tailscale_self, tailscale_peers) = if let Some(ref ts) = ts_bin {
             if external_tailscale_running {
                 read_tailscale_status(ts)
@@ -1121,7 +1355,11 @@ impl OverlayMeshManager {
 
         let (easytier_instances, easytier_config_server_runtime) = self
             .easytier_runtime
-            .collect_instance_runtimes(et_cli_bin.as_deref(), external_easytier_running);
+            .collect_instance_runtimes_with_portal(
+                et_cli_bin.as_deref(),
+                external_easytier_running,
+                Some(cfg.easytier_rpc_portal.as_str()),
+            );
         let easytier_config_server_running = easytier_config_server_runtime
             .as_ref()
             .is_some_and(|r| r.running);
@@ -1146,6 +1384,7 @@ impl OverlayMeshManager {
             injected_rules_preview,
             easytier_injected_rules_preview,
             tailscale_injected_rules_preview,
+            virtual_nic_status,
             config: cfg,
             detected_easytier_nics,
             detected_tailscale_nics,
@@ -1172,6 +1411,307 @@ impl OverlayMeshManager {
             last_error,
         }
     }
+}
+
+pub fn query_tailscale_service_running() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::w;
+        use windows::Win32::System::Services::{
+            CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
+            SC_MANAGER_CONNECT, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_STATUS,
+        };
+        unsafe {
+            let Ok(scm) = OpenSCManagerW(None, None, SC_MANAGER_CONNECT) else {
+                return false;
+            };
+            let svc = OpenServiceW(scm, w!("Tailscale"), SERVICE_QUERY_STATUS);
+            let running = if let Ok(h) = svc {
+                let mut status = SERVICE_STATUS::default();
+                let ok = QueryServiceStatus(h, &mut status).is_ok()
+                    && status.dwCurrentState == SERVICE_RUNNING;
+                let _ = CloseServiceHandle(h);
+                ok
+            } else {
+                false
+            };
+            let _ = CloseServiceHandle(scm);
+            running
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+pub fn validate_tailscale_msi_filename(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("Tailscale 安装包文件名非法".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let valid_arch_suffix = lower.ends_with("-amd64.msi") || lower.ends_with("-arm64.msi");
+    if !lower.starts_with("tailscale-setup-") || !valid_arch_suffix {
+        return Err(format!("拒绝非官方 Tailscale MSI 文件名: {}", trimmed));
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("Tailscale MSI 文件名包含非法字符".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn build_tailscale_client(timeout_secs: u64, proxy_port: Option<u16>) -> Result<reqwest::Client, String> {
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 4 {
+            return attempt.error("重定向次数过多");
+        }
+        let u = attempt.url();
+        if u.scheme() == "https"
+            && matches!(u.host_str(), Some("pkgs.tailscale.com"))
+        {
+            attempt.follow()
+        } else {
+            attempt.error("已阻止非 Tailscale 官方 HTTPS 重定向")
+        }
+    });
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .redirect(policy)
+        .user_agent("Prismline");
+    if let Some(port) = proxy_port {
+        if port < 1024 {
+            return Err("代理端口无效（需位于 1024 - 65535）".to_string());
+        }
+        let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{}", port))
+            .map_err(|e| format!("配置 Tailscale 下载代理失败: {}", e))?;
+        builder = builder.proxy(proxy);
+    } else {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|e| format!("创建 Tailscale HTTP 客户端失败: {}", e))
+}
+
+pub async fn check_tailscale_installer_info(
+    proxy_port: Option<u16>,
+) -> Result<TailscaleInstallerInfo, String> {
+    let client = build_tailscale_client(12, proxy_port)?;
+    let resp = client
+        .get("https://pkgs.tailscale.com/stable/?mode=json")
+        .send()
+        .await
+        .map_err(|e| format!("查询 Tailscale 官方稳定版失败: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Tailscale 官方源返回 HTTP {}", resp.status()));
+    }
+    let body = crate::mihomo::read_capped_response_bytes(
+        resp,
+        512 * 1024,
+        "Tailscale 官方版本元数据",
+    )
+    .await?;
+    let json: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|_| "解析 Tailscale 版本 JSON 失败".to_string())?;
+    let version = json
+        .get("Version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Tailscale 官方响应缺少 Version 字段".to_string())?
+        .to_string();
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "amd64"
+    };
+    let raw_file = json
+        .get("MSIs")
+        .and_then(|m| m.get(arch))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("Tailscale 官方响应缺少 {} MSI 下载项", arch))?;
+    let file_name = validate_tailscale_msi_filename(raw_file)?;
+    let download_url = format!("https://pkgs.tailscale.com/stable/{}", file_name);
+    Ok(TailscaleInstallerInfo {
+        version,
+        file_name,
+        download_url,
+        arch: arch.to_string(),
+    })
+}
+
+fn verify_tailscale_msi_authenticode(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let ps = crate::service_ipc::system32_exe_path(r"WindowsPowerShell\v1.0\powershell.exe");
+        let mut cmd = Command::new(ps);
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "$sig = Get-AuthenticodeSignature -LiteralPath $env:PRISMLINE_VERIFY_MSI; if ($sig.Status -ne 'Valid') { Write-Output ('INVALID:' + $sig.Status); exit 2 }; Write-Output $sig.SignerCertificate.Subject",
+        ])
+        .env("PRISMLINE_VERIFY_MSI", path)
+        .creation_flags(CREATE_NO_WINDOW);
+        let out = crate::mihomo::run_command_with_timeout(
+            cmd,
+            Duration::from_secs(20),
+            "校验 Tailscale MSI 数字签名",
+        )?;
+        let subj = out.trim();
+        if !subj.to_ascii_lowercase().contains("tailscale") {
+            return Err(format!("Tailscale MSI 签名签发者校验未通过: {}", subj));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Err("仅 Windows 支持 Tailscale MSI 签名校验".to_string())
+    }
+}
+
+pub async fn install_tailscale_virtual_nic(
+    base: &Path,
+    proxy_port: Option<u16>,
+) -> Result<String, String> {
+    const MAX_MSI_BYTES: u64 = 128 * 1024 * 1024;
+    let info = check_tailscale_installer_info(proxy_port).await?;
+    let parsed_url = url::Url::parse(&info.download_url)
+        .map_err(|_| "Tailscale 下载地址非法".to_string())?;
+    if parsed_url.scheme() != "https" || parsed_url.host_str() != Some("pkgs.tailscale.com") {
+        return Err("安全策略仅允许从 pkgs.tailscale.com 下载 Tailscale 官方安装包".to_string());
+    }
+
+    let dl_dir = base.join("downloads").join("tailscale");
+    fs::create_dir_all(&dl_dir).map_err(|e| format!("创建下载缓存目录失败: {}", e))?;
+    if crate::service_ipc::has_reparse_point_in_ancestry(&dl_dir) {
+        return Err("拒绝使用包含符号链接的下载目录".to_string());
+    }
+    let msi_path = dl_dir.join(&info.file_name);
+    if msi_path.exists() {
+        let _ = fs::remove_file(&msi_path);
+    }
+
+    let client = build_tailscale_client(180, proxy_port)?;
+    let resp = client
+        .get(parsed_url)
+        .send()
+        .await
+        .map_err(|e| format!("下载 Tailscale 安装包失败: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载 Tailscale 安装包返回 HTTP {}", resp.status()));
+    }
+    if let Some(len) = resp.content_length() {
+        if len > MAX_MSI_BYTES {
+            return Err("Tailscale 安装包体积超出安全上限".to_string());
+        }
+    }
+    let bytes = crate::mihomo::read_capped_response_bytes(
+        resp,
+        MAX_MSI_BYTES as usize,
+        "Tailscale MSI 安装包",
+    )
+    .await?;
+    fs::write(&msi_path, &bytes).map_err(|e| format!("写入 Tailscale 安装包失败: {}", e))?;
+
+    let verify_path = msi_path.clone();
+    let sig_res = tokio::task::spawn_blocking(move || verify_tailscale_msi_authenticode(&verify_path))
+        .await
+        .map_err(|e| format!("调用签名校验失败: {}", e))?;
+    if let Err(e) = sig_res {
+        let _ = fs::remove_file(&msi_path);
+        return Err(e);
+    }
+
+    let install_res = if crate::startup::is_process_elevated() {
+        let msi_for_run = msi_path.clone();
+        tokio::task::spawn_blocking(move || {
+            let msiexec = crate::service_ipc::system32_exe_path("msiexec.exe");
+            let mut cmd = Command::new(msiexec);
+            cmd.arg("/i")
+                .arg(&msi_for_run)
+                .arg("/passive")
+                .arg("/norestart");
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            let status = cmd
+                .status()
+                .map_err(|e| format!("启动 msiexec 安装 Tailscale 失败: {}", e))?;
+            if status.success() || status.code() == Some(3010) {
+                Ok(format!(
+                    "Tailscale {} ({}) 及虚拟网卡驱动已安装完成{}",
+                    info.version,
+                    info.arch,
+                    if status.code() == Some(3010) { "（建议稍后重启以完全生效）" } else { "" }
+                ))
+            } else {
+                Err(format!(
+                    "Tailscale 安装程序返回错误码 {:?}",
+                    status.code()
+                ))
+            }
+        })
+        .await
+        .map_err(|e| format!("等待 Tailscale 安装失败: {}", e))?
+    } else {
+        #[cfg(target_os = "windows")]
+        {
+            use std::ffi::OsStr;
+            use std::os::windows::ffi::OsStrExt;
+            use windows::core::PCWSTR;
+            use windows::Win32::UI::Shell::ShellExecuteW;
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+            let msiexec = crate::service_ipc::system32_exe_path("msiexec.exe");
+            let args = format!("/i \"{}\" /passive /norestart", msi_path.display());
+            let verb_w: Vec<u16> = OsStr::new("runas").encode_wide().chain(std::iter::once(0)).collect();
+            let file_w: Vec<u16> = msiexec.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            let args_w: Vec<u16> = OsStr::new(&args).encode_wide().chain(std::iter::once(0)).collect();
+            let hinst = unsafe {
+                ShellExecuteW(
+                    None,
+                    PCWSTR(verb_w.as_ptr()),
+                    PCWSTR(file_w.as_ptr()),
+                    PCWSTR(args_w.as_ptr()),
+                    None,
+                    SW_SHOWNORMAL,
+                )
+            };
+            if (hinst.0 as isize) <= 32 {
+                let _ = fs::remove_file(&msi_path);
+                return Err("已取消提权或启动 Tailscale 安装器失败".to_string());
+            }
+            return Ok(format!(
+                "已验证官方签名并弹出系统安装向导：Tailscale {} ({})，完成安装后请点击「刷新探测」",
+                info.version, info.arch
+            ));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = fs::remove_file(&msi_path);
+            Err("仅 Windows 支持通过 MSI 安装 Tailscale".to_string())
+        }
+    };
+    let _ = fs::remove_file(&msi_path);
+    install_res
 }
 
 #[cfg(test)]
@@ -1289,5 +1829,59 @@ mod tests {
         assert!(rules_ts.iter().any(|r| r.contains("ts.net")));
         assert!(!rules_ts.iter().any(|r| r.contains("easytier-core.exe")));
         assert!(!rules_ts.iter().any(|r| r.contains("10.144.144.0/24")));
+    }
+
+    #[test]
+    fn stop_mode_a_only_does_not_clear_easytier_runtime_slots() {
+        let mgr = OverlayMeshManager::default();
+        assert!(mgr.easytier_runtime.managed_pids().is_empty());
+        mgr.stop_mode_a_only();
+        assert!(mgr.easytier_runtime.managed_pids().is_empty());
+        mgr.stop();
+        assert!(mgr.easytier_runtime.managed_pids().is_empty());
+    }
+
+    #[test]
+    fn icmp_and_tcp_ping_guard_rejects_disallowed_ips_and_strips_cidr() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let cfg = OverlayMeshConfig::default();
+        let err_pub = rt.block_on(ping_overlay_peer("8.8.8.8", None, &cfg)).unwrap_err();
+        assert!(err_pub.contains("安全限制"));
+        let err_loop = rt.block_on(ping_overlay_peer("127.0.0.1", None, &cfg)).unwrap_err();
+        assert!(err_loop.contains("安全限制"));
+        let err_tcp = rt.block_on(ping_overlay_peer("8.8.8.8", Some(80), &cfg)).unwrap_err();
+        assert!(err_tcp.contains("安全限制"));
+        let empty_cfg = OverlayMeshConfig {
+            virtual_cidrs: vec![],
+            easytier_cidrs: vec![],
+            tailscale_cidrs: vec![],
+            ..Default::default()
+        };
+        let err_cidr = rt
+            .block_on(ping_overlay_peer("198.18.0.1/24", None, &empty_cfg))
+            .unwrap_err();
+        assert!(err_cidr.contains("安全限制"));
+        assert!(!err_cidr.contains("仅支持 IPv4/IPv6 字面量"));
+        let err_bad_pfx = rt
+            .block_on(ping_overlay_peer("10.144.144.1/99", None, &cfg))
+            .unwrap_err();
+        assert!(err_bad_pfx.contains("CIDR 前缀"));
+        let err_alpha_pfx = rt
+            .block_on(ping_overlay_peer("10.144.144.1/bad", None, &cfg))
+            .unwrap_err();
+        assert!(err_alpha_pfx.contains("CIDR 前缀"));
+    }
+
+    #[test]
+    fn tailscale_msi_filename_validator_allows_only_official_names() {
+        assert_eq!(
+            validate_tailscale_msi_filename("tailscale-setup-1.82.0-amd64.msi").unwrap(),
+            "tailscale-setup-1.82.0-amd64.msi"
+        );
+        assert!(validate_tailscale_msi_filename("tailscale-setup-1.82.0-arm64.msi").is_ok());
+        assert!(validate_tailscale_msi_filename("../tailscale-setup-1.82.0-amd64.msi").is_err());
+        assert!(validate_tailscale_msi_filename("evil-setup-1.0.0-amd64.msi").is_err());
+        assert!(validate_tailscale_msi_filename("tailscale-setup-1.0.0.exe").is_err());
+        assert!(validate_tailscale_msi_filename("tailscale-setup-1.0.0-amd64.msi;whoami").is_err());
     }
 }

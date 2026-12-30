@@ -13,6 +13,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CSelect } from '../components/CSelect'
 import { SegmentedTabs } from '../components/SegmentedTabs'
+import { PageSectionHost } from '../components/PageSectionHost'
 import { ToggleSwitch } from '../components/ToggleSwitch'
 import { api } from '../services/api'
 import { useAppStore } from '../store/useAppStore'
@@ -54,6 +55,12 @@ function formatUpdatedAt(iso?: string | null): string {
   if (Number.isNaN(d.getTime()) || d.getUTCFullYear() < 1970) return '未更新'
   return d.toLocaleString('zh-CN', { hour12: false })
 }
+
+const RESOURCES_SECTION_DEFS = [
+  { id: 'kpi_summary', label: '资源汇总指标卡' },
+  { id: 'toolbar', label: '外部资源分类工具栏' },
+  { id: 'content_panel', label: '集合与 Geo 数据详情' }
+]
 
 export function ResourcesPage() {
   const { settings, coreStatus, patchAdvanced, notify } = useAppStore()
@@ -365,7 +372,13 @@ export function ResourcesPage() {
 
   return (
     <div className="space-y-4">
-      {/* KPI Summary Bar */}
+      <PageSectionHost
+        pageKey="resources"
+        defs={RESOURCES_SECTION_DEFS}
+        toolbarTitle="外部资源页布局"
+        renderSection={(sectionId) => {
+          if (sectionId === 'kpi_summary') {
+            return (
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="sx-card p-4 flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -412,8 +425,11 @@ export function ResourcesPage() {
           </span>
         </div>
       </div>
+            )
+          }
 
-      {/* Toolbar */}
+          if (sectionId === 'toolbar') {
+            return (
       <div className="sx-card p-3.5 flex flex-wrap items-center justify-between gap-3">
         <SegmentedTabs<ResourceTab>
           role="group"
@@ -493,6 +509,12 @@ export function ResourcesPage() {
           )}
         </div>
       </div>
+            )
+          }
+
+          if (sectionId === 'content_panel') {
+            return (
+              <>
 
       {loadError && (
         <div
@@ -818,6 +840,13 @@ export function ResourcesPage() {
           </div>
         </div>
       )}
+              </>
+            )
+          }
+
+          return null
+        }}
+      />
     </div>
   )
 }

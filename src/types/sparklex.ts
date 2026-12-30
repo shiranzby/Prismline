@@ -252,6 +252,93 @@ const KNOWN_PROXY_NODE_FIELD_SET = new Set<string>([
   'location'
 ])
 
+export interface ModuleToggleItem {
+  id: string
+  visible: boolean
+  span?: 1 | 2
+}
+
+export interface FloatingWidgetConfig {
+  mode: 'compact' | 'full'
+  compactFields: string[]
+  fullFields: string[]
+  bgOpacity: number
+  blurPx: number
+  borderRadius: number
+  themeMode: 'auto' | 'light' | 'dark'
+  scale: number
+  showGraph: boolean
+  locked: boolean
+}
+
+export interface TrayCustomization {
+  leftClickAction: 'show_window' | 'toggle_floating' | 'cycle_sysproxy' | 'cycle_mode'
+  showModeItems: boolean
+  showProfileSubmenu: boolean
+  showGroupSubmenu: boolean
+  showOverlayItem: boolean
+  showFloatingItem: boolean
+  tooltipFields: string[]
+  statusTrayEnabled: boolean
+  statusTrayMode: 'speed' | 'delay' | 'connections' | 'speed_delay'
+  statusTrayRefreshMs: number
+}
+
+export const DEFAULT_SIDEBAR_STATUS_FIELDS: ModuleToggleItem[] = [
+  { id: 'sys_proxy', visible: true },
+  { id: 'dns_mode', visible: true },
+  { id: 'active_group', visible: false },
+  { id: 'active_node', visible: true },
+  { id: 'active_delay', visible: false },
+  { id: 'mesh_status', visible: false },
+  { id: 'live_speed', visible: true },
+  { id: 'session_traffic', visible: false },
+  { id: 'connections', visible: false }
+]
+
+export const DEFAULT_TRAFFIC_TABLE_COLUMNS: ModuleToggleItem[] = [
+  { id: 'download', visible: true },
+  { id: 'upload', visible: true },
+  { id: 'total', visible: true },
+  { id: 'connections', visible: true },
+  { id: 'avg_speed', visible: true },
+  { id: 'share_ratio', visible: true },
+  { id: 'meta', visible: true }
+]
+
+export const DEFAULT_FLOATING_WIDGET_CONFIG: FloatingWidgetConfig = {
+  mode: 'compact',
+  compactFields: ['speed', 'mode', 'sysproxy'],
+  fullFields: ['speed', 'traffic', 'mode', 'group_node', 'delay', 'connections', 'mesh', 'graph'],
+  bgOpacity: 88,
+  blurPx: 14,
+  borderRadius: 14,
+  themeMode: 'auto',
+  scale: 1,
+  showGraph: true,
+  locked: false
+}
+
+export const DEFAULT_TRAY_CONFIG: TrayCustomization = {
+  leftClickAction: 'show_window',
+  showModeItems: true,
+  showProfileSubmenu: true,
+  showGroupSubmenu: true,
+  showOverlayItem: true,
+  showFloatingItem: true,
+  tooltipFields: ['status', 'speed', 'node', 'delay', 'connections'],
+  statusTrayEnabled: false,
+  statusTrayMode: 'speed',
+  statusTrayRefreshMs: 1500
+}
+
+export const DEFAULT_GITHUB_MIRROR_PREFIXES = [
+  'https://ghfast.top/',
+  'https://gh-proxy.com/',
+  'https://mirror.ghproxy.com/',
+  'https://ghproxy.net/'
+]
+
 export interface AdvancedCustomization {
   accentColor: string
   sidebarStyle: 'solid' | 'soft'
@@ -279,6 +366,7 @@ export interface AdvancedCustomization {
   connectionHeaderMetrics: string[]
   connectionVisibleFields: string[]
   connectionLayout: 'card' | 'table'
+  logVisibleFields?: string[]
   allowLan: boolean
   ipv6: boolean
   logLevel: 'silent' | 'error' | 'warning' | 'info' | 'debug'
@@ -307,6 +395,7 @@ export interface AdvancedCustomization {
   toolboxProbeIds: string[]
   customServiceProbes: CustomServiceProbe[]
   onboardingDismissed?: boolean
+  privilegePromptDismissed?: boolean
   geodataMode?: boolean
   geodataLoader?: 'standard' | 'memconservative'
   geoAutoUpdate?: boolean
@@ -315,6 +404,9 @@ export interface AdvancedCustomization {
   geoxGeositeUrl?: string
   geoxMmdbUrl?: string
   geoxAsnUrl?: string
+  pageSections?: Record<string, ModuleToggleItem[]>
+  sidebarStatusFields?: ModuleToggleItem[]
+  trafficTableColumns?: ModuleToggleItem[]
 }
 
 export const DEFAULT_ADVANCED_CUSTOMIZATION: AdvancedCustomization = {
@@ -375,13 +467,19 @@ export const DEFAULT_ADVANCED_CUSTOMIZATION: AdvancedCustomization = {
   trafficWidgets: ['summary_cards', 'trend_chart', 'breakdown_table'],
   toolboxWidgets: [
     'env_audit',
+    'nic_metric',
     'exit_matrix',
     'dns_latency',
     'deep_probes',
+    'route_trace',
+    'bandwidth_speedtest',
     'terminal_proxy',
     'kernel_maintenance'
   ],
-  layoutSchemaVersion: 4,
+  layoutSchemaVersion: 6,
+  pageSections: {},
+  sidebarStatusFields: DEFAULT_SIDEBAR_STATUS_FIELDS.map((x) => ({ ...x })),
+  trafficTableColumns: DEFAULT_TRAFFIC_TABLE_COLUMNS.map((x) => ({ ...x })),
   telemetryIntervalMs: 1000,
   proxyColumns: 0,
   proxySortMode: 'default',
@@ -414,6 +512,18 @@ export const DEFAULT_ADVANCED_CUSTOMIZATION: AdvancedCustomization = {
     'rule'
   ],
   connectionLayout: 'card',
+  logVisibleFields: [
+    'time',
+    'source',
+    'level',
+    'protocol',
+    'src',
+    'arrow',
+    'dst',
+    'rule',
+    'group',
+    'node'
+  ],
   allowLan: false,
   ipv6: false,
   logLevel: 'info',
@@ -442,6 +552,7 @@ export const DEFAULT_ADVANCED_CUSTOMIZATION: AdvancedCustomization = {
   toolboxProbeIds: [...DEFAULT_TOOLBOX_PROBE_IDS],
   customServiceProbes: [],
   onboardingDismissed: false,
+  privilegePromptDismissed: false,
   geodataMode: false,
   geodataLoader: 'standard',
   geoAutoUpdate: false,
@@ -586,6 +697,21 @@ export function normalizeAdvancedCustomization(
       migratedToolboxWidgets.push(w)
     }
   }
+  if ((Number(raw?.layoutSchemaVersion) || 0) < 5 && !migratedToolboxWidgets.includes('nic_metric')) {
+    const idx = migratedToolboxWidgets.indexOf('env_audit')
+    if (idx >= 0) {
+      migratedToolboxWidgets.splice(idx + 1, 0, 'nic_metric')
+    } else {
+      migratedToolboxWidgets.push('nic_metric')
+    }
+  }
+  if ((Number(raw?.layoutSchemaVersion) || 0) < 6) {
+    for (const w of ['route_trace', 'bandwidth_speedtest']) {
+      if (!migratedToolboxWidgets.includes(w)) {
+        migratedToolboxWidgets.push(w)
+      }
+    }
+  }
 
   const hiddenProxyNodes: Record<string, string[]> = {}
   if (merged.hiddenProxyNodes && typeof merged.hiddenProxyNodes === 'object') {
@@ -620,6 +746,10 @@ export function normalizeAdvancedCustomization(
     hiddenNavItems,
     dashboardWidgets: rawDashWidgets,
     dashboardSubfields: normalizedDashSubfields,
+    logVisibleFields: dedupStrings(
+      merged.logVisibleFields,
+      DEFAULT_ADVANCED_CUSTOMIZATION.logVisibleFields ?? []
+    ),
     dashboardQuickGroup:
       typeof merged.dashboardQuickGroup === 'string' ? merged.dashboardQuickGroup.trim() : '',
     profileCardFields: dedupStrings(
@@ -662,7 +792,61 @@ export function normalizeAdvancedCustomization(
     })(),
     autoProbeOnHover:
       typeof raw?.autoProbeOnHover === 'boolean' ? raw.autoProbeOnHover : true,
-    layoutSchemaVersion: Math.max(4, schemaVersion),
+    layoutSchemaVersion: Math.max(6, schemaVersion),
+    pageSections: (() => {
+      const out: Record<string, ModuleToggleItem[]> = {}
+      if (raw?.pageSections && typeof raw.pageSections === 'object') {
+        for (const [k, list] of Object.entries(raw.pageSections)) {
+          if (!Array.isArray(list)) continue
+          const seen = new Set<string>()
+          out[k] = list
+            .filter((it): it is ModuleToggleItem => Boolean(it && typeof it.id === 'string' && it.id.trim()))
+            .filter((it) => {
+              if (seen.has(it.id)) return false
+              seen.add(it.id)
+              return true
+            })
+            .map((it) => ({
+              id: it.id,
+              visible: it.visible !== false,
+              ...(it.span === 1 || it.span === 2 ? { span: it.span } : {})
+            }))
+        }
+      }
+      return out
+    })(),
+    sidebarStatusFields: (() => {
+      const src = Array.isArray(raw?.sidebarStatusFields) ? raw.sidebarStatusFields : []
+      const validIds = new Set(DEFAULT_SIDEBAR_STATUS_FIELDS.map((d) => d.id))
+      const seen = new Set<string>()
+      const out: ModuleToggleItem[] = []
+      for (const it of src) {
+        if (it && typeof it.id === 'string' && validIds.has(it.id) && !seen.has(it.id)) {
+          seen.add(it.id)
+          out.push({ id: it.id, visible: Boolean(it.visible) })
+        }
+      }
+      for (const def of DEFAULT_SIDEBAR_STATUS_FIELDS) {
+        if (!seen.has(def.id)) out.push({ ...def })
+      }
+      return out
+    })(),
+    trafficTableColumns: (() => {
+      const src = Array.isArray(raw?.trafficTableColumns) ? raw.trafficTableColumns : []
+      const validIds = new Set(DEFAULT_TRAFFIC_TABLE_COLUMNS.map((d) => d.id))
+      const seen = new Set<string>()
+      const out: ModuleToggleItem[] = []
+      for (const it of src) {
+        if (it && typeof it.id === 'string' && validIds.has(it.id) && !seen.has(it.id)) {
+          seen.add(it.id)
+          out.push({ id: it.id, visible: it.visible !== false })
+        }
+      }
+      for (const def of DEFAULT_TRAFFIC_TABLE_COLUMNS) {
+        if (!seen.has(def.id)) out.push({ ...def })
+      }
+      return out
+    })(),
     uiScalePct: clampScale(merged.uiScalePct),
     fontScalePct: clampScale(merged.fontScalePct),
     proxyGroupOrder: dedupStrings(merged.proxyGroupOrder, []),
@@ -722,6 +906,7 @@ export function normalizeAdvancedCustomization(
         })()
       : [],
     onboardingDismissed: Boolean(merged.onboardingDismissed),
+    privilegePromptDismissed: Boolean(merged.privilegePromptDismissed),
     geodataMode: Boolean(merged.geodataMode),
     geodataLoader:
       merged.geodataLoader === 'memconservative' ? 'memconservative' : 'standard',
@@ -780,17 +965,31 @@ export interface AppSettings {
   appSplitEnabled?: boolean
   appSplitMode?: 'auto' | 'whitelist' | 'blacklist'
   appDefaultProxyGroup?: string
+  appDefaultProxyTarget?: RouteTarget | null
   appTunIntegration?: boolean
   directBypassLanTargets?: string[]
   directBypassExcludeGateway?: boolean
   launchAtLogin?: boolean
+  launchAtLoginElevated?: boolean
+  silentAutostart?: boolean
   startMinimized?: boolean
   closeToTray?: boolean
   autoStartCore?: boolean
+  autoRunBaselineAudit?: boolean
   hotkeys?: HotkeyConfig
   floatingWidgetEnabled?: boolean
   floatingWidgetX?: number | null
   floatingWidgetY?: number | null
+  customAppIconPath?: string
+  localBackupDir?: string
+  githubMirrorMode?: 'auto' | 'mirror_first' | 'direct' | 'proxy_only'
+  githubMirrorPrefixes?: string[]
+  githubMirrorCustom?: string
+  logMaxLines?: number
+  logRotateMaxFiles?: number
+  logRotateMaxMb?: number
+  floatingWidgetConfig?: FloatingWidgetConfig
+  trayConfig?: TrayCustomization
 }
 
 export interface ParsedRuleRow {
@@ -1216,11 +1415,18 @@ export interface LiveTelemetrySnapshot {
 export interface MonitorTargetConfig {
   id: string
   name: string
-  kind: 'node' | 'vps'
+  kind: 'node' | 'proxy_uri' | 'vps'
+  proxyGroup?: string | null
   proxyName?: string | null
+  proxyUri?: string | null
+  proxyUriRedacted?: string | null
+  firstHopGroup?: string | null
   firstHopNode?: string | null
+  firstHopUri?: string | null
+  firstHopUriRedacted?: string | null
   vpsHost?: string | null
   vpsPort?: number | null
+  sampleIntervalSecs?: number | null
   enabled: boolean
   note?: string | null
 }
@@ -1337,6 +1543,10 @@ export interface TrafficBucketPoint {
   endHourEpoch: number
   uploadBytes: number
   downloadBytes: number
+  avgUploadBps?: number
+  avgDownloadBps?: number
+  peakUploadBps?: number
+  peakDownloadBps?: number
 }
 
 export interface TrafficRuleStat {
@@ -1712,6 +1922,51 @@ export interface EasyTierNodeDetail {
   proxyCidrs: string[]
 }
 
+export interface NicMetricEntry {
+  ifIndex: number
+  alias: string
+  description: string
+  isPhysical: boolean
+  connected: boolean
+  ipv4?: string | null
+  ipv6?: string | null
+  linkSpeedMbps?: number | null
+  hasIpv4: boolean
+  ipv4Metric?: number | null
+  ipv4Automatic: boolean
+  hasIpv6: boolean
+  ipv6Metric?: number | null
+  ipv6Automatic: boolean
+}
+
+export interface NicMetricsSnapshot {
+  elevated: boolean
+  serviceAvailable: boolean
+  items: NicMetricEntry[]
+}
+
+export interface OverlayVirtualNicStatus {
+  easytierWintunPresent: boolean
+  easytierWintunPath?: string | null
+  easytierPacketDllPresent: boolean
+  easytierAdapterCount: number
+  easytierDriverReady: boolean
+  tailscaleInstalled: boolean
+  tailscaleBinPath?: string | null
+  tailscaleServiceRunning: boolean
+  tailscaleAdapterCount: number
+  tailscaleDriverReady: boolean
+  processElevated: boolean
+  prismlineServiceRunning: boolean
+}
+
+export interface TailscaleInstallerInfo {
+  version: string
+  fileName: string
+  downloadUrl: string
+  arch: string
+}
+
 export interface EasyTierInstanceRuntime {
   networkId: string
   running: boolean
@@ -1726,6 +1981,9 @@ export interface EasyTierInstanceRuntime {
   peers: EasyTierPeerRow[]
   events: string[]
   lastError: string | null
+  history1m?: TelemetrySpeedPoint[]
+  history1h?: TelemetrySpeedPoint[]
+  history24h?: TelemetrySpeedPoint[]
 }
 
 export interface EasyTierVpnPortalClientInfo {
@@ -1785,14 +2043,18 @@ export interface OverlayMeshConfig {
   easytierDomains?: string[]
   tailscaleCidrs?: string[]
   tailscaleDomains?: string[]
-  easytierRunMode?: 'normal' | 'service' | string
+  easytierRunMode?: 'normal' | 'service' | 'remote' | string
   easytierConfigServer?: string
   easytierConfigServerEnabled?: boolean
   easytierMachineId?: string
   easytierLogLevel?: 'off' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | string
+  easytierRpcPortal?: string
+  easytierConfigDir?: string
+  easytierLogDir?: string
   easytierCliPath?: string
   easytierActiveNetworkId?: string
   easytierNetworks?: EasyTierNetworkProfile[]
+  tailscaleAutoStart?: boolean
 }
 
 export interface OverlayMeshSnapshot {
@@ -1822,6 +2084,7 @@ export interface OverlayMeshSnapshot {
   injectedRulesPreview: string[]
   easytierInjectedRulesPreview?: string[]
   tailscaleInjectedRulesPreview?: string[]
+  virtualNicStatus?: OverlayVirtualNicStatus
   lastError: string | null
 }
 
@@ -1833,6 +2096,251 @@ export interface ServiceStatusSnapshot {
   servicePid: number | null
   message: string
   canManage: boolean
+}
+
+export interface AppProxySyncEntryView {
+  id: string
+  appId: string
+  label: string
+  displayPath: string
+  format: string
+  exists: boolean
+  managed: boolean
+  state: 'synced' | 'drifted' | 'unmanaged' | 'custom_external' | 'missing' | 'parse_error'
+  detectedPort: number | null
+  targetPort: number
+  lastBackupPath: string | null
+  lastError: string | null
+}
+
+export interface AppProxySyncProcessStatus {
+  state: 'not_running' | 'active_on_target' | 'needs_restart' | 'unconfirmed'
+  pids: number[]
+  stalePorts: number[]
+  detail: string
+}
+
+export interface AppProxySyncAppView {
+  appId: string
+  appLabel: string
+  managed: boolean
+  ruleConfigured: boolean
+  matchedRuleIds: string[]
+  proxySyncState: 'synced' | 'drifted' | 'unmanaged' | 'custom_external' | 'missing' | 'error'
+  trafficHit: boolean
+  verifiedHits: number
+  activeConnections: number
+  processStatus: AppProxySyncProcessStatus
+  entries: AppProxySyncEntryView[]
+  isCustom?: boolean
+  customEntryId?: string | null
+}
+
+export interface AppProxySyncSnapshot {
+  effectivePort: number
+  autoSyncOnPortChange: boolean
+  startupDriftDetected: boolean
+  startupDriftSummary: string | null
+  apps: AppProxySyncAppView[]
+  lastError: string | null
+}
+
+export interface AppProxySyncRunResult {
+  snapshot: AppProxySyncSnapshot
+  updatedCount: number
+  skippedCount: number
+  failedCount: number
+  messages: string[]
+}
+
+export interface CustomAppProxyConfig {
+  id: string
+  appId: string
+  label: string
+  path: string
+  format: 'json_field' | 'ini_proxy' | 'ps1_env' | 'env' | 'cmd' | 'vbs'
+  jsonKeyPath?: string | null
+  processNames: string[]
+  enabled: boolean
+}
+
+export interface CustomProxyNodeView {
+  id: string
+  name: string
+  protocol: string
+  server: string
+  port: number
+  redactedUri: string
+  enabled: boolean
+  remark: string
+  createdAtMs: number
+}
+
+export interface ParsedProxyUri {
+  name: string
+  protocol: string
+  server: string
+  port: number
+  redactedUri: string
+  mihomoProxy: Record<string, unknown>
+}
+
+export interface ProxyUriBatchError {
+  line: number
+  redactedInput: string
+  error: string
+}
+
+export interface ProxyUriBatchResult {
+  parsed: ParsedProxyUri[]
+  errors: ProxyUriBatchError[]
+}
+
+export interface CustomNodeImportResult {
+  addedCount: number
+  skippedCount: number
+  errors: ProxyUriBatchError[]
+  nodes: CustomProxyNodeView[]
+}
+
+export interface WebDavBackupEntry {
+  fileName: string
+  sizeBytes?: number | null
+  modifiedAt?: string | null
+}
+
+export interface LocalBackupEntry {
+  fileName: string
+  path: string
+  sizeBytes: number
+  modifiedAt: string
+}
+
+export interface LogArchiveEntry {
+  fileName: string
+  source: 'core' | 'app' | 'diagnostic' | 'other' | string
+  sizeBytes: number
+  modifiedAt: string
+}
+
+export interface LogCacheSummary {
+  totalBytes: number
+  archiveCount: number
+  memoryLines: number
+  archives: LogArchiveEntry[]
+}
+
+export interface RouteTraceHop {
+  hop: number
+  ip?: string | null
+  rttsMs: number[]
+  avgRttMs?: number | null
+  timeout: boolean
+  asn: string
+  org: string
+  location: string
+  carrierTag: string
+}
+
+export interface RouteTraceReport {
+  target: string
+  hops: RouteTraceHop[]
+  outboundSummary: string
+  returnRouteNote: string
+  carrierChain: string[]
+  elapsedMs: number
+  checkedAtMs: number
+}
+
+export interface BandwidthSpeedtestTick {
+  phase: 'download' | 'upload' | string
+  elapsedMs: number
+  downloadMbps: number
+  uploadMbps: number
+  bytesTransferred: number
+}
+
+export interface BandwidthSpeedtestReport {
+  provider: string
+  routeLabel: string
+  downloadMbps: number
+  peakDownloadMbps: number
+  uploadMbps: number
+  peakUploadMbps: number
+  latencyMs?: number | null
+  jitterMs?: number | null
+  downloadBytes: number
+  uploadBytes: number
+  ticks: BandwidthSpeedtestTick[]
+  checkedAtMs: number
+}
+
+export interface MirrorProbeResult {
+  prefix: string
+  reachable: boolean
+  latencyMs?: number | null
+  statusCode?: number | null
+  error?: string | null
+}
+
+export interface UnifiedUpdateCheckResult {
+  app?: CoreReleaseCheck | null
+  appError?: string | null
+  mihomo?: CoreReleaseCheck | null
+  mihomoError?: string | null
+  easytier?: EasyTierReleaseInfo | null
+  easytierError?: string | null
+  checkedAtMs: number
+}
+
+export interface LiveTrayMetrics {
+  coreRunning: boolean
+  proxyMode: string
+  upBps: number
+  downBps: number
+  activeConnections: number
+  activeGroup: string
+  activeNode: string
+  activeDelayMs?: number | null
+  meshPeersOnline: number
+  updatedAtMs: number
+}
+
+export interface OverlayAutostartNetworkItem {
+  id: string
+  label: string
+  autoStart: boolean
+  running: boolean
+  noTun: boolean
+}
+
+export interface StartupPrivilegeSnapshot {
+  isElevated: boolean
+  integrityRid: number | null
+  integrityLabel: string
+  currentPid: number
+  exePath: string
+  serviceInstalled: boolean
+  serviceRunning: boolean
+  servicePipeReachable: boolean
+  launchAtLogin: boolean
+  launchAtLoginElevated: boolean
+  silentAutostart: boolean
+  startMinimized: boolean
+  closeToTray: boolean
+  autoStartCore: boolean
+  autoRunBaselineAudit: boolean
+  hkcuRunRegistered: boolean
+  hkcuRunCommand: string | null
+  scheduledTaskRegistered: boolean
+  scheduledTaskCommand: string | null
+  registrationInSync: boolean
+  expectedArgs: string
+  latestAuditAt: string | null
+  overlayConfigServerEnabled: boolean
+  overlayManagedEasytierEnabled: boolean
+  overlayTailscaleAutoStart: boolean
+  overlayNetworks: OverlayAutostartNetworkItem[]
 }
 
 export type OverrideKind = 'yaml' | 'js'
@@ -1900,4 +2408,212 @@ export interface UrlSchemeStatus {
   portableMode: boolean
   dataDir: string
   canManage: boolean
+}
+
+export interface AppProxySyncEntryView {
+  id: string
+  appId: string
+  label: string
+  displayPath: string
+  format: string
+  exists: boolean
+  managed: boolean
+  state: 'synced' | 'drifted' | 'unmanaged' | 'custom_external' | 'missing' | 'parse_error'
+  detectedPort: number | null
+  targetPort: number
+  lastBackupPath: string | null
+  lastError: string | null
+}
+
+export interface AppProxySyncProcessStatus {
+  state: 'not_running' | 'active_on_target' | 'needs_restart' | 'unconfirmed'
+  pids: number[]
+  stalePorts: number[]
+  detail: string
+}
+
+export interface AppProxySyncAppView {
+  appId: string
+  appLabel: string
+  managed: boolean
+  ruleConfigured: boolean
+  matchedRuleIds: string[]
+  proxySyncState: 'synced' | 'drifted' | 'unmanaged' | 'custom_external' | 'missing' | 'error'
+  trafficHit: boolean
+  verifiedHits: number
+  activeConnections: number
+  processStatus: AppProxySyncProcessStatus
+  entries: AppProxySyncEntryView[]
+  isCustom?: boolean
+  customEntryId?: string | null
+}
+
+export interface AppProxySyncSnapshot {
+  effectivePort: number
+  autoSyncOnPortChange: boolean
+  startupDriftDetected: boolean
+  startupDriftSummary: string | null
+  apps: AppProxySyncAppView[]
+  lastError: string | null
+}
+
+export interface AppProxySyncRunResult {
+  snapshot: AppProxySyncSnapshot
+  updatedCount: number
+  skippedCount: number
+  failedCount: number
+  messages: string[]
+}
+
+export interface CustomAppProxyConfig {
+  id: string
+  appId: string
+  label: string
+  path: string
+  format: 'json_field' | 'ini_proxy' | 'ps1_env' | 'env' | 'cmd' | 'vbs'
+  jsonKeyPath?: string | null
+  processNames: string[]
+  enabled: boolean
+}
+
+export interface CustomProxyNodeView {
+  id: string
+  name: string
+  protocol: string
+  server: string
+  port: number
+  redactedUri: string
+  enabled: boolean
+  remark: string
+  createdAtMs: number
+}
+
+export interface ParsedProxyUri {
+  name: string
+  protocol: string
+  server: string
+  port: number
+  redactedUri: string
+  mihomoProxy: Record<string, unknown>
+}
+
+export interface ProxyUriBatchError {
+  line: number
+  redactedInput: string
+  error: string
+}
+
+export interface ProxyUriBatchResult {
+  parsed: ParsedProxyUri[]
+  errors: ProxyUriBatchError[]
+}
+
+export interface CustomNodeImportResult {
+  addedCount: number
+  skippedCount: number
+  errors: ProxyUriBatchError[]
+  nodes: CustomProxyNodeView[]
+}
+
+export interface WebDavBackupEntry {
+  fileName: string
+  sizeBytes?: number | null
+  modifiedAt?: string | null
+}
+
+export interface LocalBackupEntry {
+  fileName: string
+  path: string
+  sizeBytes: number
+  modifiedAt: string
+}
+
+export interface LogArchiveEntry {
+  fileName: string
+  source: 'core' | 'app' | 'diagnostic' | 'other' | string
+  sizeBytes: number
+  modifiedAt: string
+}
+
+export interface LogCacheSummary {
+  totalBytes: number
+  archiveCount: number
+  memoryLines: number
+  archives: LogArchiveEntry[]
+}
+
+export interface RouteTraceHop {
+  hop: number
+  ip?: string | null
+  rttsMs: number[]
+  avgRttMs?: number | null
+  timeout: boolean
+  asn: string
+  org: string
+  location: string
+  carrierTag: string
+}
+
+export interface RouteTraceReport {
+  target: string
+  hops: RouteTraceHop[]
+  outboundSummary: string
+  returnRouteNote: string
+  carrierChain: string[]
+  elapsedMs: number
+  checkedAtMs: number
+}
+
+export interface BandwidthSpeedtestTick {
+  phase: 'download' | 'upload' | string
+  elapsedMs: number
+  downloadMbps: number
+  uploadMbps: number
+  bytesTransferred: number
+}
+
+export interface BandwidthSpeedtestReport {
+  provider: string
+  routeLabel: string
+  downloadMbps: number
+  peakDownloadMbps: number
+  uploadMbps: number
+  peakUploadMbps: number
+  latencyMs?: number | null
+  jitterMs?: number | null
+  downloadBytes: number
+  uploadBytes: number
+  ticks: BandwidthSpeedtestTick[]
+  checkedAtMs: number
+}
+
+export interface MirrorProbeResult {
+  prefix: string
+  reachable: boolean
+  latencyMs?: number | null
+  statusCode?: number | null
+  error?: string | null
+}
+
+export interface UnifiedUpdateCheckResult {
+  app?: CoreReleaseCheck | null
+  appError?: string | null
+  mihomo?: CoreReleaseCheck | null
+  mihomoError?: string | null
+  easytier?: EasyTierReleaseInfo | null
+  easytierError?: string | null
+  checkedAtMs: number
+}
+
+export interface LiveTrayMetrics {
+  coreRunning: boolean
+  proxyMode: string
+  upBps: number
+  downBps: number
+  activeConnections: number
+  activeGroup: string
+  activeNode: string
+  activeDelayMs?: number | null
+  meshPeersOnline: number
+  updatedAtMs: number
 }

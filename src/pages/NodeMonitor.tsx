@@ -12,8 +12,9 @@ import {
   Zap
 } from 'lucide-react'
 import { CSelect, type CSelectOption } from '../components/CSelect'
-import { FlagText } from '../components/FlagIcon'
+import { FlagIcon, FlagText } from '../components/FlagIcon'
 import { Modal } from '../components/Modal'
+import { PageSectionHost } from '../components/PageSectionHost'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ToggleSwitch } from '../components/ToggleSwitch'
 import { api } from '../services/api'
@@ -44,7 +45,7 @@ const BUILTIN_PROXY_NAMES = new Set([
 type SortMode = 'score' | 'rtt'
 
 let monitorTargetIdSeq = 0
-function nextMonitorTargetId(prefix: 'node' | 'vps'): string {
+function nextMonitorTargetId(prefix: 'node' | 'uri' | 'vps'): string {
   monitorTargetIdSeq += 1
   return `${prefix}-${Date.now().toString(36)}-${monitorTargetIdSeq.toString(36)}`
 }
@@ -102,6 +103,13 @@ function makeEmptyState(targetId: string): MonitorTargetState {
   }
 }
 
+const NODE_MONITOR_SECTION_DEFS = [
+  { id: 'toolbar', label: '监控操作与筛选栏' },
+  { id: 'summary_kpis', label: '监控汇总指标卡' },
+  { id: 'leaderboard', label: '节点评分排行榜' },
+  { id: 'switch_logs', label: '抗抖动切换日志' }
+]
+
 export function NodeMonitorPage() {
   const { proxies, refreshProxies, notify } = useAppStore()
   const [snap, setSnap] = useState<NodeMonitorSnapshot | null>(() => getCachedNodeMonitor())
@@ -115,14 +123,27 @@ export function NodeMonitorPage() {
 
   // Modals
   const [addNodeOpen, setAddNodeOpen] = useState(false)
+  const [nodeSourceMode, setNodeSourceMode] = useState<'group_node' | 'proxy_uri'>('group_node')
+  const [selectedNodeGroup, setSelectedNodeGroup] = useState('')
   const [selectedNode, setSelectedNode] = useState('')
+  const [nodeUriInput, setNodeUriInput] = useState('')
+  const [firstHopMode, setFirstHopMode] = useState<'none' | 'group_node' | 'uri'>('none')
+  const [selectedFirstHopGroup, setSelectedFirstHopGroup] = useState('')
   const [selectedFirstHop, setSelectedFirstHop] = useState('')
+  const [firstHopUriInput, setFirstHopUriInput] = useState('')
+  const [nodeIntervalDraft, setNodeIntervalDraft] = useState('')
   const [nodeDisplayName, setNodeDisplayName] = useState('')
 
   const [addVpsOpen, setAddVpsOpen] = useState(false)
+  const [vpsMode, setVpsMode] = useState<'tcp' | 'proxy_uri'>('tcp')
   const [vpsName, setVpsName] = useState('')
   const [vpsHost, setVpsHost] = useState('')
   const [vpsPort, setVpsPort] = useState('443')
+  const [vpsUriInput, setVpsUriInput] = useState('')
+  const [vpsFirstHopMode, setVpsFirstHopMode] = useState<'none' | 'group_node' | 'uri'>('none')
+  const [vpsFirstHopGroup, setVpsFirstHopGroup] = useState('')
+  const [vpsFirstHopNode, setVpsFirstHopNode] = useState('')
+  const [vpsFirstHopUri, setVpsFirstHopUri] = useState('')
   const [vpsError, setVpsError] = useState<string | null>(null)
 
   const [policyOpen, setPolicyOpen] = useState(false)
@@ -180,22 +201,127 @@ export function NodeMonitorPage() {
     [notify]
   )
 
+  const allGroupOptions = useMemo<CSelectOption[]>(() => {
+    const out: CSelectOption[] = [{ value: '', label: '全部节点', badge: `${leafNodes.length}` }]
+    for (const g of proxies.groups) {
+      if (g.hidden || g.name === 'GLOBAL') continue
+      out.push({ value: g.name, label: g.name, badge: `${g.all.length}` })
+    }
+    return out
+  }, [leafNodes.length, proxies.groups])
+
+  const getNodesInGroup = useCallback(
+    (groupName: string): CSelectOption[] => {
+      if (!groupName) return leafNodes
+      const g = proxies.groups.find((x) => x.name === groupName)
+      if (!g) return leafNodes
+      return g.all
+        .filter((n) => {
+          if (BUILTIN_PROXY_NAMES.has(n.toUpperCase())) return false
+          const d = proxies.nodes[n]
+          return !d || d.all.length === 0
+        })
+        .map((n) => {
+          const d = proxies.nodes[n]
+          return {
+            value: n,
+            label: n,
+            badge: d?.delay && d.delay > 0 ? `${d.delay}ms` : d?.proxyType || undefined
+          }
+        })
+    },
+    [leafNodes, proxies.groups, proxies.nodes]
+  )
+
   const handleAddNodeTarget = async () => {
     if (!snap) return
+    const intervalNum = nodeIntervalDraft.trim() ? Number(nodeIntervalDraft.trim()) : null
+    if (
+      intervalNum !== null &&
+      (!Number.isInteger(intervalNum) || intervalNum < 15 || intervalNum > 3600)
+    ) {
+      notify('err', '单目标采样间隔须为 15–3600 秒的整数')
+      return
+    }
+
+    const resolveFirstHop = () => {
+      if (firstHopMode === 'group_node' && selectedFirstHop) {
+        return {
+          firstHopGroup: selectedFirstHopGroup || null,
+          firstHopNode: selectedFirstHop,
+          firstHopUri: null
+        }
+      }
+      if (firstHopMode === 'uri' && firstHopUriInput.trim()) {
+        return {
+          firstHopGroup: null,
+          firstHopNode: null,
+          firstHopUri: firstHopUriInput.trim()
+        }
+      }
+      return { firstHopGroup: null, firstHopNode: null, firstHopUri: null }
+    }
+
+    if (nodeSourceMode === 'proxy_uri') {
+      const uri = nodeUriInput.trim()
+      if (!uri) {
+        notify('err', '请输入代理 URI')
+        return
+      }
+      const fh = resolveFirstHop()
+      const cleanName = nodeDisplayName.trim() || `URI-${uri.split('://')[0].toUpperCase()}`
+      const target: MonitorTargetConfig = {
+        id: nextMonitorTargetId('uri'),
+        name: cleanName.slice(0, 64),
+        kind: 'proxy_uri',
+        proxyGroup: null,
+        proxyName: null,
+        proxyUri: uri,
+        firstHopGroup: fh.firstHopGroup,
+        firstHopNode: fh.firstHopNode,
+        firstHopUri: fh.firstHopUri,
+        vpsHost: null,
+        vpsPort: null,
+        sampleIntervalSecs: intervalNum,
+        enabled: true,
+        note: null
+      }
+      try {
+        await persistConfig(
+          { ...snap.config, targets: [...snap.config.targets, target] },
+          `已加入代理 URI 监控「${target.name}」`
+        )
+        setAddNodeOpen(false)
+        setNodeUriInput('')
+        setFirstHopMode('none')
+        setSelectedFirstHop('')
+        setFirstHopUriInput('')
+        setNodeIntervalDraft('')
+        setNodeDisplayName('')
+      } catch (e) {
+        notify('err', String(e))
+      }
+      return
+    }
+
     if (!selectedNode) {
       notify('err', '请先选择要监控的订阅节点')
       return
     }
+    const fh = resolveFirstHop()
     const cleanName = nodeDisplayName.trim() || selectedNode
-    const id = nextMonitorTargetId('node')
     const target: MonitorTargetConfig = {
-      id,
+      id: nextMonitorTargetId('node'),
       name: cleanName.slice(0, 64),
       kind: 'node',
+      proxyGroup: selectedNodeGroup || null,
       proxyName: selectedNode,
-      firstHopNode: selectedFirstHop && selectedFirstHop !== selectedNode ? selectedFirstHop : null,
+      firstHopGroup: fh.firstHopGroup,
+      firstHopNode: fh.firstHopNode && fh.firstHopNode !== selectedNode ? fh.firstHopNode : null,
+      firstHopUri: fh.firstHopUri,
       vpsHost: null,
       vpsPort: null,
+      sampleIntervalSecs: intervalNum,
       enabled: true,
       note: null
     }
@@ -206,7 +332,10 @@ export function NodeMonitorPage() {
       )
       setAddNodeOpen(false)
       setSelectedNode('')
+      setFirstHopMode('none')
       setSelectedFirstHop('')
+      setFirstHopUriInput('')
+      setNodeIntervalDraft('')
       setNodeDisplayName('')
     } catch (e) {
       notify('err', String(e))
@@ -216,12 +345,50 @@ export function NodeMonitorPage() {
   const handleAddVpsTarget = async () => {
     if (!snap) return
     const cleanName = vpsName.trim()
-    const cleanHost = vpsHost.trim()
-    const portNum = Number(vpsPort)
     if (!cleanName) {
-      setVpsError('请填写 VPS 名称')
+      setVpsError('请填写目标名称')
       return
     }
+    if (vpsMode === 'proxy_uri') {
+      const uri = vpsUriInput.trim()
+      if (!uri) {
+        setVpsError('请填写代理 URI 候选')
+        return
+      }
+      setVpsError(null)
+      const target: MonitorTargetConfig = {
+        id: nextMonitorTargetId('uri'),
+        name: cleanName.slice(0, 64),
+        kind: 'proxy_uri',
+        proxyGroup: null,
+        proxyName: null,
+        proxyUri: uri,
+        firstHopGroup: vpsFirstHopMode === 'group_node' ? vpsFirstHopGroup || null : null,
+        firstHopNode: vpsFirstHopMode === 'group_node' ? vpsFirstHopNode || null : null,
+        firstHopUri: vpsFirstHopMode === 'uri' ? vpsFirstHopUri.trim() || null : null,
+        vpsHost: null,
+        vpsPort: null,
+        enabled: true,
+        note: null
+      }
+      try {
+        await persistConfig(
+          { ...snap.config, targets: [...snap.config.targets, target] },
+          `已添加候选代理「${target.name}」`
+        )
+        setAddVpsOpen(false)
+        setVpsName('')
+        setVpsUriInput('')
+        setVpsFirstHopMode('none')
+        setVpsFirstHopNode('')
+        setVpsFirstHopUri('')
+      } catch (e) {
+        setVpsError(e instanceof Error ? e.message : String(e))
+      }
+      return
+    }
+    const cleanHost = vpsHost.trim()
+    const portNum = Number(vpsPort)
     if (!cleanHost) {
       setVpsError('请填写公网 IP 或域名')
       return
@@ -411,7 +578,13 @@ export function NodeMonitorPage() {
 
   return (
     <div className="space-y-4" data-testid="page-node-monitor">
-      {/* Top Toolbar */}
+      <PageSectionHost
+        pageKey="node_monitor"
+        defs={NODE_MONITOR_SECTION_DEFS}
+        toolbarTitle="节点监控页布局"
+        renderSection={(sectionId) => {
+          if (sectionId === 'toolbar') {
+            return (
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2 text-xs text-[var(--muted)]">
           <Radar className="w-4 h-4 text-[var(--brand)]" />
@@ -470,8 +643,11 @@ export function NodeMonitorPage() {
           </button>
         </div>
       </div>
+            )
+          }
 
-      {/* Summary KPI Strip */}
+          if (sectionId === 'summary_kpis') {
+            return (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="sx-card p-3.5 h-full flex flex-col justify-between">
           <div className="text-[11px] text-[var(--muted)]">监控目标</div>
@@ -488,7 +664,7 @@ export function NodeMonitorPage() {
         <div className="sx-card p-3.5 h-full flex flex-col justify-between">
           <div className="text-[11px] text-[var(--muted)]">当前最优</div>
           <div className="mt-1 text-base font-bold text-[var(--brand-text)] truncate flex items-center gap-1.5">
-            <FlagText text={summary.bestName} size="xs" />
+            <FlagText text={summary.bestName} inferMissingFlag size="xs" />
             {summary.bestScore > 0 && (
               <span className="text-xs font-mono num shrink-0">{summary.bestScore}分</span>
             )}
@@ -510,8 +686,11 @@ export function NodeMonitorPage() {
           </div>
         </div>
       </div>
+            )
+          }
 
-      {/* Leaderboard List */}
+          if (sectionId === 'leaderboard') {
+            return (
       <section className="sx-card p-4 space-y-2.5">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
@@ -550,22 +729,32 @@ export function NodeMonitorPage() {
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-xs font-semibold text-[var(--ink)] flex items-center gap-1">
-                        <FlagText text={target.name} size="xs" />
+                        <FlagText text={target.name} inferMissingFlag size="xs" />
                       </span>
                       <span className={`px-1.5 py-0.5 rounded-md border text-[10px] font-medium ${statusCls}`}>
                         {untested ? '未检测' : state.online ? `在线 · ${state.score}分` : `离线 (${state.failStreak})`}
                       </span>
                       <span className="px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--line)] text-[10px] text-[var(--muted)]">
-                        {target.kind === 'vps' ? '自有 VPS' : '订阅节点'}
+                        {target.kind === 'vps'
+                          ? '自有 VPS'
+                          : target.kind === 'proxy_uri'
+                            ? '代理 URI'
+                            : '订阅节点'}
                       </span>
-                      {target.firstHopNode && (
-                        <span className="px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand-text)] text-[10px]">
-                          首跳: {target.firstHopNode}
+                      {target.sampleIntervalSecs && (
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--line)] text-[10px] text-[var(--muted)] num">
+                          每 {target.sampleIntervalSecs}s
+                        </span>
+                      )}
+                      {(target.firstHopNode || target.firstHopUriRedacted) && (
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand-text)] text-[10px] inline-flex items-center gap-1">
+                          首跳: {target.firstHopNode ? <FlagText text={target.firstHopNode} inferMissingFlag size="xs" /> : '自定义 URI'}
                         </span>
                       )}
                       {state.ippureCountryCode && (
-                        <span className="px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--line)] text-[10px] font-mono">
-                          {state.ippureCountryCode}
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--line)] text-[10px] font-mono inline-flex items-center gap-1">
+                          <FlagIcon code={state.ippureCountryCode} size="xs" />
+                          <span>{state.ippureCountryCode}</span>
                           {state.ippureRiskScore !== null && state.ippureRiskScore !== undefined
                             ? ` · 风险${state.ippureRiskScore}`
                             : ''}
@@ -575,7 +764,9 @@ export function NodeMonitorPage() {
                     <div className="text-[11px] font-mono text-[var(--muted)] truncate">
                       {target.kind === 'vps'
                         ? `TCP ${target.vpsHost}:${target.vpsPort}`
-                        : target.proxyName}
+                        : target.kind === 'proxy_uri'
+                          ? (target.proxyUriRedacted || '已脱敏代理 URI')
+                          : target.proxyName}
                       {state.lastError ? ` · ${state.lastError}` : ''}
                     </div>
                   </div>
@@ -653,8 +844,11 @@ export function NodeMonitorPage() {
           </div>
         )}
       </section>
+            )
+          }
 
-      {/* Auto-Switch Audit Log */}
+          if (sectionId === 'switch_logs') {
+            return (
       <section className="sx-card p-4 space-y-2.5">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
@@ -691,14 +885,20 @@ export function NodeMonitorPage() {
           </div>
         )}
       </section>
+            )
+          }
 
-      {/* Add Subscription Node Modal */}
+          return null
+        }}
+      />
+
+      {/* Add Subscription Node or Direct URI Modal */}
       <Modal
         open={addNodeOpen}
         onClose={() => setAddNodeOpen(false)}
-        title="添加订阅节点监控"
-        subtitle="可选指定临时首跳节点（不写入 chains.json）"
-        widthClass="max-w-lg"
+        title="添加节点监控"
+        subtitle="支持订阅策略组+节点或直接代理 URI（可配临时首跳与独立采样间隔）"
+        widthClass="max-w-xl"
         footer={
           <div className="flex items-center justify-end gap-2">
             <button type="button" onClick={() => setAddNodeOpen(false)} className="sx-btn px-3 py-1.5 text-xs">
@@ -716,52 +916,150 @@ export function NodeMonitorPage() {
         }
       >
         <div className="space-y-3">
-          <div className="space-y-1">
-            <div className="text-xs text-[var(--ink-2)]">目标节点</div>
-            <CSelect
-              value={selectedNode}
-              options={leafNodes}
-              searchable
-              placeholder="选择要监控的代理节点"
-              ariaLabel="选择监控节点"
-              testId="monitor-node-select"
-              onChange={(val) => {
-                setSelectedNode(val)
-                if (!nodeDisplayName) setNodeDisplayName(val)
-              }}
-            />
+          <SegmentedTabs<'group_node' | 'proxy_uri'>
+            size="sm"
+            fullWidth
+            ariaLabel="监控节点来源"
+            value={nodeSourceMode}
+            onChange={setNodeSourceMode}
+            options={[
+              { value: 'group_node', label: '订阅策略组 + 节点' },
+              { value: 'proxy_uri', label: '直接代理 URI' }
+            ]}
+          />
+
+          {nodeSourceMode === 'group_node' ? (
+            <div className="space-y-1">
+              <div className="text-xs text-[var(--ink-2)]">策略组与目标节点</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <CSelect
+                  value={selectedNodeGroup}
+                  options={allGroupOptions}
+                  wrapLabels
+                  ariaLabel="选择策略组"
+                  onChange={(grp) => {
+                    setSelectedNodeGroup(grp)
+                    setSelectedNode('')
+                  }}
+                />
+                <CSelect
+                  value={selectedNode}
+                  options={getNodesInGroup(selectedNodeGroup)}
+                  searchable
+                  wrapLabels
+                  minMenuWidth={280}
+                  placeholder="选择要监控的代理节点"
+                  ariaLabel="选择监控节点"
+                  testId="monitor-node-select"
+                  onChange={(val) => {
+                    setSelectedNode(val)
+                    if (!nodeDisplayName) setNodeDisplayName(val)
+                  }}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-1">
+              <label htmlFor="monitor-node-uri-input" className="block text-xs text-[var(--ink-2)]">
+                代理 URI（支持 hysteria2 / socks5 / http / vless / trojan / ss / vmess / tuic / anytls）
+              </label>
+              <input
+                id="monitor-node-uri-input"
+                type="text"
+                value={nodeUriInput}
+                onChange={(e) => setNodeUriInput(e.target.value)}
+                placeholder="hysteria2://demo-pass@proxy.example.invalid:443#SG-Demo"
+                data-testid="monitor-node-uri-input"
+                className="sx-input text-xs font-mono"
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px] gap-2">
+            <div className="space-y-1">
+              <div className="text-xs text-[var(--ink-2)]">显示备注（可选）</div>
+              <input
+                type="text"
+                value={nodeDisplayName}
+                onChange={(e) => setNodeDisplayName(e.target.value)}
+                placeholder="默认与节点名一致"
+                className="sx-input text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="monitor-node-interval-input" className="block text-xs text-[var(--ink-2)]">
+                采样间隔 (秒)
+              </label>
+              <input
+                id="monitor-node-interval-input"
+                type="text"
+                inputMode="numeric"
+                value={nodeIntervalDraft}
+                onChange={(e) => setNodeIntervalDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 4))}
+                placeholder={`默认 ${snap?.config.policy.intervalSecs ?? 60}`}
+                className="sx-input text-xs font-mono num"
+              />
+            </div>
           </div>
-          <div className="space-y-1">
-            <div className="text-xs text-[var(--ink-2)]">显示备注（可选）</div>
-            <input
-              type="text"
-              value={nodeDisplayName}
-              onChange={(e) => setNodeDisplayName(e.target.value)}
-              placeholder="默认与节点名一致"
-              className="sx-input text-xs"
+
+          <div className="space-y-2">
+            <div className="text-xs text-[var(--ink-2)]">临时首跳（可选，不写入 chains.json）</div>
+            <SegmentedTabs<'none' | 'group_node' | 'uri'>
+              size="xs"
+              fullWidth
+              ariaLabel="临时首跳来源"
+              value={firstHopMode}
+              onChange={setFirstHopMode}
+              options={[
+                { value: 'none', label: '无首跳' },
+                { value: 'group_node', label: '策略组 + 节点' },
+                { value: 'uri', label: '自定义首跳 URI' }
+              ]}
             />
-          </div>
-          <div className="space-y-1">
-            <div className="text-xs text-[var(--ink-2)]">临时首跳节点（可选）</div>
-            <CSelect
-              value={selectedFirstHop}
-              options={firstHopOptions}
-              searchable
-              ariaLabel="选择临时首跳节点"
-              testId="monitor-firsthop-select"
-              onChange={setSelectedFirstHop}
-            />
+            {firstHopMode === 'group_node' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <CSelect
+                  value={selectedFirstHopGroup}
+                  options={allGroupOptions}
+                  wrapLabels
+                  ariaLabel="选择首跳策略组"
+                  onChange={(grp) => {
+                    setSelectedFirstHopGroup(grp)
+                    setSelectedFirstHop('')
+                  }}
+                />
+                <CSelect
+                  value={selectedFirstHop}
+                  options={firstHopMode === 'group_node' ? getNodesInGroup(selectedFirstHopGroup) : firstHopOptions}
+                  searchable
+                  wrapLabels
+                  placeholder="选择临时首跳节点"
+                  ariaLabel="选择临时首跳节点"
+                  testId="monitor-firsthop-select"
+                  onChange={setSelectedFirstHop}
+                />
+              </div>
+            )}
+            {firstHopMode === 'uri' && (
+              <input
+                type="text"
+                value={firstHopUriInput}
+                onChange={(e) => setFirstHopUriInput(e.target.value)}
+                placeholder="socks5://demo-user:demo-pass@203.0.113.10:1080#Hop"
+                className="sx-input text-xs font-mono"
+              />
+            )}
           </div>
         </div>
       </Modal>
 
-      {/* Add Custom VPS Modal */}
+      {/* Add Custom VPS or Proxy URI Candidate Modal */}
       <Modal
         open={addVpsOpen}
         onClose={() => setAddVpsOpen(false)}
-        title="添加自有 VPS TCP 监控"
-        subtitle="仅允许公网单播 IP 或公网域名（防 SSRF）"
-        widthClass="max-w-lg"
+        title="添加自有 VPS / 代理候选"
+        subtitle="支持公网 TCP 主机或独立代理 URI 候选（可指定临时首跳）"
+        widthClass="max-w-xl"
         footer={
           <div className="flex items-center justify-end gap-2">
             <button type="button" onClick={() => setAddVpsOpen(false)} className="sx-btn px-3 py-1.5 text-xs">
@@ -786,50 +1084,128 @@ export function NodeMonitorPage() {
           }}
           className="space-y-3"
         >
+          <SegmentedTabs<'tcp' | 'proxy_uri'>
+            size="sm"
+            fullWidth
+            ariaLabel="候选类型"
+            value={vpsMode}
+            onChange={(m) => {
+              setVpsMode(m)
+              setVpsError(null)
+            }}
+            options={[
+              { value: 'tcp', label: '公网主机 TCP (Host + Port)' },
+              { value: 'proxy_uri', label: '代理 URI 候选' }
+            ]}
+          />
           {vpsError && (
             <div role="alert" className="rounded-lg border border-[var(--red)]/30 bg-[var(--red-bg)] text-[var(--red-ink)] px-3 py-2 text-xs">
               {vpsError}
             </div>
           )}
           <div className="space-y-1">
-            <label htmlFor="monitor-vps-name-input" className="block text-xs text-[var(--ink-2)]">VPS 名称</label>
+            <label htmlFor="monitor-vps-name-input" className="block text-xs text-[var(--ink-2)]">名称</label>
             <input
               id="monitor-vps-name-input"
               type="text"
               value={vpsName}
               onChange={(e) => setVpsName(e.target.value)}
-              placeholder="例如：美西主力机"
+              placeholder="例如：美西主力机 / 动态住宅候选"
               data-testid="monitor-vps-name-input"
               className="sx-input text-xs"
             />
           </div>
-          <div className="grid grid-cols-[1fr_110px] gap-2">
-            <div className="space-y-1">
-              <label htmlFor="monitor-vps-host-input" className="block text-xs text-[var(--ink-2)]">公网主机 / IP</label>
-              <input
-                id="monitor-vps-host-input"
-                type="text"
-                value={vpsHost}
-                onChange={(e) => setVpsHost(e.target.value)}
-                placeholder="1.1.1.1 或 vps.example.com"
-                data-testid="monitor-vps-host-input"
-                className="sx-input text-xs font-mono"
-              />
+          {vpsMode === 'tcp' ? (
+            <div className="grid grid-cols-[1fr_110px] gap-2">
+              <div className="space-y-1">
+                <label htmlFor="monitor-vps-host-input" className="block text-xs text-[var(--ink-2)]">公网主机 / IP</label>
+                <input
+                  id="monitor-vps-host-input"
+                  type="text"
+                  value={vpsHost}
+                  onChange={(e) => setVpsHost(e.target.value)}
+                  placeholder="203.0.113.10 或 vps.example.invalid"
+                  data-testid="monitor-vps-host-input"
+                  className="sx-input text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="monitor-vps-port-input" className="block text-xs text-[var(--ink-2)]">TCP 端口</label>
+                <input
+                  id="monitor-vps-port-input"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={vpsPort}
+                  onChange={(e) => setVpsPort(e.target.value)}
+                  data-testid="monitor-vps-port-input"
+                  className="sx-input text-xs font-mono"
+                />
+              </div>
             </div>
-            <div className="space-y-1">
-              <label htmlFor="monitor-vps-port-input" className="block text-xs text-[var(--ink-2)]">TCP 端口</label>
-              <input
-                id="monitor-vps-port-input"
-                type="number"
-                min={1}
-                max={65535}
-                value={vpsPort}
-                onChange={(e) => setVpsPort(e.target.value)}
-                data-testid="monitor-vps-port-input"
-                className="sx-input text-xs font-mono"
-              />
+          ) : (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <label htmlFor="monitor-vps-uri-input" className="block text-xs text-[var(--ink-2)]">代理 URI</label>
+                <input
+                  id="monitor-vps-uri-input"
+                  type="text"
+                  value={vpsUriInput}
+                  onChange={(e) => setVpsUriInput(e.target.value)}
+                  placeholder="socks5://demo-user:demo-pass@203.0.113.20:1080#ResCandidate"
+                  data-testid="monitor-vps-uri-input"
+                  className="sx-input text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-2">
+                <div className="text-xs text-[var(--ink-2)]">临时首跳（可选）</div>
+                <SegmentedTabs<'none' | 'group_node' | 'uri'>
+                  size="xs"
+                  fullWidth
+                  ariaLabel="候选临时首跳来源"
+                  value={vpsFirstHopMode}
+                  onChange={setVpsFirstHopMode}
+                  options={[
+                    { value: 'none', label: '无首跳' },
+                    { value: 'group_node', label: '策略组 + 节点' },
+                    { value: 'uri', label: '自定义首跳 URI' }
+                  ]}
+                />
+                {vpsFirstHopMode === 'group_node' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <CSelect
+                      value={vpsFirstHopGroup}
+                      options={allGroupOptions}
+                      wrapLabels
+                      ariaLabel="候选首跳策略组"
+                      onChange={(g) => {
+                        setVpsFirstHopGroup(g)
+                        setVpsFirstHopNode('')
+                      }}
+                    />
+                    <CSelect
+                      value={vpsFirstHopNode}
+                      options={getNodesInGroup(vpsFirstHopGroup)}
+                      searchable
+                      wrapLabels
+                      placeholder="选择首跳节点"
+                      ariaLabel="候选首跳节点"
+                      onChange={setVpsFirstHopNode}
+                    />
+                  </div>
+                )}
+                {vpsFirstHopMode === 'uri' && (
+                  <input
+                    type="text"
+                    value={vpsFirstHopUri}
+                    onChange={(e) => setVpsFirstHopUri(e.target.value)}
+                    placeholder="hysteria2://demo-pass@hop.example.invalid:443#Hop"
+                    className="sx-input text-xs font-mono"
+                  />
+                )}
+              </div>
             </div>
-          </div>
+          )}
         </form>
       </Modal>
 

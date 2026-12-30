@@ -28,7 +28,24 @@ export default defineConfig({
             }
             return undefined
           }
-          if (/\/src\/(components|services|store|hooks|utils|types|vendor)\//.test(norm)) {
+          if (
+            /\/src\/components\/(EasyTierPanel|TailscalePanel|OverlayCoexistCard|NicMetricCard|DnsQueryWorkbenchCard|RouteTraceCard|BandwidthSpeedtestCard)\.tsx$/.test(
+              norm
+            )
+          ) {
+            return 'app-panels-net'
+          }
+          if (
+            /\/src\/components\/(AppProxySyncPanel|OverridesManagerPanel|CustomNodesManager|NodeCardLayoutStudio|IpPureInspector|TrayHudSettingsPanel|UpdateCenterPanel|BackupSyncPanel|PageSectionHost)\.tsx$/.test(
+              norm
+            )
+          ) {
+            return 'app-panels'
+          }
+          if (/\/src\/components\//.test(norm)) {
+            return 'app-components'
+          }
+          if (/\/src\/(services|store|hooks|utils|types|vendor)\//.test(norm)) {
             return 'app-shared'
           }
           if (norm.includes('/src/pages/Settings.tsx')) return 'pages-settings'

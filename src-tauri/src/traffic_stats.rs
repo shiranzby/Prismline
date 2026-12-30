@@ -58,6 +58,10 @@ struct HourBucket {
     #[serde(default)]
     download_bytes: u64,
     #[serde(default)]
+    peak_upload_bps: u64,
+    #[serde(default)]
+    peak_download_bps: u64,
+    #[serde(default)]
     connection_count: u64,
     #[serde(default)]
     rules: HashMap<String, RuleEntry>,
@@ -74,6 +78,10 @@ struct NicHourBucket {
     upload_bytes: u64,
     #[serde(default)]
     download_bytes: u64,
+    #[serde(default)]
+    peak_upload_bps: u64,
+    #[serde(default)]
+    peak_download_bps: u64,
     #[serde(default)]
     nics: HashMap<String, CounterPair>,
 }
@@ -108,6 +116,8 @@ struct TrafficStatsInner {
     nic_cursors: HashMap<u32, (u64, u64)>,
     nic_meta: HashMap<String, (bool, bool)>,
     nic_meta_at: Option<Instant>,
+    last_conn_poll_ms: Option<i64>,
+    last_nic_poll_ms: Option<i64>,
     clear_epoch: u64,
     dirty: bool,
     dirty_since_ms: Option<i64>,
@@ -255,6 +265,8 @@ impl TrafficStatsStore {
                 nic_cursors: HashMap::new(),
                 nic_meta: HashMap::new(),
                 nic_meta_at: None,
+                last_conn_poll_ms: None,
+                last_nic_poll_ms: None,
                 clear_epoch: 0,
                 dirty: false,
                 dirty_since_ms: None,
@@ -347,10 +359,18 @@ impl TrafficStatsStore {
 
             guard.cursors.retain(|id, _| seen_ids.contains(id));
 
+            let prev_conn_ms = guard.last_conn_poll_ms.replace(now_ms);
+            let conn_dt_secs = prev_conn_ms
+                .map(|p| ((now_ms - p) as f64 / 1000.0).clamp(0.5, 30.0))
+                .unwrap_or(3.0);
             if !pending_updates.is_empty() {
+                let mut tick_up_sum = 0u64;
+                let mut tick_down_sum = 0u64;
                 let bucket = guard.file.buckets.entry(hour_epoch).or_default();
                 for (item, d_up, d_down, is_new) in pending_updates {
                     let conn_inc = if is_new { 1 } else { 0 };
+                    tick_up_sum = tick_up_sum.saturating_add(d_up);
+                    tick_down_sum = tick_down_sum.saturating_add(d_down);
                     bucket.upload_bytes = bucket.upload_bytes.saturating_add(d_up);
                     bucket.download_bytes = bucket.download_bytes.saturating_add(d_down);
                     bucket.connection_count = bucket.connection_count.saturating_add(conn_inc);
@@ -400,6 +420,12 @@ impl TrafficStatsStore {
                         },
                     );
                     recorded_any = true;
+                }
+                if prev_conn_ms.is_some() {
+                    let inst_up = (tick_up_sum as f64 / conn_dt_secs).round() as u64;
+                    let inst_dn = (tick_down_sum as f64 / conn_dt_secs).round() as u64;
+                    bucket.peak_upload_bps = bucket.peak_upload_bps.max(inst_up);
+                    bucket.peak_download_bps = bucket.peak_download_bps.max(inst_dn);
                 }
             }
 
@@ -503,7 +529,13 @@ impl TrafficStatsStore {
             let min_keep = hour_epoch - RETENTION_HOURS;
             guard.file.nic_buckets.retain(|h, _| *h >= min_keep);
 
+            let prev_nic_ms = guard.last_nic_poll_ms.replace(now_ms);
+            let nic_dt_secs = prev_nic_ms
+                .map(|p| ((now_ms - p) as f64 / 1000.0).clamp(0.5, 30.0))
+                .unwrap_or(2.0);
             let mut recorded_any = false;
+            let mut phys_tick_up = 0u64;
+            let mut phys_tick_dn = 0u64;
             for sample in samples {
                 if meta_is_fresh {
                     guard
@@ -531,12 +563,23 @@ impl TrafficStatsStore {
                 if sample.is_physical {
                     hb.upload_bytes = hb.upload_bytes.saturating_add(d_tx);
                     hb.download_bytes = hb.download_bytes.saturating_add(d_rx);
+                    phys_tick_up = phys_tick_up.saturating_add(d_tx);
+                    phys_tick_dn = phys_tick_dn.saturating_add(d_rx);
                 }
                 let pair = hb.nics.entry(sample.alias.clone()).or_default();
                 pair.upload_bytes = pair.upload_bytes.saturating_add(d_tx);
                 pair.download_bytes = pair.download_bytes.saturating_add(d_rx);
                 pair.count = pair.count.saturating_add(1);
                 recorded_any = true;
+            }
+            if prev_nic_ms.is_some() && (phys_tick_up > 0 || phys_tick_dn > 0) {
+                let hb = guard.file.nic_buckets.entry(hour_epoch).or_default();
+                hb.peak_upload_bps = hb
+                    .peak_upload_bps
+                    .max((phys_tick_up as f64 / nic_dt_secs).round() as u64);
+                hb.peak_download_bps = hb
+                    .peak_download_bps
+                    .max((phys_tick_dn as f64 / nic_dt_secs).round() as u64);
             }
             if recorded_any {
                 guard.file.last_updated_ms = now_ms;
@@ -647,11 +690,16 @@ impl TrafficStatsStore {
         let mut app_agg: HashMap<String, TrafficAppStat> = HashMap::new();
         let mut nic_agg: HashMap<String, CounterPair> = HashMap::new();
 
+        let now_ms = Utc::now().timestamp_millis();
         for w in windows {
             let mut proxy_win_up = 0u64;
             let mut proxy_win_down = 0u64;
+            let mut proxy_peak_up = 0u64;
+            let mut proxy_peak_down = 0u64;
             let mut nic_win_up = 0u64;
             let mut nic_win_down = 0u64;
+            let mut nic_peak_up = 0u64;
+            let mut nic_peak_down = 0u64;
             if w.start_hour_epoch < w.end_hour_epoch {
                 for (&_h, hb) in guard
                     .file
@@ -660,6 +708,8 @@ impl TrafficStatsStore {
                 {
                     proxy_win_up = proxy_win_up.saturating_add(hb.upload_bytes);
                     proxy_win_down = proxy_win_down.saturating_add(hb.download_bytes);
+                    proxy_peak_up = proxy_peak_up.max(hb.peak_upload_bps);
+                    proxy_peak_down = proxy_peak_down.max(hb.peak_download_bps);
                     total_connections = total_connections.saturating_add(hb.connection_count);
 
                     for (k, r) in &hb.rules {
@@ -717,12 +767,16 @@ impl TrafficStatsStore {
                         "all_physical" => {
                             nic_win_up = nic_win_up.saturating_add(nb.upload_bytes);
                             nic_win_down = nic_win_down.saturating_add(nb.download_bytes);
+                            nic_peak_up = nic_peak_up.max(nb.peak_upload_bps);
+                            nic_peak_down = nic_peak_down.max(nb.peak_download_bps);
                         }
                         "all_nics" => {
                             for c in nb.nics.values() {
                                 nic_win_up = nic_win_up.saturating_add(c.upload_bytes);
                                 nic_win_down = nic_win_down.saturating_add(c.download_bytes);
                             }
+                            nic_peak_up = nic_peak_up.max(nb.peak_upload_bps);
+                            nic_peak_down = nic_peak_down.max(nb.peak_download_bps);
                         }
                         specific => {
                             if let Some(c) = nb.nics.get(specific) {
@@ -744,11 +798,26 @@ impl TrafficStatsStore {
             nic_total_download_bytes = nic_total_download_bytes.saturating_add(nic_win_down);
 
             // Physical NIC octets already carry upstream proxy traffic; combined uses max(nic, proxy) to avoid double counting.
-            let (win_up, win_down) = match mode {
-                "nic" => (nic_win_up, nic_win_down),
-                "combined" => (nic_win_up.max(proxy_win_up), nic_win_down.max(proxy_win_down)),
-                _ => (proxy_win_up, proxy_win_down),
+            let (win_up, win_down, win_peak_up, win_peak_down) = match mode {
+                "nic" => (nic_win_up, nic_win_down, nic_peak_up, nic_peak_down),
+                "combined" => (
+                    nic_win_up.max(proxy_win_up),
+                    nic_win_down.max(proxy_win_down),
+                    nic_peak_up.max(proxy_peak_up),
+                    nic_peak_down.max(proxy_peak_down),
+                ),
+                _ => (proxy_win_up, proxy_win_down, proxy_peak_up, proxy_peak_down),
             };
+            let start_ms = w.start_hour_epoch.saturating_mul(3_600_000);
+            let end_ms = w.end_hour_epoch.saturating_mul(3_600_000);
+            let effective_end_ms = if start_ms <= now_ms && now_ms < end_ms {
+                now_ms
+            } else {
+                end_ms
+            };
+            let duration_secs = ((effective_end_ms - start_ms) / 1000).max(1) as u64;
+            let avg_upload_bps = if win_up > 0 { win_up / duration_secs } else { 0 };
+            let avg_download_bps = if win_down > 0 { win_down / duration_secs } else { 0 };
             total_upload_bytes = total_upload_bytes.saturating_add(win_up);
             total_download_bytes = total_download_bytes.saturating_add(win_down);
             bucket_points.push(TrafficBucketPoint {
@@ -757,6 +826,10 @@ impl TrafficStatsStore {
                 end_hour_epoch: w.end_hour_epoch,
                 upload_bytes: win_up,
                 download_bytes: win_down,
+                avg_upload_bps,
+                avg_download_bps,
+                peak_upload_bps: win_peak_up.max(avg_upload_bps),
+                peak_download_bps: win_peak_down.max(avg_download_bps),
             });
         }
 

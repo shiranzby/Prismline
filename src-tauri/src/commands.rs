@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::State;
+use tauri::{Manager, State};
 use uuid::Uuid;
 
 use crate::apps::{
@@ -26,7 +26,7 @@ use crate::fonts::{
     read_custom_font_data_url,
 };
 use crate::mihomo::{
-    check_latest_mihomo_release, close_connection, close_connections_for_process,
+    close_connection, close_connections_for_process,
     fetch_connections_with_totals, fetch_memory_inuse, fetch_proxies, fetch_proxy_providers,
     fetch_rule_providers, flush_fakeip_cache, healthcheck_proxy_provider, scan_geo_assets,
     select_proxy_node, test_group_delay, test_proxy_delay, update_geo_databases,
@@ -38,10 +38,13 @@ use crate::models::{
     DnsHijackReport, EgressAiProbeReport, ExitIpInfo, FontInventory, GeoAssetInfo,
     InstalledAppInfo, LinkAggregationConfig, LinkAggregationSelftestResult,
     LinkAggregationSnapshot, LiveNicTelemetry, LiveTelemetrySnapshot, MatchKind,
-    OverlayMeshConfig, OverlayMeshSnapshot, ProfileMeta, ProfileStore, ProxiesSnapshot,
-    ProxyPoolConfig, ProxyProviderView, RepairSnapshotMeta, RuleProviderView, RunningProcessInfo,
+    NicMetricsSnapshot, OverlayMeshConfig, OverlayMeshSnapshot, ProfileMeta, ProfileStore,
+    ProxiesSnapshot, TailscaleInstallerInfo,
+    ProxyPoolConfig, ProxyProviderView, RepairSnapshotMeta, RouteTarget, RuleProviderView, RunningProcessInfo,
     SixLayerAuditReport, SystemConnectionsSnapshot, TargetLatencyProbe, TelemetrySpeedPoint,
     TrafficBucketWindow, TrafficStatsReport, UserRuleOverride, UwpLoopbackApp, WinDivertStatus,
+    BandwidthSpeedtestReport, LiveTrayMetrics, LocalBackupEntry, LogCacheSummary,
+    MirrorProbeResult, RouteTraceReport, UnifiedUpdateCheckResult, WebDavBackupEntry,
 };
 use crate::net_probes::{
     list_uwp_loopback_exemptions, probe_dns_hijack, probe_target_latency, run_deep_net_probes,
@@ -74,9 +77,9 @@ use crate::wallpaper::{
     read_custom_wallpaper_data_url_in_dir,
 };
 use crate::storage::{
-    app_data_dir, atomic_write_str, ensure_dirs, load_app_rules, load_chains,
+    app_data_dir, atomic_write_str, ensure_dirs, load_app_rules, load_chains, load_custom_nodes,
     load_group_selections, load_profile_store, load_settings, load_snapshots, load_user_rules,
-    runtime_config_path, safe_profile_yaml_path, save_app_rules, save_chains,
+    runtime_config_path, safe_profile_yaml_path, save_app_rules, save_chains, save_custom_nodes,
     save_group_selections, save_profile_store, save_settings, save_user_rules, validate_safe_id,
 };
 use crate::toolbox::{
@@ -88,10 +91,19 @@ use crate::windivert::WinDivertEngine;
 use crate::yaml_engine::{
     build_offline_proxies_snapshot, build_runtime_yaml, build_runtime_yaml_with_extensions,
     build_runtime_yaml_with_overrides, extract_group_order_from_yaml,
-    extract_mux_leg_ports_from_yaml, extract_proxy_servers_from_yaml, inspect_clash_yaml,
+    extract_mux_leg_ports_from_yaml, extract_proxy_servers_from_yaml,
+    inject_custom_nodes_into_yaml, inspect_clash_yaml,
     is_valid_private_lan_target, resolve_app_rule_outbounds, validate_app_rule_inputs,
     validate_chain_topology, validate_rule_token, validate_user_rule_override,
 };
+
+fn apply_custom_nodes_in_dir(
+    base: &Path,
+    raw: Option<&str>,
+) -> Result<Option<String>, String> {
+    let custom_nodes = load_custom_nodes(base);
+    inject_custom_nodes_into_yaml(raw, &custom_nodes)
+}
 
 const MAX_SUBSCRIPTION_BYTES: usize = 16 * 1024 * 1024;
 const TELEMETRY_HISTORY_CAP: usize = 300;
@@ -370,6 +382,9 @@ pub struct AppState {
     pub seen_hit_connections: Mutex<HashSet<String>>,
     pub pending_deep_link: Mutex<Option<String>>,
     pub active_wv2_dir: Mutex<Option<PathBuf>>,
+    pub startup_app_proxy_drift: Mutex<Option<String>>,
+    pub live_tray_metrics: Arc<std::sync::RwLock<LiveTrayMetrics>>,
+    pub latest_audit_report: Mutex<Option<SixLayerAuditReport>>,
 }
 
 fn is_allowed_subscription_url(url: &url::Url, blocked_ports: &[u16]) -> Result<(), String> {
@@ -460,6 +475,9 @@ impl AppState {
             seen_hit_connections: Mutex::new(HashSet::new()),
             pending_deep_link: Mutex::new(None),
             active_wv2_dir: Mutex::new(None),
+            startup_app_proxy_drift: Mutex::new(None),
+            live_tray_metrics: Arc::new(std::sync::RwLock::new(LiveTrayMetrics::default())),
+            latest_audit_report: Mutex::new(None),
         }
     }
 }
@@ -690,14 +708,20 @@ async fn reconcile_and_apply_full_opts_for_profile(
         Some(explicit) => explicit,
         None => store_for_ovr.active_id.as_deref(),
     };
-    let overridden_raw_owned = Some(
-        crate::overrides::apply_active_overrides_to_yaml(
+    let overridden_raw_owned = {
+        let after_ovr = crate::overrides::apply_active_overrides_to_yaml(
             base,
             active_pid_for_ovr,
             raw_yaml.unwrap_or(""),
         )?
-        .0,
-    );
+        .0;
+        let base_opt = if after_ovr.trim().is_empty() {
+            None
+        } else {
+            Some(after_ovr.as_str())
+        };
+        apply_custom_nodes_in_dir(base, base_opt)?
+    };
     let effective_raw_yaml = overridden_raw_owned
         .as_deref()
         .filter(|s| !s.trim().is_empty());
@@ -786,38 +810,24 @@ async fn reconcile_and_apply_full_opts_for_profile(
     Ok(apply_res)
 }
 
-fn sync_launch_at_login(base: &Path, enabled: bool) -> Result<(), String> {
-    if crate::storage::is_isolated_data_dir(base) || !crate::storage::is_live_app_dir(base) {
-        return Err("隔离环境禁止修改开机自启注册表".to_string());
+fn startup_registration_changed(a: &AppSettings, b: &AppSettings) -> bool {
+    if !a.launch_at_login && !b.launch_at_login {
+        return false;
     }
-    #[cfg(target_os = "windows")]
-    {
-        use winreg::enums::HKEY_CURRENT_USER;
-        use winreg::RegKey;
-        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let (run_key, _) = hkcu
-            .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
-            .map_err(|e| format!("打开开机自启注册表失败: {}", e))?;
-        if enabled {
-            let exe = std::env::current_exe()
-                .map_err(|e| format!("获取当前程序路径失败: {}", e))?;
-            let clean = crate::url_scheme::validate_handler_exe_path(&exe)?;
-            let quoted = format!("\"{}\"", clean);
-            run_key
-                .set_value("Prismline", &quoted)
-                .map_err(|e| format!("写入开机自启项失败: {}", e))?;
-        } else if let Err(e) = run_key.delete_value("Prismline") {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("删除开机自启项失败: {}", e));
-            }
-        }
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = enabled;
-        Ok(())
-    }
+    a.launch_at_login != b.launch_at_login
+        || a.launch_at_login_elevated != b.launch_at_login_elevated
+        || a.silent_autostart != b.silent_autostart
+        || a.start_minimized != b.start_minimized
+}
+
+fn sync_launch_at_login(base: &Path, settings: &AppSettings) -> Result<(), String> {
+    crate::startup::apply_startup_registration(
+        base,
+        settings.launch_at_login,
+        settings.launch_at_login_elevated,
+        settings.silent_autostart,
+        settings.start_minimized,
+    )
 }
 
 async fn reconcile_mux_for_apply(
@@ -937,6 +947,33 @@ pub(crate) fn validate_settings_input(settings: &AppSettings) -> Result<(), Stri
     ) {
         return Err(format!("无效应用分流模式: {}", settings.app_split_mode));
     }
+    let reject_reserved_default = |label: &str, name: &str| -> Result<(), String> {
+        let cleaned = validate_rule_token(label, name)?;
+        let upper = cleaned.to_ascii_uppercase();
+        if matches!(upper.as_str(), "DIRECT" | "REJECT" | "GLOBAL") {
+            return Err(format!("{} 不能使用保留出口: {}", label, cleaned));
+        }
+        Ok(())
+    };
+    if !settings.app_default_proxy_group.trim().is_empty() {
+        reject_reserved_default("默认代理组", &settings.app_default_proxy_group)?;
+    }
+    if let Some(ref target) = settings.app_default_proxy_target {
+        match target {
+            RouteTarget::ProxyGroup { group } => {
+                reject_reserved_default("默认代理组", group)?;
+            }
+            RouteTarget::ProxyNode { group, node } => {
+                if !group.trim().is_empty() {
+                    reject_reserved_default("默认节点所属策略组", group)?;
+                }
+                reject_reserved_default("默认锁定节点", node)?;
+            }
+            _ => {
+                return Err("默认代理出口仅支持跟随策略组或锁定具体节点".to_string());
+            }
+        }
+    }
     if settings.direct_bypass_lan_targets.len() > 32 {
         return Err("局域网旁路目标最多允许 32 条".to_string());
     }
@@ -1018,6 +1055,7 @@ fn settings_affect_runtime_yaml(old: &AppSettings, new: &AppSettings) -> bool {
         || old.app_split_enabled != new.app_split_enabled
         || old.app_split_mode != new.app_split_mode
         || old.app_default_proxy_group != new.app_default_proxy_group
+        || old.app_default_proxy_target != new.app_default_proxy_target
         || old.app_tun_integration != new.app_tun_integration
         || old.direct_bypass_lan_targets != new.direct_bypass_lan_targets
         || old.direct_bypass_exclude_gateway != new.direct_bypass_exclude_gateway
@@ -1567,7 +1605,11 @@ async fn save_settings_unlocked(
 
     settings.system_proxy_mode = settings.effective_system_proxy_mode().to_string();
     settings.normalize_engine_mode();
+    settings.normalize_r114_fields();
+    settings.sync_app_default_fields();
+    state.mihomo.set_log_runtime_config(base.to_path_buf(), &settings);
     crate::hotkeys::normalize_hotkey_config(&mut settings.hotkeys);
+    let port_changed = old_settings.mixed_port != settings.mixed_port;
     let was_running = state.mihomo.status(base, &old_settings).running;
     if !path_changed && !settings_affect_runtime_yaml(&old_settings, &settings) {
         settings.advanced.normalize();
@@ -1579,8 +1621,10 @@ async fn save_settings_unlocked(
                 let _ = reconcile_pac_server_in_dir(base, &old_settings, was_running, state).await;
                 return Err(save_err);
             }
-            if crate::storage::is_live_app_dir(base) {
-                if let Err(e) = sync_launch_at_login(base, settings.launch_at_login) {
+            if crate::storage::is_live_app_dir(base) && startup_registration_changed(&old_settings, &settings) {
+                let b_reg = base.to_path_buf();
+                let s_reg = settings.clone();
+                if let Ok(Err(e)) = tokio::task::spawn_blocking(move || sync_launch_at_login(&b_reg, &s_reg)).await {
                     state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
                 }
             }
@@ -1589,8 +1633,10 @@ async fn save_settings_unlocked(
             }
         } else {
             save_settings(base, &settings)?;
-            if crate::storage::is_live_app_dir(base) {
-                if let Err(e) = sync_launch_at_login(base, settings.launch_at_login) {
+            if crate::storage::is_live_app_dir(base) && startup_registration_changed(&old_settings, &settings) {
+                let b_reg = base.to_path_buf();
+                let s_reg = settings.clone();
+                if let Ok(Err(e)) = tokio::task::spawn_blocking(move || sync_launch_at_login(&b_reg, &s_reg)).await {
                     state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
                 }
             }
@@ -1668,8 +1714,50 @@ async fn save_settings_unlocked(
             }
             return Err(save_err);
         }
-        if crate::storage::is_live_app_dir(base) {
-            if let Err(e) = sync_launch_at_login(base, settings.launch_at_login) {
+        if port_changed && !crate::storage::is_isolated_data_dir(base) {
+            let base_sync = base.to_path_buf();
+            let target_port = settings.mixed_port;
+            if let Ok(sync_res) = tokio::task::spawn_blocking(move || {
+                let sync_rules = load_app_rules(&base_sync);
+                let mut sync_env = crate::app_proxy_sync::AppProxySyncEnv::from_system(&sync_rules);
+                sync_env.skip_live_processes = true;
+                sync_env.mock_processes = Some(Vec::new());
+                let res = crate::app_proxy_sync::sync_managed_apps_in_dir(
+                    &base_sync,
+                    &sync_env,
+                    target_port,
+                );
+                let next_drift = if res.updated_count > 0 {
+                    Some(crate::app_proxy_sync::inspect_startup_drift(
+                        &base_sync,
+                        &sync_env,
+                        target_port,
+                    ))
+                } else {
+                    None
+                };
+                (res, next_drift)
+            })
+            .await
+            {
+                let (sync_res, next_drift) = sync_res;
+                if sync_res.updated_count > 0 || sync_res.failed_count > 0 {
+                    state.mihomo.push_log(format!(
+                        "[Prismline] 端口变更自动同步应用代理: 更新 {}，跳过 {}，失败 {}",
+                        sync_res.updated_count, sync_res.skipped_count, sync_res.failed_count
+                    ));
+                }
+                if let Some(drift_val) = next_drift {
+                    if let Ok(mut slot) = state.startup_app_proxy_drift.lock() {
+                        *slot = drift_val;
+                    }
+                }
+            }
+        }
+        if crate::storage::is_live_app_dir(base) && startup_registration_changed(&old_settings, &settings) {
+            let b_reg = base.to_path_buf();
+            let s_reg = settings.clone();
+            if let Ok(Err(e)) = tokio::task::spawn_blocking(move || sync_launch_at_login(&b_reg, &s_reg)).await {
                 state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
             }
         }
@@ -1700,14 +1788,20 @@ async fn save_settings_unlocked(
     let mux_cfg = load_link_aggregation_config(base);
     let overlay_cfg = load_overlay_mesh_config(base);
     let store_for_pre = load_profile_store(base);
-    let pre_raw_owned = Some(
-        crate::overrides::apply_active_overrides_to_yaml(
+    let pre_raw_owned = {
+        let after_ovr = crate::overrides::apply_active_overrides_to_yaml(
             base,
             store_for_pre.active_id.as_deref(),
             raw.as_deref().unwrap_or(""),
         )?
-        .0,
-    );
+        .0;
+        let base_opt = if after_ovr.trim().is_empty() {
+            None
+        } else {
+            Some(after_ovr.as_str())
+        };
+        apply_custom_nodes_in_dir(base, base_opt)?
+    };
     let active_rate_bindings = state.rate_limiter.active_ports_map();
     let synthesized = build_runtime_yaml_with_extensions(
         pre_raw_owned.as_deref().filter(|s| !s.trim().is_empty()),
@@ -1750,7 +1844,7 @@ async fn save_settings_unlocked(
                     let _ = state.overlay_mesh.reconcile(base, &overlay_cfg).await;
                     replay_saved_group_selections(base, &old_settings, state).await;
                 } else {
-                    state.overlay_mesh.stop();
+                    state.overlay_mesh.stop_mode_a_only();
                     state.multipath_mux.stop();
                     state.rate_limiter.stop_all();
                 }
@@ -1804,12 +1898,12 @@ async fn save_settings_unlocked(
                     )
                     .await;
                 } else {
-                    state.overlay_mesh.stop();
+                    state.overlay_mesh.stop_mode_a_only();
                     state.multipath_mux.stop();
                 }
                 replay_saved_group_selections(base, &old_settings, state).await;
             } else {
-                state.overlay_mesh.stop();
+                state.overlay_mesh.stop_mode_a_only();
                 state.multipath_mux.stop();
                 state.rate_limiter.stop_all();
             }
@@ -1841,8 +1935,51 @@ async fn save_settings_unlocked(
             settings.advanced.normalize();
             settings.normalize_pac_fields();
             save_settings(base, &settings)?;
-            if crate::storage::is_live_app_dir(base) {
-                if let Err(e) = sync_launch_at_login(base, settings.launch_at_login) {
+            if port_changed && !crate::storage::is_isolated_data_dir(base) {
+                let base_sync = base.to_path_buf();
+                let target_port = settings.mixed_port;
+                if let Ok(sync_res) = tokio::task::spawn_blocking(move || {
+                    let sync_rules = load_app_rules(&base_sync);
+                    let mut sync_env =
+                        crate::app_proxy_sync::AppProxySyncEnv::from_system(&sync_rules);
+                    sync_env.skip_live_processes = true;
+                    sync_env.mock_processes = Some(Vec::new());
+                    let res = crate::app_proxy_sync::sync_managed_apps_in_dir(
+                        &base_sync,
+                        &sync_env,
+                        target_port,
+                    );
+                    let next_drift = if res.updated_count > 0 {
+                        Some(crate::app_proxy_sync::inspect_startup_drift(
+                            &base_sync,
+                            &sync_env,
+                            target_port,
+                        ))
+                    } else {
+                        None
+                    };
+                    (res, next_drift)
+                })
+                .await
+                {
+                    let (sync_res, next_drift) = sync_res;
+                    if sync_res.updated_count > 0 || sync_res.failed_count > 0 {
+                        state.mihomo.push_log(format!(
+                            "[Prismline] 端口变更自动同步应用代理: 更新 {}，跳过 {}，失败 {}",
+                            sync_res.updated_count, sync_res.skipped_count, sync_res.failed_count
+                        ));
+                    }
+                    if let Some(drift_val) = next_drift {
+                        if let Ok(mut slot) = state.startup_app_proxy_drift.lock() {
+                            *slot = drift_val;
+                        }
+                    }
+                }
+            }
+            if crate::storage::is_live_app_dir(base) && startup_registration_changed(&old_settings, &settings) {
+                let b_reg = base.to_path_buf();
+                let s_reg = settings.clone();
+                if let Ok(Err(e)) = tokio::task::spawn_blocking(move || sync_launch_at_login(&b_reg, &s_reg)).await {
                     state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
                 }
             }
@@ -1870,12 +2007,12 @@ async fn save_settings_unlocked(
                     )
                     .await;
                 } else {
-                    state.overlay_mesh.stop();
+                    state.overlay_mesh.stop_mode_a_only();
                     state.multipath_mux.stop();
                 }
                 replay_saved_group_selections(base, &old_settings, state).await;
             } else {
-                state.overlay_mesh.stop();
+                state.overlay_mesh.stop_mode_a_only();
                 state.multipath_mux.stop();
                 state.rate_limiter.stop_all();
             }
@@ -1960,6 +2097,7 @@ pub async fn save_settings_cmd(
     state: State<'_, AppState>,
 ) -> Result<AppSettings, String> {
     let base = app_data_dir();
+    let prev_port = load_settings(&base).mixed_port;
     let res = save_settings_in_dir(&base, settings, &state).await;
     if let Ok(ref saved) = res {
         let latest = load_settings(&base);
@@ -1971,9 +2109,23 @@ pub async fn save_settings_cmd(
         let _ = app.run_on_main_thread(move || {
             let cur = load_settings(&base_cl);
             crate::reconcile_floating_widget_window(&h2, &cur, &base_cl);
+            crate::branding::apply_branding_runtime(&h2, &cur, &base_cl);
+            let m = h2
+                .state::<AppState>()
+                .live_tray_metrics
+                .read()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            crate::tray_status_icon::reconcile_status_tray(&h2, &cur, &m);
         });
         let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "settings-saved");
-        let _ = saved;
+        if saved.mixed_port != prev_port {
+            let _ = tauri::Emitter::emit(
+                &app,
+                "prismline://app-proxy-sync-updated",
+                "port-changed",
+            );
+        }
     }
     crate::tray::refresh_tray(&app);
     res
@@ -2253,11 +2405,15 @@ pub async fn simulate_rule_match_cmd(
         let pool_cfg = load_proxy_pool(&base);
         let mux_cfg = load_link_aggregation_config(&base);
         let overlay_cfg = load_overlay_mesh_config(&base);
-        let eff = if overridden.trim().is_empty() {
-            None
-        } else {
-            Some(overridden.as_str())
-        };
+        let eff_owned = apply_custom_nodes_in_dir(
+            &base,
+            if overridden.trim().is_empty() {
+                None
+            } else {
+                Some(overridden.as_str())
+            },
+        )?;
+        let eff = eff_owned.as_deref();
         let built = build_runtime_yaml_with_extensions(
             eff,
             &settings,
@@ -2320,21 +2476,20 @@ pub async fn download_and_verify_mihomo_cmd(
 ) -> Result<String, String> {
     let base = app_data_dir();
     let initial_settings = load_settings(&base);
-    let proxy_port = if use_proxy {
-        Some(initial_settings.mixed_port)
-    } else {
-        None
-    };
+    let core_running = state.mihomo.status(&base, &initial_settings).running;
+    let prefer_proxy = if use_proxy { Some(true) } else { None };
 
     // Stage, verify authoritative SHA256, inspect ZIP, and run PE/-v/-t smoke checks
     // BEFORE stopping the live core (keeps `use_proxy` alive and avoids downtime on failure).
-    let staged = crate::mihomo::stage_and_verify_mihomo(
+    let staged = crate::mihomo::stage_and_verify_mihomo_with_settings(
         &base,
         &download_url,
         &asset_name,
         expected_sha256.as_deref(),
         checksum_url.as_deref(),
-        proxy_port,
+        &initial_settings,
+        core_running,
+        prefer_proxy,
     )
     .await?;
 
@@ -2372,11 +2527,21 @@ pub async fn download_and_verify_mihomo_cmd(
 }
 
 #[tauri::command]
-pub async fn check_app_release_cmd(use_proxy: bool) -> Result<CoreReleaseCheck, String> {
+pub async fn check_app_release_cmd(
+    use_proxy: bool,
+    state: State<'_, AppState>,
+) -> Result<CoreReleaseCheck, String> {
     let base = app_data_dir();
     let settings = load_settings(&base);
-    let proxy_port = if use_proxy { Some(settings.mixed_port) } else { None };
-    crate::mihomo::check_latest_app_release(env!("CARGO_PKG_VERSION"), proxy_port).await
+    let core_running = state.mihomo.status(&base, &settings).running;
+    let prefer_proxy = if use_proxy { Some(true) } else { None };
+    crate::mihomo::check_latest_app_release_with_settings(
+        env!("CARGO_PKG_VERSION"),
+        &settings,
+        core_running,
+        prefer_proxy,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -3144,6 +3309,138 @@ pub fn list_app_rules_cmd() -> Vec<AppProxyRule> {
     load_app_rules(&base)
 }
 
+async fn fetch_active_connections_best_effort(
+    base: &Path,
+    settings: &AppSettings,
+    state: &AppState,
+) -> Vec<ConnectionItem> {
+    if !state.mihomo.status(base, settings).running {
+        return Vec::new();
+    }
+    let _poll_guard = state.conn_poll_lock.lock().await;
+    match poll_and_reconcile_core_connections_unlocked(base, settings, state).await {
+        Ok(snap) => snap.items,
+        Err(_) => Vec::new(),
+    }
+}
+
+#[tauri::command]
+pub async fn get_app_proxy_sync_snapshot_cmd(
+    state: State<'_, AppState>,
+) -> Result<crate::models::AppProxySyncSnapshot, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let active_connections = fetch_active_connections_best_effort(&base, &settings, &state).await;
+    let startup_drift = state
+        .startup_app_proxy_drift
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let target_port = settings.mixed_port;
+    tokio::task::spawn_blocking(move || {
+        let rules = load_app_rules(&base);
+        let env = crate::app_proxy_sync::AppProxySyncEnv::from_system(&rules);
+        crate::app_proxy_sync::build_snapshot_in_dir(
+            &base,
+            &env,
+            target_port,
+            &active_connections,
+            startup_drift,
+            None,
+        )
+    })
+    .await
+    .map_err(|e| format!("读取应用代理同步状态失败: {}", e))
+}
+
+#[tauri::command]
+pub async fn set_app_proxy_sync_managed_cmd(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    auto_sync_on_port_change: Option<bool>,
+    app_id: Option<String>,
+    app_managed: Option<bool>,
+    entry_id: Option<String>,
+    entry_managed: Option<bool>,
+) -> Result<crate::models::AppProxySyncSnapshot, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let active_connections = fetch_active_connections_best_effort(&base, &settings, &state).await;
+    let startup_drift = state
+        .startup_app_proxy_drift
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let target_port = settings.mixed_port;
+    let snap = tokio::task::spawn_blocking(move || -> Result<crate::models::AppProxySyncSnapshot, String> {
+        crate::app_proxy_sync::set_managed_in_dir(
+            &base,
+            auto_sync_on_port_change,
+            app_id.as_deref(),
+            app_managed,
+            entry_id.as_deref(),
+            entry_managed,
+        )?;
+        let rules = load_app_rules(&base);
+        let env = crate::app_proxy_sync::AppProxySyncEnv::from_system(&rules);
+        Ok(crate::app_proxy_sync::build_snapshot_in_dir(
+            &base,
+            &env,
+            target_port,
+            &active_connections,
+            startup_drift,
+            None,
+        ))
+    })
+    .await
+    .map_err(|e| format!("更新应用代理托管状态异常: {}", e))??;
+    let _ = tauri::Emitter::emit(&app, "prismline://app-proxy-sync-updated", "managed-changed");
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn sync_app_proxy_configs_cmd(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    app_id: Option<String>,
+) -> Result<crate::models::AppProxySyncRunResult, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let active_connections = fetch_active_connections_best_effort(&base, &settings, &state).await;
+    let target_port = settings.mixed_port;
+    let (res, next_drift) = tokio::task::spawn_blocking(move || {
+        let rules = load_app_rules(&base);
+        let env = crate::app_proxy_sync::AppProxySyncEnv::from_system(&rules);
+        let run = crate::app_proxy_sync::sync_apps_in_dir(
+            &base,
+            &env,
+            target_port,
+            app_id.as_deref(),
+            false,
+            &active_connections,
+            None,
+        );
+        let drift = crate::app_proxy_sync::inspect_startup_drift(&base, &env, target_port);
+        (run, drift)
+    })
+    .await
+    .map_err(|e| format!("同步应用代理配置任务异常: {}", e))?;
+    if let Ok(mut slot) = state.startup_app_proxy_drift.lock() {
+        *slot = next_drift.clone();
+    }
+    if res.updated_count > 0 || res.failed_count > 0 {
+        state.mihomo.push_log(format!(
+            "[Prismline] 应用代理配置同步完成: 更新 {}，跳过 {}，失败 {}",
+            res.updated_count, res.skipped_count, res.failed_count
+        ));
+    }
+    let _ = tauri::Emitter::emit(&app, "prismline://app-proxy-sync-updated", "manual-sync");
+    let mut final_res = res;
+    final_res.snapshot.startup_drift_detected = next_drift.is_some();
+    final_res.snapshot.startup_drift_summary = next_drift;
+    Ok(final_res)
+}
+
 pub async fn save_app_rule_in_dir(
     base: &Path,
     mut rule: AppProxyRule,
@@ -3491,7 +3788,7 @@ async fn start_core_unlocked(base: &Path, state: &AppState) -> Result<CoreStatus
         }
     };
     if let Err(e) = state.mihomo.start_async(base, &settings).await {
-        state.overlay_mesh.stop();
+        state.overlay_mesh.stop_mode_a_only();
         state.multipath_mux.stop();
         state.rate_limiter.stop_all();
         let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, false);
@@ -3543,7 +3840,7 @@ async fn stop_core_unlocked(base: &Path, state: &AppState) -> Result<CoreStatus,
     let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, false);
     state.pac_server.stop();
     state.traffic_stats.reset_cursors();
-    state.overlay_mesh.stop();
+    state.overlay_mesh.stop_mode_a_only();
     state.multipath_mux.stop();
     state.rate_limiter.stop_all();
     state.mihomo.stop()?;
@@ -3578,10 +3875,13 @@ pub async fn get_proxies_snapshot_in_dir(
         let chains = load_chains(base);
         let rules = load_app_rules(base);
         let mut snap = if let Some(raw) = active_raw_yaml(base, &store) {
-            build_offline_proxies_snapshot(&raw, &settings, &chains, &rules)?
+            let eff = apply_custom_nodes_in_dir(base, Some(&raw))?.unwrap_or(raw);
+            build_offline_proxies_snapshot(&eff, &settings, &chains, &rules)?
         } else if let Ok(rt) = fs::read_to_string(runtime_config_path(base)) {
             if !rt.trim().is_empty() {
                 build_offline_proxies_snapshot(&rt, &settings, &chains, &rules)?
+            } else if let Some(eff) = apply_custom_nodes_in_dir(base, None)? {
+                build_offline_proxies_snapshot(&eff, &settings, &chains, &rules)?
             } else {
                 return Ok(ProxiesSnapshot {
                     groups: Vec::new(),
@@ -3589,6 +3889,8 @@ pub async fn get_proxies_snapshot_in_dir(
                     core_running: false,
                 });
             }
+        } else if let Some(eff) = apply_custom_nodes_in_dir(base, None)? {
+            build_offline_proxies_snapshot(&eff, &settings, &chains, &rules)?
         } else {
             return Ok(ProxiesSnapshot {
                 groups: Vec::new(),
@@ -3701,7 +4003,8 @@ pub async fn select_proxy_in_dir(
                 .ok()
                 .filter(|s| !s.trim().is_empty())
         });
-        let Some(raw) = raw_opt else {
+        let raw_eff = apply_custom_nodes_in_dir(base, raw_opt.as_deref())?;
+        let Some(raw) = raw_eff else {
             return Err("尚未激活订阅配置，无法保存策略选择".to_string());
         };
         let snap = build_offline_proxies_snapshot(&raw, &settings, &chains, &rules)?;
@@ -3981,7 +4284,8 @@ pub async fn test_group_delay_in_dir(
         );
         return Ok(res);
     }
-    let (_, raw_yaml) = load_active_yaml_for_probe(base)?;
+    let (_, raw_yaml_base) = load_active_yaml_for_probe(base)?;
+    let raw_yaml = apply_custom_nodes_in_dir(base, Some(&raw_yaml_base))?.unwrap_or(raw_yaml_base);
     let chains = load_chains(base);
     let rules = load_app_rules(base);
     let offline_members = build_offline_proxies_snapshot(&raw_yaml, &settings, &chains, &rules)
@@ -4208,12 +4512,210 @@ pub fn set_windivert_running_cmd(
 }
 
 #[tauri::command]
-pub async fn run_six_layer_audit_cmd() -> Result<SixLayerAuditReport, String> {
+pub async fn run_six_layer_audit_cmd(
+    state: State<'_, AppState>,
+) -> Result<SixLayerAuditReport, String> {
     let base = app_data_dir();
     let settings = load_settings(&base);
-    tokio::task::spawn_blocking(move || run_six_layer_audit_in_dir(&base, &settings))
+    let report = tokio::task::spawn_blocking(move || run_six_layer_audit_in_dir(&base, &settings))
         .await
-        .map_err(|e| format!("网络基线体检任务失败: {}", e))
+        .map_err(|e| format!("网络基线体检任务失败: {}", e))?;
+    if let Ok(mut guard) = state.latest_audit_report.lock() {
+        *guard = Some(report.clone());
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+pub fn get_latest_six_layer_audit_cmd(
+    state: State<'_, AppState>,
+) -> Option<SixLayerAuditReport> {
+    state
+        .latest_audit_report
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
+#[tauri::command]
+pub async fn set_overlay_autostart_cmd(
+    target: String,
+    network_id: Option<String>,
+    enabled: bool,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<OverlayMeshSnapshot, String> {
+    let base = app_data_dir();
+    let _tx = state.tx_lock.lock().await;
+    let mut cfg = load_overlay_mesh_config(&base);
+    let mode = target.trim().to_ascii_lowercase();
+    match mode.as_str() {
+        "network" => {
+            let id = network_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "缺少网络实例 ID".to_string())?;
+            let Some(net) = cfg.easytier_networks.iter_mut().find(|n| n.id == id) else {
+                return Err("未找到指定的 EasyTier 网络配置".to_string());
+            };
+            net.auto_start = enabled;
+        }
+        "config_server" => {
+            cfg.easytier_config_server_enabled = enabled;
+        }
+        "managed_easytier" => {
+            cfg.managed_easytier_enabled = enabled;
+            if enabled {
+                cfg.enabled = true;
+                cfg.easytier_coexist_enabled = Some(true);
+                cfg.mode = "single_tun_userspace".to_string();
+            }
+        }
+        "tailscale" => {
+            cfg.tailscale_auto_start = enabled;
+        }
+        _ => {
+            return Err(format!("不支持的自启目标: {}", target));
+        }
+    }
+    cfg.normalize();
+    if mode == "managed_easytier" {
+        let snap = save_overlay_mesh_config_unlocked(&base, cfg, &state).await?;
+        crate::tray::refresh_tray(&app);
+        let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "easytier-updated");
+        return Ok(snap);
+    }
+    let _saved = save_overlay_mesh_config(&base, cfg)?;
+    let mgr = Arc::clone(&state.overlay_mesh);
+    let base_snap = base.clone();
+    let snap = tokio::task::spawn_blocking(move || mgr.snapshot(&base_snap))
+        .await
+        .map_err(|e| format!("读取异地组网状态失败: {}", e))?;
+    crate::tray::refresh_tray(&app);
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "easytier-updated");
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn get_startup_privilege_snapshot_cmd(
+    state: State<'_, AppState>,
+) -> Result<crate::models::StartupPrivilegeSnapshot, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let overlay_cfg = load_overlay_mesh_config(&base);
+    let svc_status = crate::service_client::get_service_status(&base).await;
+    let latest_audit_at = state
+        .latest_audit_report
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|r| r.checked_at.clone()));
+    let running_ids = state.overlay_mesh.easytier_runtime.running_instance_ids();
+    tokio::task::spawn_blocking(move || {
+        crate::startup::build_startup_privilege_snapshot(
+            &base,
+            &settings,
+            &overlay_cfg,
+            &svc_status,
+            latest_audit_at,
+            &running_ids,
+        )
+    })
+    .await
+    .map_err(|e| format!("读取启动与权限状态失败: {}", e))
+}
+
+#[tauri::command]
+pub async fn reconcile_startup_registration_cmd(
+    state: State<'_, AppState>,
+) -> Result<crate::models::StartupPrivilegeSnapshot, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let base_reg = base.clone();
+    let settings_reg = settings.clone();
+    tokio::task::spawn_blocking(move || sync_launch_at_login(&base_reg, &settings_reg))
+        .await
+        .map_err(|e| format!("同步开机自启任务异常: {}", e))??;
+    get_startup_privilege_snapshot_cmd(state).await
+}
+
+#[tauri::command]
+pub async fn restart_as_admin_cmd(app: tauri::AppHandle) -> Result<(), String> {
+    if crate::startup::is_process_elevated() {
+        return Ok(());
+    }
+    let res = tokio::task::spawn_blocking(crate::startup::spawn_relaunch_as_admin)
+        .await
+        .map_err(|e| format!("提权重启任务异常: {}", e))?;
+    res?;
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+        app_clone.exit(0);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn apply_first_launch_privilege_setup_cmd(
+    app: tauri::AppHandle,
+    launch_at_login: bool,
+    launch_at_login_elevated: bool,
+    silent_autostart: bool,
+    close_to_tray: bool,
+    relaunch_as_admin: bool,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, String> {
+    let base = app_data_dir();
+    let old_settings = load_settings(&base);
+    let mut next_settings = old_settings.clone();
+    next_settings.launch_at_login = launch_at_login;
+    next_settings.launch_at_login_elevated = launch_at_login_elevated;
+    next_settings.silent_autostart = silent_autostart;
+    next_settings.close_to_tray = close_to_tray;
+    next_settings.advanced.privilege_prompt_dismissed = true;
+
+    let currently_elevated = crate::startup::is_process_elevated();
+    if relaunch_as_admin && !currently_elevated {
+        if !crate::storage::is_live_app_dir(&base) || crate::storage::is_isolated_data_dir(&base) {
+            return Err("隔离环境禁止执行管理员提权重启".to_string());
+        }
+        save_settings(&base, &next_settings)?;
+        let launch_res = tokio::task::spawn_blocking(|| {
+            crate::startup::spawn_relaunch_as_admin_with_options(true)
+        })
+        .await
+        .map_err(|e| format!("提权重启任务异常: {}", e))
+        .and_then(|r| r);
+        if let Err(err) = launch_res {
+            let _ = save_settings(&base, &old_settings);
+            return Err(err);
+        }
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+            app_clone.exit(0);
+        });
+        return Ok(next_settings);
+    }
+
+    if !currently_elevated {
+        next_settings.launch_at_login_elevated = false;
+    }
+    save_settings(&base, &next_settings)?;
+    if crate::storage::is_live_app_dir(&base) && !crate::storage::is_isolated_data_dir(&base) {
+        let base_reg = base.clone();
+        let settings_reg = next_settings.clone();
+        let reg_res = tokio::task::spawn_blocking(move || sync_launch_at_login(&base_reg, &settings_reg))
+            .await
+            .map_err(|e| format!("同步开机自启任务异常: {}", e))
+            .and_then(|r| r);
+        if let Err(err) = reg_res {
+            state.mihomo.push_log(format!("[Prismline] 首次引导同步开机自启失败: {}", err));
+            return Err(err);
+        }
+    }
+    Ok(next_settings)
 }
 
 #[tauri::command]
@@ -4660,14 +5162,15 @@ pub async fn check_mihomo_update_cmd(
     let base = app_data_dir();
     let settings = load_settings(&base);
     let st = state.mihomo.status(&base, &settings);
-    let proxy_port = if use_proxy && st.running {
-        Some(settings.mixed_port)
-    } else if use_proxy {
-        return Err("内核未运行，无法通过本地代理检查更新，请关闭「走代理检查」".to_string());
-    } else {
-        None
-    };
-    check_latest_mihomo_release(st.version, &channel, proxy_port).await
+    let prefer_proxy = if use_proxy { Some(true) } else { None };
+    crate::mihomo::check_latest_mihomo_release_with_settings(
+        st.version,
+        &channel,
+        &settings,
+        st.running,
+        prefer_proxy,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -4687,7 +5190,8 @@ pub fn open_data_dir_cmd() -> Result<String, String> {
 #[tauri::command]
 pub fn get_app_logs_cmd() -> Vec<String> {
     let base = app_data_dir();
-    read_app_logs_in_dir(&base, 1000)
+    let max_lines = load_settings(&base).log_max_lines.clamp(100, 50_000);
+    read_app_logs_in_dir(&base, max_lines)
 }
 
 const MAX_DEEP_LINK_LEN: usize = 4096;
@@ -4970,7 +5474,7 @@ async fn rollback_restored_backup(
         match apply_current_state_opts_unlocked(base, state, was_running).await {
             Ok(res) => Some(res),
             Err(e) => {
-                state.overlay_mesh.stop();
+                state.overlay_mesh.stop_mode_a_only();
                 state.multipath_mux.stop();
                 state.rate_limiter.stop_all();
                 notes.push(format!("回滚应用运行时配置失败: {}", e));
@@ -4978,7 +5482,7 @@ async fn rollback_restored_backup(
             }
         }
     } else {
-        state.overlay_mesh.stop();
+        state.overlay_mesh.stop_mode_a_only();
         state.multipath_mux.stop();
         state.rate_limiter.stop_all();
         None
@@ -5005,7 +5509,7 @@ async fn rollback_restored_backup(
                     replay_saved_group_selections(base, old_settings, state).await;
                 }
                 Err(e) => {
-                    state.overlay_mesh.stop();
+                    state.overlay_mesh.stop_mode_a_only();
                     state.multipath_mux.stop();
                     state.rate_limiter.stop_all();
                     notes.push(format!("恢复旧内核运行失败: {}", e));
@@ -5024,13 +5528,13 @@ async fn rollback_restored_backup(
             let ov_cfg = load_overlay_mesh_config(base);
             let _ = state.overlay_mesh.reconcile(base, &ov_cfg).await;
         } else {
-            state.overlay_mesh.stop();
+            state.overlay_mesh.stop_mode_a_only();
         }
     }
     if restored_disk_ok {
         reconcile_pac_and_sysproxy_in_dir(base, old_settings, running_now, state).await;
         if crate::storage::is_live_app_dir(base) {
-            if let Err(e) = sync_launch_at_login(base, old_settings.launch_at_login) {
+            if let Err(e) = sync_launch_at_login(base, old_settings) {
                 state.mihomo.push_log(format!("[Prismline] 回滚开机自启失败: {}", e));
             }
         }
@@ -5063,7 +5567,7 @@ pub async fn restore_backup_with_rollback_in_dir(
         && (old_settings.controller_port != restored.controller_port
             || old_settings.controller_secret != restored.controller_secret)
     {
-        state.overlay_mesh.stop();
+        state.overlay_mesh.stop_mode_a_only();
         state.multipath_mux.stop();
         state.rate_limiter.stop_all();
         if let Err(e) = state.mihomo.stop() {
@@ -5088,7 +5592,7 @@ pub async fn restore_backup_with_rollback_in_dir(
             }
         };
         if let Err(e) = state.mihomo.start_async(base, &restored).await {
-            state.overlay_mesh.stop();
+            state.overlay_mesh.stop_mode_a_only();
             state.multipath_mux.stop();
             state.rate_limiter.stop_all();
             return Err(
@@ -5123,7 +5627,7 @@ pub async fn restore_backup_with_rollback_in_dir(
             let ov_cfg = load_overlay_mesh_config(base);
             let _ = state.overlay_mesh.reconcile(base, &ov_cfg).await;
         } else {
-            state.overlay_mesh.stop();
+            state.overlay_mesh.stop_mode_a_only();
         }
         reconcile_pac_and_sysproxy_in_dir(base, &restored, running, state).await;
     }
@@ -5132,8 +5636,8 @@ pub async fn restore_backup_with_rollback_in_dir(
         let keep_ids: HashSet<String> = nm.targets.iter().map(|t| t.id.clone()).collect();
         state.node_monitor.prune_removed_targets(&keep_ids);
     }
-    if crate::storage::is_live_app_dir(base) {
-        if let Err(e) = sync_launch_at_login(base, restored.launch_at_login) {
+    if crate::storage::is_live_app_dir(base) && startup_registration_changed(&old_settings, &restored) {
+        if let Err(e) = sync_launch_at_login(base, &restored) {
             state.mihomo.push_log(format!("[Prismline] 恢复开机自启失败: {}", e));
         }
     }
@@ -5386,12 +5890,12 @@ pub async fn start_proxy_pool_engine_in_dir(
                         }
                         replay_saved_group_selections(base, &prev_settings, state).await;
                     } else {
-                        state.overlay_mesh.stop();
+                        state.overlay_mesh.stop_mode_a_only();
                         state.multipath_mux.stop();
                         state.rate_limiter.stop_all();
                     }
                 } else {
-                    state.overlay_mesh.stop();
+                    state.overlay_mesh.stop_mode_a_only();
                     state.multipath_mux.stop();
                     state.rate_limiter.stop_all();
                 }
@@ -5710,10 +6214,20 @@ pub fn get_node_monitor_snapshot_cmd(state: State<'_, AppState>) -> NodeMonitorS
 
 pub fn save_node_monitor_config_in_dir(
     base: &Path,
-    config: NodeMonitorConfig,
+    mut config: NodeMonitorConfig,
     state: &AppState,
 ) -> Result<NodeMonitorSnapshot, String> {
-    for t in &config.targets {
+    // Restore stored raw URIs when the UI submits the redacted "***" sentinel.
+    let prev_cfg = load_node_monitor_config(base);
+    for t in &mut config.targets {
+        if let Some(prev) = prev_cfg.targets.iter().find(|p| p.id == t.id) {
+            if t.proxy_uri.as_deref() == Some("***") {
+                t.proxy_uri = prev.proxy_uri.clone();
+            }
+            if t.first_hop_uri.as_deref() == Some("***") {
+                t.first_hop_uri = prev.first_hop_uri.clone();
+            }
+        }
         if t.kind.trim().eq_ignore_ascii_case("vps") {
             let host = t
                 .vps_host
@@ -5722,6 +6236,19 @@ pub fn save_node_monitor_config_in_dir(
             validate_vps_host(host).map_err(|e| format!("VPS「{}」地址无效：{}", t.name, e))?;
             if t.vps_port.unwrap_or(0) == 0 {
                 return Err(format!("VPS「{}」端口必须为 1–65535", t.name));
+            }
+        } else if t.kind.trim().eq_ignore_ascii_case("proxy_uri") {
+            let uri = t
+                .proxy_uri
+                .as_deref()
+                .ok_or_else(|| format!("代理 URI 目标「{}」缺少 URI", t.name))?;
+            crate::proxy_uri::parse_proxy_uri(uri)
+                .map_err(|e| format!("代理 URI 目标「{}」无效：{}", t.name, e))?;
+        }
+        if let Some(ref furi) = t.first_hop_uri {
+            if !furi.trim().is_empty() {
+                crate::proxy_uri::parse_proxy_uri(furi)
+                    .map_err(|e| format!("目标「{}」首跳 URI 无效：{}", t.name, e))?;
             }
         }
     }
@@ -5986,7 +6513,7 @@ async fn save_overlay_mesh_config_unlocked(
         }
         let _ = reconcile_pac_server_in_dir(base, &settings, true, state).await;
     } else {
-        state.overlay_mesh.stop();
+        state.overlay_mesh.stop_mode_a_only();
     }
 
     let mgr = Arc::clone(&state.overlay_mesh);
@@ -6009,9 +6536,13 @@ pub async fn save_overlay_mesh_config_in_dir(
 pub async fn save_overlay_mesh_config_cmd(
     config: OverlayMeshConfig,
     state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<OverlayMeshSnapshot, String> {
     let base = app_data_dir();
-    save_overlay_mesh_config_in_dir(&base, config, &state).await
+    let res = save_overlay_mesh_config_in_dir(&base, config, &state).await?;
+    crate::tray::refresh_tray(&app);
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "easytier-updated");
+    Ok(res)
 }
 
 #[tauri::command]
@@ -6035,7 +6566,7 @@ pub async fn set_managed_easytier_running_cmd(
 pub async fn ping_overlay_peer_cmd(host: String, port: Option<u16>) -> Result<u64, String> {
     let base = app_data_dir();
     let cfg = load_overlay_mesh_config(&base);
-    ping_overlay_peer(&host, port.unwrap_or(80), &cfg).await
+    ping_overlay_peer(&host, port, &cfg).await
 }
 
 #[tauri::command]
@@ -6058,6 +6589,7 @@ pub fn preview_overlay_yaml_rules_cmd(
 pub async fn start_easytier_instance_cmd(
     network_id: String,
     state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<OverlayMeshSnapshot, String> {
     let base = app_data_dir();
     let cfg = load_overlay_mesh_config(&base);
@@ -6071,7 +6603,7 @@ pub async fn start_easytier_instance_cmd(
         .ok_or_else(|| {
             "未检测到 easytier-core.exe，请先点击「下载内核」或在配置中指定路径".to_string()
         })?;
-    state
+    if let Err(e) = state
         .overlay_mesh
         .easytier_runtime
         .start_instance(
@@ -6081,17 +6613,28 @@ pub async fn start_easytier_instance_cmd(
             &cfg.easytier_run_mode,
             &cfg.easytier_log_level,
         )
-        .await?;
-    let mgr = Arc::clone(&state.overlay_mesh);
-    tokio::task::spawn_blocking(move || mgr.snapshot(&base))
         .await
-        .map_err(|e| format!("读取 EasyTier 状态失败: {}", e))
+    {
+        state
+            .overlay_mesh
+            .easytier_runtime
+            .record_start_error(&profile.id, e.clone());
+        return Err(e);
+    }
+    let mgr = Arc::clone(&state.overlay_mesh);
+    let snap = tokio::task::spawn_blocking(move || mgr.snapshot(&base))
+        .await
+        .map_err(|e| format!("读取 EasyTier 状态失败: {}", e))?;
+    crate::tray::refresh_tray(&app);
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "easytier-updated");
+    Ok(snap)
 }
 
 #[tauri::command]
 pub async fn stop_easytier_instance_cmd(
     network_id: String,
     state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<OverlayMeshSnapshot, String> {
     let base = app_data_dir();
     state
@@ -6100,15 +6643,19 @@ pub async fn stop_easytier_instance_cmd(
         .stop_instance(network_id.trim())
         .await?;
     let mgr = Arc::clone(&state.overlay_mesh);
-    tokio::task::spawn_blocking(move || mgr.snapshot(&base))
+    let snap = tokio::task::spawn_blocking(move || mgr.snapshot(&base))
         .await
-        .map_err(|e| format!("读取 EasyTier 状态失败: {}", e))
+        .map_err(|e| format!("读取 EasyTier 状态失败: {}", e))?;
+    crate::tray::refresh_tray(&app);
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "easytier-updated");
+    Ok(snap)
 }
 
 #[tauri::command]
 pub async fn start_easytier_config_server_cmd(
     server_url: String,
     state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<OverlayMeshSnapshot, String> {
     let base = app_data_dir();
     let mut cfg = load_overlay_mesh_config(&base);
@@ -6119,16 +6666,29 @@ pub async fn start_easytier_config_server_cmd(
     if norm_opt.is_some() {
         let bin = crate::overlay_mesh::discover_easytier_binary(&base, &saved.easytier_binary_path)
             .ok_or_else(|| "未检测到 easytier-core.exe，请先下载内核或指定路径".to_string())?;
+        let cfg_dir_buf = if saved.easytier_config_dir.trim().is_empty() {
+            base.join("easytier").join("config.d")
+        } else {
+            std::path::PathBuf::from(saved.easytier_config_dir.trim())
+        };
+        let log_dir_buf = if saved.easytier_log_dir.trim().is_empty() {
+            base.join("easytier").join("logs")
+        } else {
+            std::path::PathBuf::from(saved.easytier_log_dir.trim())
+        };
         state
             .overlay_mesh
             .easytier_runtime
-            .start_config_server(
+            .start_config_server_with_opts(
                 &base,
                 &saved.easytier_config_server,
                 &saved.easytier_machine_id,
                 &bin,
                 &saved.easytier_run_mode,
                 &saved.easytier_log_level,
+                Some(saved.easytier_rpc_portal.as_str()),
+                Some(cfg_dir_buf.as_path()),
+                Some(log_dir_buf.as_path()),
             )
             .await?;
     } else {
@@ -6139,14 +6699,18 @@ pub async fn start_easytier_config_server_cmd(
             .await?;
     }
     let mgr = Arc::clone(&state.overlay_mesh);
-    tokio::task::spawn_blocking(move || mgr.snapshot(&base))
+    let snap = tokio::task::spawn_blocking(move || mgr.snapshot(&base))
         .await
-        .map_err(|e| format!("读取 EasyTier 状态失败: {}", e))
+        .map_err(|e| format!("读取 EasyTier 状态失败: {}", e))?;
+    crate::tray::refresh_tray(&app);
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "easytier-updated");
+    Ok(snap)
 }
 
 #[tauri::command]
 pub async fn stop_easytier_config_server_cmd(
     state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<OverlayMeshSnapshot, String> {
     let base = app_data_dir();
     let mut cfg = load_overlay_mesh_config(&base);
@@ -6158,9 +6722,12 @@ pub async fn stop_easytier_config_server_cmd(
         .stop_config_server()
         .await?;
     let mgr = Arc::clone(&state.overlay_mesh);
-    tokio::task::spawn_blocking(move || mgr.snapshot(&base))
+    let snap = tokio::task::spawn_blocking(move || mgr.snapshot(&base))
         .await
-        .map_err(|e| format!("读取 EasyTier 状态失败: {}", e))
+        .map_err(|e| format!("读取 EasyTier 状态失败: {}", e))?;
+    crate::tray::refresh_tray(&app);
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "easytier-updated");
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -6178,7 +6745,37 @@ pub async fn get_easytier_vpn_portal_cmd(
     )
     .ok_or_else(|| "未找到 easytier-cli.exe，无法查询 VPN 门户状态".to_string())?;
     let rpc_port = if network_id.trim() == "__external__" {
-        crate::easytier::DEFAULT_EASYTIER_RPC_PORT
+        let configured_port = cfg
+            .easytier_rpc_portal
+            .rsplit(':')
+            .next()
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|p| *p >= 1024);
+        let mut candidates = Vec::new();
+        if let Some(p) = configured_port {
+            candidates.push(p);
+        }
+        for p in [
+            crate::easytier::ALT_EASYTIER_RPC_PORT,
+            crate::easytier::DEFAULT_EASYTIER_RPC_PORT,
+        ] {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+        let mut picked = candidates[0];
+        for p in candidates {
+            if std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], p)),
+                std::time::Duration::from_millis(250),
+            )
+            .is_ok()
+            {
+                picked = p;
+                break;
+            }
+        }
+        picked
     } else {
         state
             .overlay_mesh
@@ -6214,6 +6811,7 @@ pub fn parse_easytier_import_cmd(
 #[tauri::command]
 pub async fn check_easytier_release_cmd(
     use_proxy: Option<bool>,
+    state: State<'_, AppState>,
 ) -> Result<crate::models::EasyTierReleaseInfo, String> {
     let base = app_data_dir();
     let cfg = load_overlay_mesh_config(&base);
@@ -6221,12 +6819,14 @@ pub async fn check_easytier_release_cmd(
     let cur_ver = crate::overlay_mesh::discover_easytier_binary(&base, &cfg.easytier_binary_path)
         .as_deref()
         .and_then(crate::easytier::read_easytier_version);
-    let proxy_port = if use_proxy.unwrap_or(false) {
-        Some(settings.mixed_port)
-    } else {
-        None
-    };
-    crate::easytier::check_easytier_release(cur_ver, proxy_port).await
+    let core_running = state.mihomo.status(&base, &settings).running;
+    crate::easytier::check_easytier_release_with_settings(
+        cur_ver,
+        &settings,
+        core_running,
+        use_proxy,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -6235,22 +6835,56 @@ pub async fn install_easytier_release_cmd(
     asset_name: String,
     expected_sha256: Option<String>,
     use_proxy: Option<bool>,
+    state: State<'_, AppState>,
 ) -> Result<String, String> {
     let base = app_data_dir();
     let settings = load_settings(&base);
-    let proxy_port = if use_proxy.unwrap_or(false) {
-        Some(settings.mixed_port)
-    } else {
-        None
-    };
-    crate::easytier::install_easytier_release(
+    let core_running = state.mihomo.status(&base, &settings).running;
+    crate::easytier::install_easytier_release_with_settings(
         &base,
         &download_url,
         &asset_name,
         expected_sha256.as_deref(),
-        proxy_port,
+        &settings,
+        core_running,
+        use_proxy,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn list_nic_metrics_cmd() -> Result<NicMetricsSnapshot, String> {
+    tokio::task::spawn_blocking(crate::net_monitor::list_nic_metrics)
+        .await
+        .map_err(|e| format!("读取网卡跃点失败: {}", e))
+}
+
+#[tauri::command]
+pub async fn set_nic_metric_cmd(
+    if_index: u32,
+    family: String,
+    metric: Option<u32>,
+) -> Result<NicMetricsSnapshot, String> {
+    let base = app_data_dir();
+    crate::net_monitor::set_nic_metric_with_service_fallback(&base, if_index, &family, metric)
+        .await?;
+    tokio::task::spawn_blocking(crate::net_monitor::list_nic_metrics)
+        .await
+        .map_err(|e| format!("刷新网卡跃点失败: {}", e))
+}
+
+#[tauri::command]
+pub async fn swap_nic_metrics_cmd(
+    if_index_a: u32,
+    if_index_b: u32,
+    family: String,
+) -> Result<NicMetricsSnapshot, String> {
+    let base = app_data_dir();
+    crate::net_monitor::swap_nic_metrics_with_service_fallback(&base, if_index_a, if_index_b, &family)
+        .await?;
+    tokio::task::spawn_blocking(crate::net_monitor::list_nic_metrics)
+        .await
+        .map_err(|e| format!("刷新网卡跃点失败: {}", e))
 }
 
 #[tauri::command]
@@ -6266,6 +6900,56 @@ pub async fn tailscale_action_cmd(
     tokio::task::spawn_blocking(move || mgr.snapshot(&base))
         .await
         .map_err(|e| format!("读取 Tailscale 状态失败: {}", e))
+}
+
+#[tauri::command]
+pub async fn install_easytier_virtual_nic_cmd(
+    use_proxy: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let core_running = state.mihomo.status(&base, &settings).running;
+    let proxy_port = if use_proxy.unwrap_or(core_running) {
+        Some(settings.mixed_port)
+    } else {
+        None
+    };
+    let cfg = crate::overlay_mesh::load_overlay_mesh_config(&base);
+    let et_bin = crate::overlay_mesh::discover_easytier_binary(&base, &cfg.easytier_binary_path);
+    crate::easytier::install_easytier_virtual_nic(&base, et_bin.as_deref(), proxy_port).await
+}
+
+#[tauri::command]
+pub async fn check_tailscale_installer_cmd(
+    use_proxy: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<TailscaleInstallerInfo, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let core_running = state.mihomo.status(&base, &settings).running;
+    let proxy_port = if use_proxy.unwrap_or(core_running) {
+        Some(settings.mixed_port)
+    } else {
+        None
+    };
+    crate::overlay_mesh::check_tailscale_installer_info(proxy_port).await
+}
+
+#[tauri::command]
+pub async fn install_tailscale_virtual_nic_cmd(
+    use_proxy: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let core_running = state.mihomo.status(&base, &settings).running;
+    let proxy_port = if use_proxy.unwrap_or(core_running) {
+        Some(settings.mixed_port)
+    } else {
+        None
+    };
+    crate::overlay_mesh::install_tailscale_virtual_nic(&base, proxy_port).await
 }
 
 async fn maybe_apply_node_monitor_auto_switch(
@@ -6385,6 +7069,66 @@ pub async fn probe_node_monitor_target_in_dir(
                 .await;
                 samples = s;
                 last_err = e;
+            }
+        } else if target.kind == "proxy_uri" || target.first_hop_uri.is_some() {
+            let base_with_custom = apply_custom_nodes_in_dir(base, raw_yaml_opt.as_deref())
+                .ok()
+                .flatten();
+            match crate::node_monitor::inject_monitor_ephemeral_proxies(
+                base_with_custom.as_deref(),
+                &target,
+            ) {
+                Ok((patched_yaml, test_name)) => {
+                    for _ in 0..cfg.policy.sample_count.clamp(1, 5) {
+                        match state
+                            .probe_worker
+                            .test_proxy_delay(
+                                base,
+                                &settings,
+                                &base_chains,
+                                &patched_yaml,
+                                &test_name,
+                                &selections,
+                            )
+                            .await
+                        {
+                            Ok(ms) if ms > 0 => samples.push(Some(ms as u64)),
+                            Ok(_) => {
+                                last_err = Some("测速返回超时".to_string());
+                                samples.push(None);
+                            }
+                            Err(e) => {
+                                last_err = Some(e);
+                                samples.push(None);
+                            }
+                        }
+                    }
+                    if want_bw && samples.iter().any(|s| s.is_some()) {
+                        match state
+                            .probe_worker
+                            .run_node_bandwidth_probe(
+                                base,
+                                &settings,
+                                &base_chains,
+                                &patched_yaml,
+                                &test_name,
+                                &selections,
+                                &cfg.policy.bandwidth_test_url,
+                                cfg.policy.bandwidth_max_bytes,
+                            )
+                            .await
+                        {
+                            Ok(mbps) => down_mbps = Some(mbps),
+                            Err(bw_err) => {
+                                last_err = Some(format!("带宽探测失败: {}", bw_err));
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    samples.push(None);
+                }
             }
         } else if let Some(proxy_name) = target.proxy_name.as_deref() {
             let ephemeral_hop = build_ephemeral_hop_chain(&target);
@@ -6517,23 +7261,31 @@ pub async fn run_node_monitor_bandwidth_cmd(
         .ok_or_else(|| "未找到指定监控目标".to_string())?
         .clone();
     if target.kind == "vps" {
-        return Err("自有 VPS 仅支持 TCP RTT/抖动/丢包探测；带宽测速仅针对代理节点（经隔离内核精确测速）".to_string());
+        return Err("自有 VPS 仅支持 TCP RTT/抖动/丢包探测；带宽测速仅针对代理节点或代理 URI（经隔离内核精确测速）".to_string());
     }
-    let proxy_name = target
-        .proxy_name
-        .as_deref()
-        .ok_or_else(|| "节点目标缺少代理名称".to_string())?;
     let settings = load_settings(&base);
-    let (_, raw_yaml) = load_active_yaml_for_probe(&base)?;
+    let raw_yaml_opt = load_active_yaml_for_probe(&base).ok().map(|(_, y)| y);
+    let base_with_custom = apply_custom_nodes_in_dir(&base, raw_yaml_opt.as_deref())?;
     let mut effective_chains = load_chains(&base);
-    let ephemeral_hop = build_ephemeral_hop_chain(&target);
-    let test_name = ephemeral_hop
-        .as_ref()
-        .map(|c| c.name.as_str())
-        .unwrap_or(proxy_name);
-    if let Some(ref hop) = ephemeral_hop {
-        effective_chains.push(hop.clone());
-    }
+    let (raw_yaml, test_name) = if target.kind == "proxy_uri" || target.first_hop_uri.is_some() {
+        crate::node_monitor::inject_monitor_ephemeral_proxies(base_with_custom.as_deref(), &target)?
+    } else {
+        let proxy_name = target
+            .proxy_name
+            .as_deref()
+            .ok_or_else(|| "节点目标缺少代理名称".to_string())?;
+        let base_yaml = base_with_custom
+            .ok_or_else(|| "尚未激活订阅配置".to_string())?;
+        let ephemeral_hop = build_ephemeral_hop_chain(&target);
+        let tname = ephemeral_hop
+            .as_ref()
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| proxy_name.to_string());
+        if let Some(hop) = ephemeral_hop {
+            effective_chains.push(hop);
+        }
+        (base_yaml, tname)
+    };
     let selections = collect_effective_group_selections(&base, &settings, &state).await;
     let mbps = state
         .probe_worker
@@ -6542,7 +7294,7 @@ pub async fn run_node_monitor_bandwidth_cmd(
             &settings,
             &effective_chains,
             &raw_yaml,
-            test_name,
+            &test_name,
             &selections,
             &cfg.policy.bandwidth_test_url,
             cfg.policy.bandwidth_max_bytes,
@@ -6570,12 +7322,662 @@ pub async fn evaluate_node_monitor_switch_in_dir(
 }
 
 #[tauri::command]
+pub fn list_custom_nodes_cmd() -> Vec<crate::models::CustomProxyNodeView> {
+    let base = app_data_dir();
+    load_custom_nodes(&base)
+        .iter()
+        .map(crate::models::CustomProxyNodeView::from)
+        .collect()
+}
+
+#[tauri::command]
+pub fn preview_parse_proxy_uris_cmd(text: String) -> crate::proxy_uri::ProxyUriBatchResult {
+    crate::proxy_uri::parse_proxy_uris_batch(&text)
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomNodeImportResult {
+    pub added_count: usize,
+    pub skipped_count: usize,
+    pub errors: Vec<crate::proxy_uri::ProxyUriBatchError>,
+    pub nodes: Vec<crate::models::CustomProxyNodeView>,
+}
+
+async fn reload_core_for_custom_nodes_best_effort(
+    base: &Path,
+    state: &AppState,
+    app: &tauri::AppHandle,
+) {
+    let settings = load_settings(base);
+    if !state.mihomo.status(base, &settings).running {
+        return;
+    }
+    let store = load_profile_store(base);
+    let raw = active_raw_yaml(base, &store);
+    let chains = load_chains(base);
+    let rules = load_app_rules(base);
+    let user_rules = load_user_rules(base);
+    if let Ok(apply_res) = reconcile_and_apply_full_opts_for_profile(
+        base,
+        raw.as_deref(),
+        &settings,
+        &chains,
+        &rules,
+        &user_rules,
+        state,
+        false,
+        true,
+        false,
+        Some(store.active_id.as_deref()),
+    )
+    .await
+    {
+        state.windivert.update_plans(apply_res.listener_plans);
+    }
+    crate::tray::refresh_tray(app);
+    let _ = tauri::Emitter::emit(app, "prismline://state-changed", "custom-nodes-updated");
+}
+
+#[tauri::command]
+pub async fn import_custom_node_uris_cmd(
+    text: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<CustomNodeImportResult, String> {
+    let _tx = state.tx_lock.lock().await;
+    let base = app_data_dir();
+    let batch = crate::proxy_uri::parse_proxy_uris_batch(&text);
+    let mut nodes = load_custom_nodes(&base);
+    let mut added_count = 0usize;
+    let mut skipped_count = 0usize;
+    let now_ms = Utc::now().timestamp_millis();
+    let raw_lines: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(ToOwned::to_owned)
+        .collect();
+    let mut parsed_idx = 0usize;
+    for line in &raw_lines {
+        let Ok(parsed) = crate::proxy_uri::parse_proxy_uri(line) else {
+            continue;
+        };
+        let dup = nodes.iter().any(|n| n.raw_uri == *line);
+        if dup {
+            skipped_count += 1;
+        } else {
+            let mut final_name = parsed.name.clone();
+            let base_name = final_name.clone();
+            let mut suffix = 2usize;
+            while nodes.iter().any(|n| n.name == final_name) {
+                final_name = format!("{} #{}", base_name, suffix);
+                suffix += 1;
+            }
+            nodes.push(crate::models::CustomProxyNode {
+                id: format!("cn-{}", Uuid::new_v4().simple()),
+                name: final_name,
+                protocol: parsed.protocol,
+                server: parsed.server,
+                port: parsed.port,
+                raw_uri: line.clone(),
+                redacted_uri: parsed.redacted_uri,
+                enabled: true,
+                remark: String::new(),
+                created_at_ms: now_ms + parsed_idx as i64,
+            });
+            added_count += 1;
+        }
+        parsed_idx += 1;
+    }
+    save_custom_nodes(&base, &nodes)?;
+    if added_count > 0 {
+        reload_core_for_custom_nodes_best_effort(&base, &state, &app).await;
+    }
+    Ok(CustomNodeImportResult {
+        added_count,
+        skipped_count,
+        errors: batch.errors,
+        nodes: nodes
+            .iter()
+            .map(crate::models::CustomProxyNodeView::from)
+            .collect(),
+    })
+}
+
+#[tauri::command]
+pub async fn save_custom_node_cmd(
+    id: Option<String>,
+    name: String,
+    raw_uri: Option<String>,
+    enabled: bool,
+    remark: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<Vec<crate::models::CustomProxyNodeView>, String> {
+    let _tx = state.tx_lock.lock().await;
+    let base = app_data_dir();
+    let mut nodes = load_custom_nodes(&base);
+    let clean_name: String = name
+        .chars()
+        .filter(|c| !c.is_control() && *c != ',')
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(64)
+        .collect();
+    if clean_name.starts_with("_sx_") || clean_name.starts_with("__SX_") {
+        return Err("节点名称不能以保留前缀 _sx_ / __SX_ 开头".to_string());
+    }
+    let clean_remark: String = remark.trim().chars().take(120).collect();
+
+    if let Some(target_id) = id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let slot = nodes
+            .iter_mut()
+            .find(|n| n.id == target_id)
+            .ok_or_else(|| "未找到指定自定义节点".to_string())?;
+        if let Some(new_uri) = raw_uri
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "***")
+        {
+            let parsed = crate::proxy_uri::parse_proxy_uri(new_uri)?;
+            slot.raw_uri = new_uri.to_string();
+            slot.redacted_uri = parsed.redacted_uri;
+            slot.protocol = parsed.protocol;
+            slot.server = parsed.server;
+            slot.port = parsed.port;
+        }
+        if !clean_name.is_empty() {
+            slot.name = clean_name;
+        }
+        slot.enabled = enabled;
+        slot.remark = clean_remark;
+    } else {
+        let uri = raw_uri
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "请输入代理 URI".to_string())?;
+        let parsed = crate::proxy_uri::parse_proxy_uri(uri)?;
+        let final_name = if clean_name.is_empty() {
+            parsed.name
+        } else {
+            clean_name
+        };
+        nodes.push(crate::models::CustomProxyNode {
+            id: format!("cn-{}", Uuid::new_v4().simple()),
+            name: final_name,
+            protocol: parsed.protocol,
+            server: parsed.server,
+            port: parsed.port,
+            raw_uri: uri.to_string(),
+            redacted_uri: parsed.redacted_uri,
+            enabled,
+            remark: clean_remark,
+            created_at_ms: Utc::now().timestamp_millis(),
+        });
+    }
+
+    save_custom_nodes(&base, &nodes)?;
+    reload_core_for_custom_nodes_best_effort(&base, &state, &app).await;
+    Ok(nodes
+        .iter()
+        .map(crate::models::CustomProxyNodeView::from)
+        .collect())
+}
+
+#[tauri::command]
+pub async fn delete_custom_node_cmd(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<Vec<crate::models::CustomProxyNodeView>, String> {
+    let _tx = state.tx_lock.lock().await;
+    let base = app_data_dir();
+    let mut nodes = load_custom_nodes(&base);
+    let clean = id.trim();
+    nodes.retain(|n| n.id != clean);
+    save_custom_nodes(&base, &nodes)?;
+    reload_core_for_custom_nodes_best_effort(&base, &state, &app).await;
+    Ok(nodes
+        .iter()
+        .map(crate::models::CustomProxyNodeView::from)
+        .collect())
+}
+
+#[tauri::command]
+pub async fn save_custom_app_proxy_sync_cmd(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    item: crate::models::CustomAppProxyConfig,
+) -> Result<crate::models::AppProxySyncSnapshot, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let active_connections = fetch_active_connections_best_effort(&base, &settings, &state).await;
+    let startup_drift = state
+        .startup_app_proxy_drift
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let target_port = settings.mixed_port;
+    let snap = tokio::task::spawn_blocking(move || -> Result<crate::models::AppProxySyncSnapshot, String> {
+        let rules = load_app_rules(&base);
+        let env = crate::app_proxy_sync::AppProxySyncEnv::from_system(&rules);
+        crate::app_proxy_sync::save_custom_app_in_dir(&base, &env, item)?;
+        Ok(crate::app_proxy_sync::build_snapshot_in_dir(
+            &base,
+            &env,
+            target_port,
+            &active_connections,
+            startup_drift,
+            None,
+        ))
+    })
+    .await
+    .map_err(|e| format!("保存自定义应用同步配置异常: {}", e))??;
+    let _ = tauri::Emitter::emit(&app, "prismline://app-proxy-sync-updated", "custom-saved");
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn delete_custom_app_proxy_sync_cmd(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<crate::models::AppProxySyncSnapshot, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let active_connections = fetch_active_connections_best_effort(&base, &settings, &state).await;
+    let startup_drift = state
+        .startup_app_proxy_drift
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let target_port = settings.mixed_port;
+    let snap = tokio::task::spawn_blocking(move || -> Result<crate::models::AppProxySyncSnapshot, String> {
+        crate::app_proxy_sync::delete_custom_app_in_dir(&base, &id)?;
+        let rules = load_app_rules(&base);
+        let env = crate::app_proxy_sync::AppProxySyncEnv::from_system(&rules);
+        Ok(crate::app_proxy_sync::build_snapshot_in_dir(
+            &base,
+            &env,
+            target_port,
+            &active_connections,
+            startup_drift,
+            None,
+        ))
+    })
+    .await
+    .map_err(|e| format!("删除自定义应用同步配置异常: {}", e))??;
+    let _ = tauri::Emitter::emit(&app, "prismline://app-proxy-sync-updated", "custom-deleted");
+    Ok(snap)
+}
+
+#[tauri::command]
 pub async fn evaluate_node_monitor_switch_cmd(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<Option<MonitorSwitchLogEntry>, String> {
     let base = app_data_dir();
     Ok(evaluate_node_monitor_switch_in_dir(&base, &state, Some(&app)).await)
+}
+
+#[tauri::command]
+pub async fn import_custom_app_icon_cmd(
+    app: tauri::AppHandle,
+    png_base64: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let base = app_data_dir();
+    let saved_path = tokio::task::spawn_blocking({
+        let b = base.clone();
+        let data = png_base64.clone();
+        move || crate::branding::save_custom_icon_from_base64(&b, &data)
+    })
+    .await
+    .map_err(|e| format!("导入自定义图标异常: {}", e))??;
+    let saved_settings = mutate_settings_in_dir(&base, &state, |s| {
+        s.custom_app_icon_path = saved_path.clone();
+    })
+    .await?;
+    let h2 = app.clone();
+    let b2 = base.clone();
+    let _ = app.run_on_main_thread(move || {
+        crate::branding::apply_branding_runtime(&h2, &saved_settings, &b2);
+    });
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "branding-icon-updated");
+    Ok(crate::branding::read_custom_icon_data_url(&base).unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn reset_custom_app_icon_cmd(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let base = app_data_dir();
+    let b_rm = base.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::branding::clear_custom_icon(&b_rm)).await;
+    let saved_settings = mutate_settings_in_dir(&base, &state, |s| {
+        s.custom_app_icon_path.clear();
+    })
+    .await?;
+    let h2 = app.clone();
+    let b2 = base.clone();
+    let _ = app.run_on_main_thread(move || {
+        crate::branding::apply_branding_runtime(&h2, &saved_settings, &b2);
+    });
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "branding-icon-reset");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_custom_app_icon_data_url_cmd() -> Option<String> {
+    let base = app_data_dir();
+    crate::branding::read_custom_icon_data_url(&base)
+}
+
+#[tauri::command]
+pub fn resize_floating_widget_cmd(app: tauri::AppHandle, width: f64, height: f64) -> Result<(), String> {
+    if let Some(fw) = tauri::Manager::get_webview_window(&app, crate::FLOATING_WIDGET_LABEL) {
+        let w = width.clamp(180.0, 560.0);
+        let h = height.clamp(44.0, 420.0);
+        let _ = fw.set_size(tauri::Size::Logical(tauri::LogicalSize::new(w, h)));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_floating_widget_mode_cmd(
+    app: tauri::AppHandle,
+    mode: String,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, String> {
+    let base = app_data_dir();
+    let norm = if mode.trim().eq_ignore_ascii_case("full") {
+        "full".to_string()
+    } else {
+        "compact".to_string()
+    };
+    let saved = mutate_settings_in_dir(&base, &state, |s| {
+        s.floating_widget_config.mode = norm;
+        s.floating_widget_enabled = true;
+    })
+    .await?;
+    let h2 = app.clone();
+    let b2 = base.clone();
+    let _ = app.run_on_main_thread(move || {
+        let cur = load_settings(&b2);
+        crate::reconcile_floating_widget_window(&h2, &cur, &b2);
+    });
+    crate::tray::refresh_tray(&app);
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "floating-widget-mode");
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn reset_floating_widget_position_cmd(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let base = app_data_dir();
+    let saved = mutate_settings_in_dir(&base, &state, |s| {
+        s.floating_widget_x = None;
+        s.floating_widget_y = None;
+    })
+    .await?;
+    let h2 = app.clone();
+    let b2 = base.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(fw) = tauri::Manager::get_webview_window(&h2, crate::FLOATING_WIDGET_LABEL) {
+            let _ = fw.destroy();
+        }
+        crate::reconcile_floating_widget_window(&h2, &saved, &b2);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_log_archives_cmd(state: State<'_, AppState>) -> LogCacheSummary {
+    let base = app_data_dir();
+    let archives = crate::startup::list_log_archives(&base);
+    let total_bytes: u64 = archives.iter().map(|a| a.size_bytes).sum();
+    let memory_lines = state.mihomo.log_buffer.lock().map(|g| g.len()).unwrap_or(0);
+    LogCacheSummary {
+        total_bytes,
+        archive_count: archives.len(),
+        memory_lines,
+        archives,
+    }
+}
+
+#[tauri::command]
+pub fn read_log_archive_cmd(file_name: String, max_lines: Option<usize>) -> Result<Vec<String>, String> {
+    let base = app_data_dir();
+    let cap = max_lines.unwrap_or_else(|| load_settings(&base).log_max_lines);
+    crate::startup::read_log_archive_lines(&base, &file_name, cap)
+}
+
+#[tauri::command]
+pub fn clear_log_cache_cmd(scope: String, state: State<'_, AppState>) -> Result<u64, String> {
+    let base = app_data_dir();
+    match scope.trim().to_ascii_lowercase().as_str() {
+        "memory" => {
+            if let Ok(mut g) = state.mihomo.log_buffer.lock() {
+                g.clear();
+            }
+            Ok(0)
+        }
+        "active" => {
+            if let Ok(mut g) = state.mihomo.log_buffer.lock() {
+                g.clear();
+            }
+            crate::startup::clear_disk_logs(&base, false)
+        }
+        "all_disk" => {
+            if let Ok(mut g) = state.mihomo.log_buffer.lock() {
+                g.clear();
+            }
+            crate::startup::clear_disk_logs(&base, true)
+        }
+        _ => Err("未知清理范围，仅支持 memory / active / all_disk".to_string()),
+    }
+}
+
+#[tauri::command]
+pub fn list_local_backups_cmd(dir: Option<String>) -> Result<Vec<LocalBackupEntry>, String> {
+    let base = app_data_dir();
+    let s = load_settings(&base);
+    let effective = dir.filter(|d| !d.trim().is_empty()).or_else(|| {
+        let cfg = s.local_backup_dir.trim();
+        if cfg.is_empty() { None } else { Some(cfg.to_string()) }
+    });
+    crate::backup_webdav::list_local_backups(&base, effective.as_deref())
+}
+
+#[tauri::command]
+pub fn save_local_backup_to_dir_cmd(
+    dir: Option<String>,
+    include_webdav_password: Option<bool>,
+) -> Result<LocalBackupEntry, String> {
+    let base = app_data_dir();
+    let s = load_settings(&base);
+    let effective = dir.filter(|d| !d.trim().is_empty()).or_else(|| {
+        let cfg = s.local_backup_dir.trim();
+        if cfg.is_empty() { None } else { Some(cfg.to_string()) }
+    });
+    crate::backup_webdav::save_local_backup_to_dir(
+        &base,
+        effective.as_deref(),
+        include_webdav_password.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub fn delete_local_backup_cmd(dir: Option<String>, file_name: String) -> Result<(), String> {
+    let base = app_data_dir();
+    let s = load_settings(&base);
+    let effective = dir.filter(|d| !d.trim().is_empty()).or_else(|| {
+        let cfg = s.local_backup_dir.trim();
+        if cfg.is_empty() { None } else { Some(cfg.to_string()) }
+    });
+    crate::backup_webdav::delete_local_backup(&base, effective.as_deref(), &file_name)
+}
+
+#[tauri::command]
+pub fn open_local_backup_dir_cmd(dir: Option<String>) -> Result<String, String> {
+    let base = app_data_dir();
+    let s = load_settings(&base);
+    let effective = dir.filter(|d| !d.trim().is_empty()).or_else(|| {
+        let cfg = s.local_backup_dir.trim();
+        if cfg.is_empty() { None } else { Some(cfg.to_string()) }
+    });
+    let target = crate::backup_webdav::resolve_local_backup_dir(&base, effective.as_deref());
+    crate::backup_webdav::validate_safe_local_backup_dir(&target)?;
+    fs::create_dir_all(&target).map_err(|e| format!("创建本地备份目录失败: {}", e))?;
+    if crate::service_ipc::has_reparse_point_in_ancestry(&target) {
+        return Err("拒绝打开包含符号链接的备份目录".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer.exe").arg(&target).spawn();
+    }
+    Ok(target.display().to_string())
+}
+
+#[tauri::command]
+pub async fn webdav_list_backup_entries_cmd(
+    use_proxy: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<Vec<WebDavBackupEntry>, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let core_running = state.mihomo.status(&base, &settings).running;
+    let proxy_port = if use_proxy.unwrap_or(false) && core_running {
+        Some(settings.mixed_port)
+    } else {
+        None
+    };
+    crate::backup_webdav::webdav_list_backup_entries(&settings.webdav, false, proxy_port).await
+}
+
+#[tauri::command]
+pub async fn run_route_trace_cmd(
+    app: tauri::AppHandle,
+    target: String,
+    max_hops: Option<u8>,
+    via_proxy: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<RouteTraceReport, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let core_running = state.mihomo.status(&base, &settings).running;
+    let proxy_port = if via_proxy.unwrap_or(false) && core_running {
+        Some(settings.mixed_port)
+    } else {
+        None
+    };
+    let h = app.clone();
+    crate::route_speed::run_route_trace(&target, max_hops, proxy_port, move |hop| {
+        let _ = tauri::Emitter::emit(&h, "prismline://route-trace-hop", hop);
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn run_bandwidth_speedtest_cmd(
+    app: tauri::AppHandle,
+    provider: String,
+    custom_download_url: Option<String>,
+    custom_upload_url: Option<String>,
+    via_proxy: bool,
+    duration_secs: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<BandwidthSpeedtestReport, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let core_running = state.mihomo.status(&base, &settings).running;
+    let proxy_port = if via_proxy && core_running {
+        Some(settings.mixed_port)
+    } else if via_proxy {
+        return Err("内核未运行，无法经本地代理测速，请切换为直连或先启动内核".to_string());
+    } else {
+        None
+    };
+    let h = app.clone();
+    crate::route_speed::run_bandwidth_speedtest(
+        &provider,
+        custom_download_url.as_deref(),
+        custom_upload_url.as_deref(),
+        proxy_port,
+        duration_secs,
+        move |tick| {
+            let _ = tauri::Emitter::emit(&h, "prismline://speedtest-tick", tick);
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn check_all_updates_cmd(
+    use_proxy: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<UnifiedUpdateCheckResult, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let core_status = state.mihomo.status(&base, &settings);
+    let core_running = core_status.running;
+    let app_fut = crate::mihomo::check_latest_app_release_with_settings(
+        env!("CARGO_PKG_VERSION"),
+        &settings,
+        core_running,
+        use_proxy,
+    );
+    let mihomo_fut = crate::mihomo::check_latest_mihomo_release_with_settings(
+        core_status.version.clone(),
+        "stable",
+        &settings,
+        core_running,
+        use_proxy,
+    );
+    let overlay_cfg = crate::overlay_mesh::load_overlay_mesh_config(&base);
+    let et_bin = crate::overlay_mesh::discover_easytier_binary(
+        &base,
+        &overlay_cfg.easytier_binary_path,
+    );
+    let et_cur = et_bin.as_deref().and_then(crate::easytier::read_easytier_version);
+    let et_fut = crate::easytier::check_easytier_release_with_settings(
+        et_cur,
+        &settings,
+        core_running,
+        use_proxy,
+    );
+    let (app_res, mihomo_res, et_res) = tokio::join!(app_fut, mihomo_fut, et_fut);
+    Ok(UnifiedUpdateCheckResult {
+        app: app_res.as_ref().ok().cloned(),
+        app_error: app_res.err(),
+        mihomo: mihomo_res.as_ref().ok().cloned(),
+        mihomo_error: mihomo_res.err(),
+        easytier: et_res.as_ref().ok().cloned(),
+        easytier_error: et_res.err(),
+        checked_at_ms: Utc::now().timestamp_millis(),
+    })
+}
+
+#[tauri::command]
+pub async fn test_github_mirrors_cmd() -> Result<Vec<MirrorProbeResult>, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    Ok(crate::github_mirror::probe_github_mirrors(&settings).await)
+}
+
+#[tauri::command]
+pub fn get_live_tray_metrics_cmd(state: State<'_, AppState>) -> LiveTrayMetrics {
+    state
+        .live_tray_metrics
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -7298,11 +8700,19 @@ rules:
         adv.hidden_proxy_nodes.insert("   ".into(), vec!["X".into()]);
         adv.normalize();
 
-        assert_eq!(adv.layout_schema_version, 4);
+        assert_eq!(adv.layout_schema_version, 6);
         assert!(adv.nav_order.iter().any(|x| x == "proxy_pool"));
         assert_eq!(
             adv.toolbox_widgets,
-            vec!["env_audit", "terminal_proxy", "kernel_maintenance", "deep_probes"]
+            vec![
+                "env_audit",
+                "nic_metric",
+                "terminal_proxy",
+                "kernel_maintenance",
+                "deep_probes",
+                "route_trace",
+                "bandwidth_speedtest"
+            ]
         );
         assert_eq!(adv.proxy_group_order, vec!["PROXY", "AI"]);
         assert_eq!(adv.hidden_proxy_groups, vec!["Auto"]);
@@ -7535,5 +8945,150 @@ rules:
         let state = AppState::default();
         replay_saved_group_selections(&dir, &settings, &state).await;
         assert_eq!(load_group_selections(&dir), saved);
+    }
+
+    #[tokio::test]
+    async fn app_default_proxy_target_persists_and_rejects_reserved_builtins() {
+        let dir = std::env::temp_dir().join(format!(
+            "prismline-default-target-{}",
+            Uuid::new_v4().simple()
+        ));
+        ensure_dirs(&dir).unwrap();
+        let _guard = crate::mihomo::test_doubles::TempDirGuard(dir.clone());
+        let state = AppState::for_dir(&dir);
+
+        let mut bad = AppSettings::default();
+        bad.app_default_proxy_target = Some(RouteTarget::ProxyNode {
+            group: "PROXY".into(),
+            node: "DIRECT".into(),
+        });
+        assert!(validate_settings_input(&bad).is_err());
+
+        let mut bad_variant = AppSettings::default();
+        bad_variant.app_default_proxy_target = Some(RouteTarget::Direct);
+        assert!(validate_settings_input(&bad_variant).is_err());
+
+        let mut good = AppSettings::default();
+        good.app_default_proxy_target = Some(RouteTarget::ProxyNode {
+            group: "PROXY".into(),
+            node: "Node-Lock".into(),
+        });
+        let saved = save_settings_in_dir(&dir, good, &state).await.unwrap();
+        assert_eq!(saved.app_default_proxy_group, "PROXY");
+        assert_eq!(
+            saved.app_default_proxy_target,
+            Some(RouteTarget::ProxyNode {
+                group: "PROXY".into(),
+                node: "Node-Lock".into(),
+            })
+        );
+        let reloaded = load_settings(&dir);
+        assert_eq!(reloaded.app_default_proxy_target, saved.app_default_proxy_target);
+        assert_eq!(reloaded.app_default_proxy_group, "PROXY");
+    }
+
+    #[tokio::test]
+    async fn app_proxy_sync_three_stage_hit_requires_real_connection_evidence() {
+        let dir =
+            std::env::temp_dir().join(format!("prismline-3stage-{}", Uuid::new_v4().simple()));
+        ensure_dirs(&dir).unwrap();
+        let _guard = crate::mihomo::test_doubles::TempDirGuard(dir.clone());
+        let state = AppState::for_dir(&dir);
+
+        let user_profile = dir.join("home");
+        let local_app_data = dir.join("local");
+        let t3code_home = dir.join("t3home");
+        fs::create_dir_all(user_profile.join(".codex")).unwrap();
+        fs::create_dir_all(&local_app_data).unwrap();
+        fs::create_dir_all(&t3code_home).unwrap();
+        fs::write(
+            user_profile.join(".codex/.env"),
+            "HTTP_PROXY=http://127.0.0.1:7890\n",
+        )
+        .unwrap();
+
+        save_app_rules(
+            &dir,
+            &[AppProxyRule {
+                id: "r_codex".into(),
+                name: "Codex".into(),
+                enabled: true,
+                match_kind: MatchKind::ProcessName,
+                match_value: "codex.exe".into(),
+                target: RouteTarget::FollowRules,
+                verified_hits: 0,
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        crate::app_proxy_sync::set_managed_in_dir(
+            &dir,
+            Some(true),
+            Some("codex"),
+            Some(true),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let env = crate::app_proxy_sync::AppProxySyncEnv {
+            user_profile: Some(user_profile),
+            local_app_data: Some(local_app_data),
+            t3code_home: Some(t3code_home),
+            extra_t3code_dirs: Vec::new(),
+            skip_live_processes: true,
+            mock_processes: Some(Vec::new()),
+        };
+
+        let synced = crate::app_proxy_sync::sync_apps_in_dir(
+            &dir,
+            &env,
+            17890,
+            Some("codex"),
+            false,
+            &[],
+            None,
+        );
+        let before = synced
+            .snapshot
+            .apps
+            .iter()
+            .find(|a| a.app_id == "codex")
+            .unwrap();
+        assert!(before.rule_configured);
+        assert_eq!(before.proxy_sync_state, "synced");
+        assert!(!before.traffic_hit);
+        assert_eq!(before.verified_hits, 0);
+
+        let conns = vec![ConnectionItem {
+            id: "real-codex-conn-1".into(),
+            host: "api.openai.com".into(),
+            destination_ip: "1.1.1.1".into(),
+            destination_port: "443".into(),
+            network: "tcp".into(),
+            process: "codex.exe".into(),
+            process_path: String::new(),
+            rule: "PROCESS-NAME".into(),
+            rule_payload: "codex.exe".into(),
+            chains: vec!["PROXY".into()],
+            upload: 12,
+            download: 34,
+            start: String::new(),
+            ..Default::default()
+        }];
+        let added = record_rule_hits_from_connections_in_dir(&dir, &conns, &state)
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+
+        let after_snap =
+            crate::app_proxy_sync::build_snapshot_in_dir(&dir, &env, 17890, &[], None, None);
+        let after = after_snap
+            .apps
+            .iter()
+            .find(|a| a.app_id == "codex")
+            .unwrap();
+        assert!(after.traffic_hit);
+        assert_eq!(after.verified_hits, 1);
     }
 }

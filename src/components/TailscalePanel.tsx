@@ -1,27 +1,42 @@
-import { Activity, Play, Plus, RefreshCw, Square, Trash2 } from 'lucide-react'
+import { Activity, Copy, Download, Play, RefreshCw, Square } from 'lucide-react'
 import { useState } from 'react'
+import { useContextMenu } from './ContextMenu'
+import { SegmentedTabs } from './SegmentedTabs'
+import { ToggleSwitch } from './ToggleSwitch'
 import { api } from '../services/api'
-import {
-  getEffectiveEasytierCidrs,
-  getEffectiveEasytierDomains,
-  getEffectiveTailscaleCidrs,
-  getEffectiveTailscaleDomains
-} from '../utils/overlayMesh'
+import { copyTextWithFallback } from '../utils/clipboard'
 import type { OverlayMeshConfig, OverlayMeshSnapshot } from '../types/sparklex'
+
+function overlayPingTextClass(state: { ok: boolean; text: string }): string {
+  if (!state.ok) return 'text-[var(--red-ink)]'
+  const match = state.text.match(/(\d+)/)
+  const ms = match ? Number(match[1]) : 0
+  if (ms <= 100) return 'text-[var(--green-ink)]'
+  if (ms <= 250) return 'text-[var(--amber-ink)]'
+  return 'text-[var(--red-ink)]'
+}
 
 interface TailscalePanelProps {
   snap: OverlayMeshSnapshot | null
   draft: OverlayMeshConfig
   saving: boolean
   setErrorMsg: (v: string | null) => void
-  onUpdateDraft: (fn: (prev: OverlayMeshConfig) => OverlayMeshConfig, refreshPreview?: boolean) => void
+  onUpdateDraft: (
+    fn: (prev: OverlayMeshConfig) => OverlayMeshConfig,
+    refreshPreview?: boolean,
+    markDirty?: boolean
+  ) => void
   onApplySnapshot: (next: OverlayMeshSnapshot, syncDraft?: boolean) => void
   onNotify: (kind: 'ok' | 'err' | 'info', msg: string) => void
+  pingMode?: 'icmp' | 'tcp'
+  setPingMode?: (m: 'icmp' | 'tcp') => void
   pingPortText: string
   setPingPortText: (v: string) => void
   pingResults: Record<string, { ok: boolean; text: string }>
   pingingId: string | null
   onPingPeer: (peerId: string, ip: string) => Promise<void>
+  onInstallTailscaleNic: () => void
+  tsInstallBusy: boolean
 }
 
 export function TailscalePanel({
@@ -32,21 +47,42 @@ export function TailscalePanel({
   onUpdateDraft,
   onApplySnapshot,
   onNotify,
+  pingMode = 'icmp',
+  setPingMode,
   pingPortText,
   setPingPortText,
   pingResults,
   pingingId,
-  onPingPeer
+  onPingPeer,
+  onInstallTailscaleNic,
+  tsInstallBusy
 }: TailscalePanelProps) {
-  const [newCidr, setNewCidr] = useState('')
-  const [newDomain, setNewDomain] = useState('')
+  const { openContextMenu } = useContextMenu()
   const [actionBusy, setActionBusy] = useState(false)
+  const [autostartBusy, setAutostartBusy] = useState(false)
+
+  const handleToggleAutostart = async (checked: boolean) => {
+    if (autostartBusy || saving) return
+    setAutostartBusy(true)
+    setErrorMsg(null)
+    try {
+      const next = await api.setOverlayAutostart('tailscale', checked)
+      onApplySnapshot(next, false)
+      onUpdateDraft((prev) => ({ ...prev, tailscaleAutoStart: checked }), false, false)
+      onNotify('ok', checked ? '已开启 Tailscale 随软件自动连接' : '已关闭 Tailscale 随软件自动连接')
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      setErrorMsg(msg)
+      onNotify('err', msg)
+    } finally {
+      setAutostartBusy(false)
+    }
+  }
 
   const self = snap?.tailscaleSelf ?? null
   const peers =
     snap?.tailscalePeers ?? (snap?.peers ?? []).filter((p) => p.provider.toLowerCase() === 'tailscale')
-  const tsCidrs = getEffectiveTailscaleCidrs(draft)
-  const tsDomains = getEffectiveTailscaleDomains(draft)
+  const nicStatus = snap?.virtualNicStatus
 
   const handleTailscaleAction = async (action: 'up' | 'down') => {
     if (actionBusy || saving) return
@@ -63,54 +99,6 @@ export function TailscalePanel({
     } finally {
       setActionBusy(false)
     }
-  }
-
-  const handleAddCidr = () => {
-    const val = newCidr.trim()
-    if (!val) return
-    if (!val.includes('/') || /[,\r\n\0\s]/.test(val)) {
-      setErrorMsg('CIDR 必须包含 /prefix 且不能包含空格或逗号（例如 100.64.0.0/10）')
-      return
-    }
-    if (tsCidrs.some((c) => c.toLowerCase() === val.toLowerCase())) {
-      setErrorMsg(`Tailscale 网段已存在：${val}`)
-      return
-    }
-    onUpdateDraft((prev) => {
-      const nextTs = [...getEffectiveTailscaleCidrs(prev), val]
-      const et = getEffectiveEasytierCidrs(prev)
-      return {
-        ...prev,
-        tailscaleCidrs: nextTs,
-        easytierCidrs: et,
-        virtualCidrs: Array.from(new Set([...nextTs, ...et]))
-      }
-    }, true)
-    setNewCidr('')
-  }
-
-  const handleAddDomain = () => {
-    const val = newDomain.trim().toLowerCase()
-    if (!val) return
-    if (!val.includes('.') || /[,\r\n\0\s]/.test(val)) {
-      setErrorMsg('组网域名格式非法（示例：+.ts.net）')
-      return
-    }
-    if (tsDomains.includes(val)) {
-      setErrorMsg(`MagicDNS 域名已存在：${val}`)
-      return
-    }
-    onUpdateDraft((prev) => {
-      const nextTs = [...getEffectiveTailscaleDomains(prev), val]
-      const et = getEffectiveEasytierDomains(prev)
-      return {
-        ...prev,
-        tailscaleDomains: nextTs,
-        easytierDomains: et,
-        meshDomains: Array.from(new Set([...nextTs, ...et]))
-      }
-    }, true)
-    setNewDomain('')
   }
 
   return (
@@ -130,13 +118,46 @@ export function TailscalePanel({
               >
                 {self?.backendState || (snap?.externalTailscaleRunning ? 'Running' : '未运行')}
               </span>
+              <span
+                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                  nicStatus?.tailscaleDriverReady
+                    ? 'bg-[var(--green-bg)] text-[var(--green-ink)]'
+                    : 'bg-[var(--amber-bg)] text-[var(--amber-ink)]'
+                }`}
+              >
+                {nicStatus?.tailscaleDriverReady
+                  ? '虚拟网卡就绪'
+                  : nicStatus?.tailscaleInstalled
+                    ? '待启动服务'
+                    : '未安装客户端/驱动'}
+              </span>
             </div>
             <p className="text-[11px] text-[var(--muted)] mt-0.5">
-              独立管控本机 Tailscale 节点连接、MagicDNS 共存与虚拟网段直连规则，不影响 EasyTier 配置。
+              独立管控本机 Tailscale 节点连接与对等节点测速；网段与 MagicDNS 共存规则已并入右上方卡片。
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div className="h-8 px-2.5 rounded-[9px] border border-[var(--line)] bg-[var(--surface-2)]/70 inline-flex items-center gap-2 text-[11px] font-medium text-[var(--ink-2)] whitespace-nowrap">
+              <ToggleSwitch
+                checked={Boolean(draft.tailscaleAutoStart)}
+                disabled={autostartBusy || saving}
+                ariaLabel="随软件自动连接 Tailscale"
+                testId="tailscale-autostart-toggle"
+                onChange={(checked) => void handleToggleAutostart(checked)}
+              />
+              <span>随软件自启</span>
+            </div>
+            <button
+              type="button"
+              className="sx-btn text-xs"
+              disabled={tsInstallBusy}
+              onClick={onInstallTailscaleNic}
+              data-testid="tailscale-install-nic-btn"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{nicStatus?.tailscaleInstalled ? '更新/重装虚拟网卡' : '安装虚拟网卡'}</span>
+            </button>
             <button
               type="button"
               className="sx-btn text-xs"
@@ -197,129 +218,40 @@ export function TailscalePanel({
         </div>
       </section>
 
-      {/* Independent CIDRs, MagicDNS & DNS Server */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="sx-card p-4 space-y-3">
-          <h3 className="text-sm font-semibold text-[var(--ink)]">Tailscale 虚拟网段 (CIDR)</h3>
-          <div className="flex gap-2">
-            <label htmlFor="ts-new-cidr" className="sr-only">新增 Tailscale 虚拟网段</label>
-            <input
-              id="ts-new-cidr"
-              type="text"
-              value={newCidr}
-              onChange={(e) => setNewCidr(e.target.value)}
-              className="sx-input flex-1 text-xs font-mono"
-              placeholder="100.64.0.0/10"
-            />
-            <button type="button" className="sx-btn text-xs" onClick={handleAddCidr}>
-              <Plus className="w-3.5 h-3.5" />
-              <span>添加</span>
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {tsCidrs.map((cidr) => (
-              <span key={cidr} className="inline-flex items-center gap-1 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/70 px-2 py-0.5 text-[11px] font-mono">
-                <span>{cidr}</span>
-                <button
-                  type="button"
-                  aria-label={`移除 Tailscale 网段 ${cidr}`}
-                  onClick={() =>
-                    onUpdateDraft((prev) => {
-                      const nextTs = getEffectiveTailscaleCidrs(prev).filter((x) => x !== cidr)
-                      const et = getEffectiveEasytierCidrs(prev)
-                      return {
-                        ...prev,
-                        tailscaleCidrs: nextTs,
-                        easytierCidrs: et,
-                        virtualCidrs: Array.from(new Set([...nextTs, ...et]))
-                      }
-                    }, true)
-                  }
-                  className="border-0 bg-transparent p-0 text-[var(--muted)] hover:text-[var(--red-ink)] cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </span>
-            ))}
-          </div>
-        </div>
-
-        <div className="sx-card p-4 space-y-3">
-          <h3 className="text-sm font-semibold text-[var(--ink)]">MagicDNS 域名与解析服务器</h3>
-          <div className="flex gap-2">
-            <label htmlFor="ts-new-domain" className="sr-only">新增 MagicDNS 域名</label>
-            <input
-              id="ts-new-domain"
-              type="text"
-              value={newDomain}
-              onChange={(e) => setNewDomain(e.target.value)}
-              className="sx-input flex-1 text-xs font-mono"
-              placeholder="+.ts.net"
-            />
-            <button type="button" className="sx-btn text-xs" onClick={handleAddDomain}>
-              <Plus className="w-3.5 h-3.5" />
-              <span>添加</span>
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {tsDomains.map((dom) => (
-              <span key={dom} className="inline-flex items-center gap-1 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/70 px-2 py-0.5 text-[11px] font-mono">
-                <span>{dom}</span>
-                <button
-                  type="button"
-                  aria-label={`移除 MagicDNS 域名 ${dom}`}
-                  onClick={() =>
-                    onUpdateDraft((prev) => {
-                      const nextTs = getEffectiveTailscaleDomains(prev).filter((x) => x !== dom)
-                      const et = getEffectiveEasytierDomains(prev)
-                      return {
-                        ...prev,
-                        tailscaleDomains: nextTs,
-                        easytierDomains: et,
-                        meshDomains: Array.from(new Set([...nextTs, ...et]))
-                      }
-                    }, true)
-                  }
-                  className="border-0 bg-transparent p-0 text-[var(--muted)] hover:text-[var(--red-ink)] cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </span>
-            ))}
-          </div>
-          <div>
-            <label htmlFor="overlay-ts-dns" className="block text-[11px] font-medium text-[var(--ink-2)] mb-1">
-              Tailscale MagicDNS 服务器 IP
-            </label>
-            <input
-              id="overlay-ts-dns"
-              type="text"
-              value={draft.tailscaleDnsServer}
-              onChange={(e) => onUpdateDraft((prev) => ({ ...prev, tailscaleDnsServer: e.target.value }))}
-              className="sx-input w-full text-xs font-mono"
-              placeholder="100.100.100.100"
-            />
-          </div>
-        </div>
-      </section>
-
       {/* Tailscale-only Peers Table */}
       <section className="sx-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-[var(--ink)]">
             Tailscale 对等节点（{peers.length}）
           </h3>
-          <div className="flex items-center gap-2">
-            <label htmlFor="ts-ping-port" className="text-[11px] text-[var(--muted)] whitespace-nowrap">探测端口</label>
-            <input
-              id="ts-ping-port"
-              type="number"
-              min={1}
-              max={65535}
-              value={pingPortText}
-              onChange={(e) => setPingPortText(e.target.value)}
-              className="sx-input w-[84px] text-xs tabular-nums"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            {setPingMode && (
+              <SegmentedTabs<'icmp' | 'tcp'>
+                size="xs"
+                ariaLabel="测速方式"
+                testId="overlay-ping-mode-tabs"
+                value={pingMode}
+                onChange={setPingMode}
+                options={[
+                  { value: 'icmp', label: 'ICMP 延迟' },
+                  { value: 'tcp', label: 'TCP 端口' }
+                ]}
+              />
+            )}
+            {pingMode === 'tcp' && (
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="ts-ping-port" className="text-[11px] text-[var(--muted)] whitespace-nowrap">探测端口</label>
+                <input
+                  id="ts-ping-port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={pingPortText}
+                  onChange={(e) => setPingPortText(e.target.value)}
+                  className="sx-input w-[76px] !min-h-[30px] h-[30px] py-0.5 text-xs tabular-nums"
+                />
+              </div>
+            )}
           </div>
         </div>
 
@@ -331,14 +263,49 @@ export function TailscalePanel({
                 <th className="py-2 px-3 font-medium">虚拟 IP</th>
                 <th className="py-2 px-3 font-medium">链路方式</th>
                 <th className="py-2 px-3 font-medium">状态</th>
-                <th className="py-2 pl-3 font-medium text-right">TCP 测速</th>
+                <th className="py-2 pl-3 font-medium text-right">延迟测速</th>
               </tr>
             </thead>
             <tbody>
               {peers.map((peer) => {
                 const pingState = pingResults[peer.id]
                 return (
-                  <tr key={peer.id} className="border-b border-[var(--line)]/60 last:border-b-0">
+                  <tr
+                    key={peer.id}
+                    onContextMenu={(e) => {
+                      openContextMenu(e, [
+                        { kind: 'label', id: `ts-hdr-${peer.id}`, label: peer.hostname || peer.virtualIp },
+                        {
+                          id: `ts-ping-${peer.id}`,
+                          label: pingMode === 'tcp' ? 'TCP 端口测速' : 'ICMP 延迟测速',
+                          icon: <Activity className="w-3.5 h-3.5" />,
+                          disabled: !peer.virtualIp,
+                          onSelect: () => void onPingPeer(peer.id, peer.virtualIp)
+                        },
+                        {
+                          id: `ts-copy-ip-${peer.id}`,
+                          label: '复制虚拟 IP',
+                          icon: <Copy className="w-3.5 h-3.5" />,
+                          disabled: !peer.virtualIp,
+                          onSelect: () => {
+                            void copyTextWithFallback(peer.virtualIp).then((ok) => {
+                              if (ok) onNotify('ok', `已复制虚拟 IP：${peer.virtualIp}`)
+                            })
+                          }
+                        },
+                        {
+                          id: `ts-copy-host-${peer.id}`,
+                          label: '复制主机名',
+                          onSelect: () => {
+                            void copyTextWithFallback(peer.hostname).then((ok) => {
+                              if (ok) onNotify('ok', '已复制主机名')
+                            })
+                          }
+                        }
+                      ])
+                    }}
+                    className="border-b border-[var(--line)]/60 last:border-b-0 hover:bg-[var(--surface-2)]/35 transition-colors"
+                  >
                     <td className="py-2 pr-3 font-medium text-[var(--ink)]">{peer.hostname}</td>
                     <td className="py-2 px-3 font-mono text-[var(--ink-2)]">{peer.virtualIp || '-'}</td>
                     <td className="py-2 px-3 text-[var(--muted)]">{peer.relayOrDirect}</td>
@@ -358,9 +325,7 @@ export function TailscalePanel({
                         {pingState && (
                           <span
                             data-testid={`overlay-ping-result-${peer.id}`}
-                            className={`text-[11px] tabular-nums ${
-                              pingState.ok ? 'text-[var(--green-ink)]' : 'text-[var(--red-ink)]'
-                            }`}
+                            className={`text-[11px] tabular-nums ${overlayPingTextClass(pingState)}`}
                           >
                             {pingState.text}
                           </span>

@@ -18,7 +18,7 @@ use crate::models::{
     EasyTierAclChain, EasyTierAclRule, EasyTierInstanceRuntime,
     EasyTierNetworkProfile, EasyTierNodeDetail, EasyTierPeerRow, EasyTierPortForwardRule,
     EasyTierProxyNetwork, EasyTierReleaseInfo, EasyTierVpnPortalClient,
-    EasyTierVpnPortalClientInfo, EasyTierVpnPortalStatus, OverlayMeshConfig,
+    EasyTierVpnPortalClientInfo, EasyTierVpnPortalStatus, OverlayMeshConfig, TelemetrySpeedPoint,
 };
 use crate::service_client::query_scm_service_status;
 use crate::service_ipc::{
@@ -32,6 +32,7 @@ use crate::storage::atomic_write_str;
 pub const EASYTIER_CONFIG_SERVER_ID: &str = "__config_server__";
 pub const DEFAULT_EASYTIER_CONFIG_SERVER_HOST: &str = "udp://config-server.easytier.cn:22020";
 pub const DEFAULT_EASYTIER_RPC_PORT: u16 = 15888;
+pub const ALT_EASYTIER_RPC_PORT: u16 = 15999;
 const MAX_EVENT_LINES: usize = 500;
 const CLI_QUERY_TIMEOUT: Duration = Duration::from_millis(2500);
 const MAX_EASYTIER_ZIP_BYTES: u64 = 128 * 1024 * 1024;
@@ -194,6 +195,70 @@ fn validate_ipv4_or_cidr(raw: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn easytier_instance_uuid(raw_id: &str) -> String {
+    let trimmed = raw_id.trim();
+    if let Ok(parsed) = Uuid::parse_str(trimmed) {
+        return parsed.to_string();
+    }
+    let digest = Sha256::digest(format!("prismline-easytier-id:{}", trimmed).as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&digest[..16]);
+    b[6] = (b[6] & 0x0f) | 0x50;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(b).to_string()
+}
+
+fn extract_easytier_error_tail(events: &Arc<Mutex<VecDeque<String>>>) -> String {
+    let Ok(q) = events.lock() else {
+        return String::new();
+    };
+    let needles = [
+        "toml parse error",
+        "panic info:",
+        "access is denied",
+        "拒绝访问",
+        "wintun",
+        "permission",
+        "failed to load config",
+        "already in use",
+        "通常每个套接字地址",
+        "failed",
+        "error",
+        "warn",
+    ];
+    let mut picked: Vec<String> = Vec::new();
+    let mut generic_fallback: Option<String> = None;
+    for line in q.iter().rev() {
+        let low = line.to_ascii_lowercase();
+        if low.contains("some instances stopped with errors") {
+            if generic_fallback.is_none() {
+                generic_fallback = Some(line.clone());
+            }
+            continue;
+        }
+        if needles.iter().any(|n| low.contains(n)) {
+            if !picked.iter().any(|existing| existing == line) {
+                picked.push(line.clone());
+                if picked.len() >= 3 {
+                    break;
+                }
+            }
+        }
+    }
+    if !picked.is_empty() {
+        picked.reverse();
+        return picked.join(" | ");
+    }
+    if let Some(g) = generic_fallback {
+        return g;
+    }
+    q.iter()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .cloned()
+        .unwrap_or_default()
+}
+
 pub fn render_easytier_toml(profile: &EasyTierNetworkProfile) -> Result<String, String> {
     if let Some(ref raw) = profile.raw_toml_override {
         if !raw.trim().is_empty() {
@@ -212,7 +277,10 @@ pub fn render_easytier_toml(profile: &EasyTierNetworkProfile) -> Result<String, 
 
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!("instance_name = {}", toml_quote(&norm.instance_name)));
-    lines.push(format!("instance_id = {}", toml_quote(&norm.id)));
+    lines.push(format!(
+        "instance_id = {}",
+        toml_quote(&easytier_instance_uuid(&norm.id))
+    ));
     if !norm.hostname.is_empty() {
         lines.push(format!("hostname = {}", toml_quote(&norm.hostname)));
     }
@@ -396,10 +464,11 @@ pub fn render_easytier_toml(profile: &EasyTierNetworkProfile) -> Result<String, 
     ));
     lines.push(format!("multi_thread = {}", f.multi_thread));
     lines.push(format!("multi_thread_count = {}", f.multi_thread_count));
-    lines.push(format!(
-        "data_compress_algo = {}",
-        toml_quote(&f.data_compress_algo)
-    ));
+    let compress_pb: i32 = match f.data_compress_algo.trim().to_ascii_lowercase().as_str() {
+        "zstd" | "2" => 2,
+        _ => 1,
+    };
+    lines.push(format!("data_compress_algo = {}", compress_pb));
     lines.push(format!("bind_device = {}", f.bind_device));
     lines.push(format!("enable_kcp_proxy = {}", f.enable_kcp_proxy));
     lines.push(format!("disable_kcp_input = {}", f.disable_kcp_input));
@@ -886,7 +955,13 @@ pub fn parse_easytier_toml_to_profile(
                         prof.flags.multi_thread_count = n;
                     }
                 }
-                "data_compress_algo" => prof.flags.data_compress_algo = sv,
+                "data_compress_algo" => {
+                    prof.flags.data_compress_algo = match sv.trim().to_ascii_lowercase().as_str() {
+                        "2" | "zstd" => "Zstd".to_string(),
+                        "lzo" => "Lzo".to_string(),
+                        _ => "None".to_string(),
+                    };
+                }
                 "bind_device" => prof.flags.bind_device = bv,
                 "enable_kcp_proxy" => prof.flags.enable_kcp_proxy = bv,
                 "disable_kcp_input" => prof.flags.disable_kcp_input = bv,
@@ -1397,6 +1472,7 @@ struct InstanceSlot {
     last_sample_ms: i64,
     up_bps: u64,
     down_bps: u64,
+    peer_count: usize,
 }
 
 impl InstanceSlot {
@@ -1408,12 +1484,16 @@ impl InstanceSlot {
             match ch.try_wait() {
                 Ok(None) => return (true, Some(ch.id())),
                 Ok(Some(st)) => {
-                    self.last_error = Some(format!(
-                        "进程已退出（状态码: {}）",
-                        st.code()
-                            .map(|c| c.to_string())
-                            .unwrap_or_else(|| "未知".to_string())
-                    ));
+                    let code_str = st
+                        .code()
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "未知".to_string());
+                    let tail = extract_easytier_error_tail(&self.events);
+                    self.last_error = Some(if tail.is_empty() {
+                        format!("进程已退出（状态码: {}）", code_str)
+                    } else {
+                        format!("进程已退出（状态码: {}）: {}", code_str, tail)
+                    });
                     self.child = None;
                 }
                 Err(_) => {
@@ -1483,23 +1563,39 @@ fn stage_easytier_for_service(
         return Err("拒绝暂存包含符号链接的 easytier-core.exe".to_string());
     }
     reject_hardlinks(core_bin)?;
-    let staged_core = svc_root.join("easytier-core.exe");
-    if staged_core.exists() {
-        reject_hardlinks(&staged_core)?;
+    fn copy_if_changed_or_reuse(src: &Path, dst: &Path, label: &str) -> Result<(), String> {
+        if let (Ok(sm), Ok(dm)) = (fs::metadata(src), fs::metadata(dst)) {
+            if dm.is_file() && sm.len() == dm.len() {
+                return Ok(());
+            }
+        }
+        if dst.exists() {
+            reject_hardlinks(dst)?;
+        }
+        match fs::copy(src, dst) {
+            Ok(_) => Ok(()),
+            Err(e) if dst.is_file() => {
+                // If an active service instance holds an image lock, safely reuse the existing file.
+                if matches!(e.kind(), std::io::ErrorKind::PermissionDenied)
+                    || e.raw_os_error() == Some(32)
+                {
+                    Ok(())
+                } else {
+                    Err(format!("暂存 {} 到服务目录失败: {}", label, e))
+                }
+            }
+            Err(e) => Err(format!("暂存 {} 到服务目录失败: {}", label, e)),
+        }
     }
-    fs::copy(core_bin, &staged_core)
-        .map_err(|e| format!("暂存 easytier-core.exe 到服务目录失败: {}", e))?;
+    let staged_core = svc_root.join("easytier-core.exe");
+    copy_if_changed_or_reuse(core_bin, &staged_core, "easytier-core.exe")?;
     if let Some(parent) = core_bin.parent() {
         for dll in ["wintun.dll", "Packet.dll"] {
             let src = parent.join(dll);
             if src.is_file() && !has_reparse_point_in_ancestry(&src) {
                 reject_hardlinks(&src)?;
                 let dst = svc_root.join(dll);
-                if dst.exists() {
-                    reject_hardlinks(&dst)?;
-                }
-                fs::copy(&src, &dst)
-                    .map_err(|e| format!("暂存 {} 到服务目录失败: {}", dll, e))?;
+                copy_if_changed_or_reuse(&src, &dst, dll)?;
             }
         }
     }
@@ -1513,10 +1609,135 @@ fn stage_easytier_for_service(
     Ok((staged_core, staged_cfg))
 }
 
+const HISTORY_1M_CAP: usize = 60;
+const HISTORY_1H_CAP: usize = 60;
+const HISTORY_1H_BUCKET_MS: i64 = 60_000;
+const HISTORY_24H_CAP: usize = 96;
+const HISTORY_24H_BUCKET_MS: i64 = 15 * 60_000;
+const HISTORY_DISK_FILE: &str = "easytier-traffic-history.json";
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct BucketAccumulator {
+    bucket_ts_ms: i64,
+    sum_up: u128,
+    sum_down: u128,
+    count: u64,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct InstanceTrafficHistory {
+    points_1m: VecDeque<TelemetrySpeedPoint>,
+    buckets_1h: VecDeque<TelemetrySpeedPoint>,
+    acc_1h: Option<BucketAccumulator>,
+    buckets_24h: VecDeque<TelemetrySpeedPoint>,
+    acc_24h: Option<BucketAccumulator>,
+}
+
+impl InstanceTrafficHistory {
+    fn push_into_bucket(
+        buckets: &mut VecDeque<TelemetrySpeedPoint>,
+        acc_slot: &mut Option<BucketAccumulator>,
+        bucket_ms: i64,
+        cap: usize,
+        ts_ms: i64,
+        up_bps: u64,
+        down_bps: u64,
+    ) {
+        let bucket_ts = (ts_ms / bucket_ms) * bucket_ms;
+        match acc_slot {
+            Some(acc) if acc.bucket_ts_ms == bucket_ts => {
+                acc.sum_up = acc.sum_up.saturating_add(up_bps as u128);
+                acc.sum_down = acc.sum_down.saturating_add(down_bps as u128);
+                acc.count = acc.count.saturating_add(1);
+                let avg_up = (acc.sum_up / acc.count as u128) as u64;
+                let avg_down = (acc.sum_down / acc.count as u128) as u64;
+                if let Some(last) = buckets.back_mut().filter(|p| p.ts_ms == bucket_ts) {
+                    last.up_bps = avg_up;
+                    last.down_bps = avg_down;
+                } else {
+                    buckets.push_back(TelemetrySpeedPoint {
+                        ts_ms: bucket_ts,
+                        up_bps: avg_up,
+                        down_bps: avg_down,
+                    });
+                }
+            }
+            _ => {
+                *acc_slot = Some(BucketAccumulator {
+                    bucket_ts_ms: bucket_ts,
+                    sum_up: up_bps as u128,
+                    sum_down: down_bps as u128,
+                    count: 1,
+                });
+                buckets.push_back(TelemetrySpeedPoint {
+                    ts_ms: bucket_ts,
+                    up_bps,
+                    down_bps,
+                });
+            }
+        }
+        while buckets.len() > cap {
+            buckets.pop_front();
+        }
+    }
+
+    fn record(&mut self, ts_ms: i64, up_bps: u64, down_bps: u64) {
+        if let Some(last) = self.points_1m.back_mut() {
+            if ts_ms.saturating_sub(last.ts_ms) < 500 {
+                last.up_bps = up_bps;
+                last.down_bps = down_bps;
+                return;
+            }
+        }
+        self.points_1m.push_back(TelemetrySpeedPoint {
+            ts_ms,
+            up_bps,
+            down_bps,
+        });
+        while self.points_1m.len() > HISTORY_1M_CAP {
+            self.points_1m.pop_front();
+        }
+        Self::push_into_bucket(
+            &mut self.buckets_1h,
+            &mut self.acc_1h,
+            HISTORY_1H_BUCKET_MS,
+            HISTORY_1H_CAP,
+            ts_ms,
+            up_bps,
+            down_bps,
+        );
+        Self::push_into_bucket(
+            &mut self.buckets_24h,
+            &mut self.acc_24h,
+            HISTORY_24H_BUCKET_MS,
+            HISTORY_24H_CAP,
+            ts_ms,
+            up_bps,
+            down_bps,
+        );
+    }
+
+    fn snapshot_slices(
+        &self,
+    ) -> (
+        Vec<TelemetrySpeedPoint>,
+        Vec<TelemetrySpeedPoint>,
+        Vec<TelemetrySpeedPoint>,
+    ) {
+        (
+            self.points_1m.iter().cloned().collect(),
+            self.buckets_1h.iter().cloned().collect(),
+            self.buckets_24h.iter().cloned().collect(),
+        )
+    }
+}
+
 #[derive(Default)]
 pub struct EasyTierRuntimeManager {
     slots: Mutex<HashMap<String, InstanceSlot>>,
     external_rate: Mutex<(u64, u64, i64, u64, u64)>,
+    histories: Mutex<HashMap<String, InstanceTrafficHistory>>,
+    history_meta: Mutex<(bool, i64)>, // (loaded_from_disk, last_flush_ms)
 }
 
 impl Drop for EasyTierRuntimeManager {
@@ -1532,7 +1753,11 @@ impl EasyTierRuntimeManager {
             .lock()
             .map(|m| m.values().map(|s| s.rpc_port).collect())
             .unwrap_or_default();
-        if preferred >= 1024 && preferred < 65535 && !used.contains(&preferred) {
+        if preferred >= 1024
+            && preferred < 65535
+            && !used.contains(&preferred)
+            && std::net::TcpListener::bind(("127.0.0.1", preferred)).is_ok()
+        {
             return preferred;
         }
         for p in DEFAULT_EASYTIER_RPC_PORT..=15999 {
@@ -1567,7 +1792,18 @@ impl EasyTierRuntimeManager {
         // Ensure existing slot for same id is stopped first.
         let _ = self.stop_instance(&inst_id).await;
 
-        if run_mode.eq_ignore_ascii_case("service") {
+        let can_use_service_fallback = !effective_profile.flags.no_tun
+            && !crate::startup::is_process_elevated()
+            && !crate::storage::is_isolated_data_dir(base)
+            && crate::storage::is_live_app_dir(base)
+            && {
+                let (_, running, scm_pid) = query_scm_service_status();
+                running
+                    && scm_pid.is_some()
+                    && load_token_file(&service_program_data_dir().join(SERVICE_TOKEN_FILE)).is_ok()
+            };
+
+        if run_mode.eq_ignore_ascii_case("service") || can_use_service_fallback {
             if crate::storage::is_isolated_data_dir(base) || !crate::storage::is_live_app_dir(base) {
                 return Err("隔离数据目录禁止通过宿主机系统服务启动 EasyTier".to_string());
             }
@@ -1618,6 +1854,7 @@ impl EasyTierRuntimeManager {
                         last_sample_ms: 0,
                         up_bps: 0,
                         down_bps: 0,
+                        peer_count: 0,
                     },
                 );
             }
@@ -1630,6 +1867,9 @@ impl EasyTierRuntimeManager {
         atomic_write_str(&cfg_path, &toml_text)?;
 
         let mut cmd = Command::new(core_bin);
+        if let Some(bin_dir) = core_bin.parent() {
+            cmd.current_dir(bin_dir);
+        }
         cmd.arg("-c")
             .arg(&cfg_path)
             .arg("--rpc-portal")
@@ -1655,21 +1895,29 @@ impl EasyTierRuntimeManager {
         if let Some(err) = child.stderr.take() {
             spawn_event_reader(err, Arc::clone(&events));
         }
-        tokio::time::sleep(Duration::from_millis(180)).await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
         if let Ok(Some(st)) = child.try_wait() {
-            let tail = events
-                .lock()
-                .ok()
-                .and_then(|q| q.back().cloned())
-                .unwrap_or_default();
+            let tail = extract_easytier_error_tail(&events);
+            let rid = crate::startup::process_integrity_rid();
+            let priv_hint = if !effective_profile.flags.no_tun && !crate::startup::is_process_elevated()
+            {
+                if rid.is_some_and(|r| r < 0x3000) {
+                    "（当前进程完整性为 Medium 0x2000，创建 Wintun 虚拟网卡需要 High 0x3000 管理员完整性；请点击设置 -> 提权与自启 ->「以管理员身份重启」或切换服务模式）"
+                } else {
+                    "（提示：创建虚拟网卡需要管理员权限，请以管理员身份运行 Prismline，或安装 PrismlineService 切换服务模式，或开启 no_tun）"
+                }
+            } else {
+                ""
+            };
             return Err(format!(
-                "easytier-core 启动后立即退出（状态码 {:?}）{}",
+                "easytier-core 启动后立即退出（状态码 {:?}）{}{}",
                 st.code(),
                 if tail.is_empty() {
                     String::new()
                 } else {
                     format!(": {}", tail)
-                }
+                },
+                priv_hint
             ));
         }
         push_event_ring(&events, format!("已启动实例 {} (RPC 127.0.0.1:{})", inst_id, rpc_port));
@@ -1689,6 +1937,7 @@ impl EasyTierRuntimeManager {
                     last_sample_ms: 0,
                     up_bps: 0,
                     down_bps: 0,
+                    peer_count: 0,
                 },
             );
         }
@@ -1704,6 +1953,22 @@ impl EasyTierRuntimeManager {
         run_mode: &str,
         log_level: &str,
     ) -> Result<u16, String> {
+        self.start_config_server_with_opts(base, raw_server, machine_id, core_bin, run_mode, log_level, None, None, None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_config_server_with_opts(
+        &self,
+        base: &Path,
+        raw_server: &str,
+        machine_id: &str,
+        core_bin: &Path,
+        run_mode: &str,
+        log_level: &str,
+        rpc_portal_opt: Option<&str>,
+        config_dir_opt: Option<&Path>,
+        log_dir_opt: Option<&Path>,
+    ) -> Result<u16, String> {
         let Some(norm_url) = normalize_config_server_url(raw_server)? else {
             self.stop_config_server().await?;
             return Ok(0);
@@ -1712,7 +1977,7 @@ impl EasyTierRuntimeManager {
             return Err(format!("无效的 easytier-core.exe 路径: {}", core_bin.display()));
         }
         let clean_mid = machine_id.trim();
-        if clean_mid.is_empty() || clean_mid.starts_with('-') || has_bad_cli_chars(clean_mid) {
+        if !clean_mid.is_empty() && (clean_mid.starts_with('-') || has_bad_cli_chars(clean_mid)) {
             return Err("Machine ID 格式无效".to_string());
         }
         let safe_level = match log_level.trim().to_ascii_lowercase().as_str() {
@@ -1720,9 +1985,25 @@ impl EasyTierRuntimeManager {
             _ => "info".to_string(),
         };
         let _ = self.stop_config_server().await;
-        let rpc_port = self.pick_free_rpc_port(15890);
+        let requested_port = rpc_portal_opt
+            .and_then(|s| s.rsplit(':').next())
+            .and_then(|p| p.parse::<u16>().ok())
+            .filter(|p| *p >= 1024);
+        let rpc_port = requested_port
+            .map(|p| self.pick_free_rpc_port(p))
+            .unwrap_or_else(|| self.pick_free_rpc_port(15999));
 
-        if run_mode.eq_ignore_ascii_case("service") {
+        let can_use_service_fallback = !crate::startup::is_process_elevated()
+            && !crate::storage::is_isolated_data_dir(base)
+            && crate::storage::is_live_app_dir(base)
+            && {
+                let (_, running, scm_pid) = query_scm_service_status();
+                running
+                    && scm_pid.is_some()
+                    && load_token_file(&service_program_data_dir().join(SERVICE_TOKEN_FILE)).is_ok()
+            };
+
+        if run_mode.eq_ignore_ascii_case("service") || can_use_service_fallback {
             if crate::storage::is_isolated_data_dir(base) || !crate::storage::is_live_app_dir(base) {
                 return Err("隔离数据目录禁止通过宿主机系统服务启动配置服务器".to_string());
             }
@@ -1744,7 +2025,11 @@ impl EasyTierRuntimeManager {
                     config_path: None,
                     rpc_port,
                     config_server: Some(norm_url.clone()),
-                    machine_id: Some(clean_mid.to_string()),
+                    machine_id: if clean_mid.is_empty() {
+                        None
+                    } else {
+                        Some(clean_mid.to_string())
+                    },
                     log_level: safe_level,
                 },
                 Some(expected_pid),
@@ -1771,6 +2056,7 @@ impl EasyTierRuntimeManager {
                         last_sample_ms: 0,
                         up_bps: 0,
                         down_bps: 0,
+                        peer_count: 0,
                     },
                 );
             }
@@ -1778,15 +2064,31 @@ impl EasyTierRuntimeManager {
         }
 
         let mut cmd = Command::new(core_bin);
-        cmd.arg("--config-server")
-            .arg(&norm_url)
-            .arg("--machine-id")
-            .arg(clean_mid)
-            .arg("--rpc-portal")
+        if let Some(bin_dir) = core_bin.parent() {
+            cmd.current_dir(bin_dir);
+        }
+        if let Some(cfg_dir) = config_dir_opt {
+            validate_easytier_dir_path(cfg_dir, "配置目录")?;
+            let _ = fs::create_dir_all(cfg_dir);
+            cmd.arg("--config-dir").arg(cfg_dir);
+        }
+        cmd.arg("--config-server").arg(&norm_url);
+        if !clean_mid.is_empty() {
+            cmd.arg("--machine-id").arg(clean_mid);
+        }
+        cmd.arg("--rpc-portal")
             .arg(format!("127.0.0.1:{}", rpc_port))
             .arg("--console-log-level")
-            .arg(&safe_level)
-            .stdin(Stdio::null())
+            .arg(&safe_level);
+        if let Some(log_dir) = log_dir_opt {
+            validate_easytier_dir_path(log_dir, "日志目录")?;
+            let _ = fs::create_dir_all(log_dir);
+            cmd.arg("--file-log-level")
+                .arg(&safe_level)
+                .arg("--file-log-dir")
+                .arg(log_dir);
+        }
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(target_os = "windows")]
@@ -1805,9 +2107,24 @@ impl EasyTierRuntimeManager {
         if let Some(err) = child.stderr.take() {
             spawn_event_reader(err, Arc::clone(&events));
         }
-        tokio::time::sleep(Duration::from_millis(180)).await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
         if let Ok(Some(st)) = child.try_wait() {
-            return Err(format!("配置服务器连接启动后退出（状态码 {:?}）", st.code()));
+            let tail = extract_easytier_error_tail(&events);
+            let priv_hint = if !crate::startup::is_process_elevated() {
+                "（提示：创建虚拟网卡需要管理员权限，请以管理员身份运行 Prismline，或安装 PrismlineService 切换服务模式）"
+            } else {
+                ""
+            };
+            return Err(format!(
+                "配置服务器连接启动后退出（状态码 {:?}）{}{}",
+                st.code(),
+                if tail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", tail)
+                },
+                priv_hint
+            ));
         }
         push_event_ring(&events, format!("已连接配置服务器 {}", norm_url));
         if let Ok(mut map) = self.slots.lock() {
@@ -1826,6 +2143,7 @@ impl EasyTierRuntimeManager {
                     last_sample_ms: 0,
                     up_bps: 0,
                     down_bps: 0,
+                    peer_count: 0,
                 },
             );
         }
@@ -1886,10 +2204,19 @@ impl EasyTierRuntimeManager {
         cli_bin: Option<&Path>,
         external_running: bool,
     ) -> (Vec<EasyTierInstanceRuntime>, Option<EasyTierInstanceRuntime>) {
+        self.collect_instance_runtimes_with_portal(cli_bin, external_running, None)
+    }
+
+    pub fn collect_instance_runtimes_with_portal(
+        &self,
+        cli_bin: Option<&Path>,
+        external_running: bool,
+        configured_rpc_portal: Option<&str>,
+    ) -> (Vec<EasyTierInstanceRuntime>, Option<EasyTierInstanceRuntime>) {
         let now_ms = Utc::now().timestamp_millis();
         let mut runtimes = Vec::new();
         let mut cfg_srv_rt = None;
-        let mut used_default_rpc = false;
+        let mut used_rpc_ports: std::collections::HashSet<u16> = std::collections::HashSet::new();
 
         struct SlotSnap {
             id: String,
@@ -1910,8 +2237,8 @@ impl EasyTierRuntimeManager {
             map.iter_mut()
                 .map(|(id, slot)| {
                     let (running, pid) = slot.reap_alive();
-                    if slot.rpc_port == DEFAULT_EASYTIER_RPC_PORT {
-                        used_default_rpc = true;
+                    if running {
+                        used_rpc_ports.insert(slot.rpc_port);
                     }
                     let events = slot
                         .events
@@ -1971,8 +2298,12 @@ impl EasyTierRuntimeManager {
                                     slot.last_tx = tx_total;
                                     slot.last_rx = rx_total;
                                     slot.last_sample_ms = now_ms;
+                                    slot.peer_count = peers.len();
                                 }
                             }
+                        }
+                        if snap.last_sample_ms > 0 {
+                            self.record_traffic_sample(&snap.id, now_ms, up_bps, down_bps);
                         }
                     }
                     if let Some(raw_node) =
@@ -1982,6 +2313,7 @@ impl EasyTierRuntimeManager {
                     }
                 }
             }
+            let (history_1m, history_1h, history_24h) = self.traffic_history_for(&snap.id);
             let rt = EasyTierInstanceRuntime {
                 network_id: snap.id.clone(),
                 running: snap.running,
@@ -1996,6 +2328,9 @@ impl EasyTierRuntimeManager {
                 peers,
                 events: snap.events,
                 last_error: snap.last_error,
+                history_1m,
+                history_1h,
+                history_24h,
             };
             if snap.id == EASYTIER_CONFIG_SERVER_ID {
                 cfg_srv_rt = Some(rt);
@@ -2004,13 +2339,34 @@ impl EasyTierRuntimeManager {
             }
         }
 
-        // Read-only probe for external easytier-gui / easytier-core on default RPC 15888.
-        if external_running && !used_default_rpc {
-            if let Some(cli) = cli_bin {
-                if let Some(raw_peers) =
-                    run_easytier_cli_json(cli, DEFAULT_EASYTIER_RPC_PORT, &["peer"])
-                {
+        // Read-only probe for external / remote easytier-gui / easytier-core across configured, 15999, and 15888 RPC ports.
+        if let Some(cli) = cli_bin {
+            let mut candidate_ports: Vec<u16> = Vec::new();
+            let configured_port = configured_rpc_portal
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|s| s.rsplit(':').next())
+                .and_then(|p| p.parse::<u16>().ok())
+                .filter(|p| *p >= 1024);
+            if let Some(cp) = configured_port {
+                candidate_ports.push(cp);
+            }
+            if external_running {
+                for p in [ALT_EASYTIER_RPC_PORT, DEFAULT_EASYTIER_RPC_PORT] {
+                    if !candidate_ports.contains(&p) {
+                        candidate_ports.push(p);
+                    }
+                }
+            }
+            for rpc_port in candidate_ports {
+                if used_rpc_ports.contains(&rpc_port) {
+                    continue;
+                }
+                if let Some(raw_peers) = run_easytier_cli_json(cli, rpc_port, &["peer"]) {
                     let peers = parse_easytier_cli_peers_json(&raw_peers);
+                    if peers.is_empty() && !external_running {
+                        continue;
+                    }
                     let tx_total: u64 = peers.iter().map(|p| p.tx_bytes).sum();
                     let rx_total: u64 = peers.iter().map(|p| p.rx_bytes).sum();
                     let (mut up_bps, mut down_bps) = (0u64, 0u64);
@@ -2023,28 +2379,92 @@ impl EasyTierRuntimeManager {
                         *g = (tx_total, rx_total, now_ms, up_bps, down_bps);
                     }
                     let node_detail =
-                        run_easytier_cli_json(cli, DEFAULT_EASYTIER_RPC_PORT, &["node", "info"])
+                        run_easytier_cli_json(cli, rpc_port, &["node", "info"])
                             .and_then(|s| parse_easytier_cli_node_json(&s));
+                    self.record_traffic_sample("__external__", now_ms, up_bps, down_bps);
+                    let (history_1m, history_1h, history_24h) =
+                        self.traffic_history_for("__external__");
                     runtimes.push(EasyTierInstanceRuntime {
                         network_id: "__external__".to_string(),
                         running: true,
-                        run_mode: "external".to_string(),
+                        run_mode: if external_running {
+                            "external".to_string()
+                        } else {
+                            "remote".to_string()
+                        },
                         pid: None,
-                        rpc_port: Some(DEFAULT_EASYTIER_RPC_PORT),
+                        rpc_port: Some(rpc_port),
                         up_bps,
                         down_bps,
                         tx_total_bytes: tx_total,
                         rx_total_bytes: rx_total,
                         node_detail,
                         peers,
-                        events: vec!["已只读连接到外部 EasyTier RPC (127.0.0.1:15888)".to_string()],
+                        events: vec![format!("已只读连接到 EasyTier RPC (127.0.0.1:{})", rpc_port)],
                         last_error: None,
+                        history_1m,
+                        history_1h,
+                        history_24h,
                     });
+                    break;
                 }
             }
         }
 
         (runtimes, cfg_srv_rt)
+    }
+
+    pub fn record_start_error(&self, instance_id: &str, err: String) {
+        if let Ok(mut map) = self.slots.lock() {
+            if let Some(slot) = map.get_mut(instance_id) {
+                let (running, _) = slot.reap_alive();
+                if running {
+                    return;
+                }
+                slot.last_error = Some(err.clone());
+                push_event_ring(&slot.events, format!("启动失败: {}", err));
+            } else {
+                let events = Arc::new(Mutex::new(VecDeque::new()));
+                push_event_ring(&events, format!("启动失败: {}", err));
+                map.insert(
+                    instance_id.to_string(),
+                    InstanceSlot {
+                        child: None,
+                        via_service: false,
+                        service_pid: None,
+                        rpc_port: 0,
+                        run_mode: "normal".to_string(),
+                        events,
+                        last_error: Some(err),
+                        last_tx: 0,
+                        last_rx: 0,
+                        last_sample_ms: 0,
+                        up_bps: 0,
+                        down_bps: 0,
+                        peer_count: 0,
+                    },
+                );
+            }
+        }
+    }
+
+    pub fn running_instance_ids(&self) -> Vec<String> {
+        self.slots
+            .lock()
+            .ok()
+            .map(|mut m| {
+                m.iter_mut()
+                    .filter_map(|(id, slot)| slot.reap_alive().0.then_some(id.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn total_cached_peer_count(&self) -> usize {
+        self.slots
+            .lock()
+            .map(|m| m.values().map(|s| s.peer_count).sum())
+            .unwrap_or(0)
     }
 
     pub fn rpc_port_for(&self, instance_id: &str) -> Option<u16> {
@@ -2053,6 +2473,133 @@ impl EasyTierRuntimeManager {
             .ok()
             .and_then(|m| m.get(instance_id).map(|s| s.rpc_port))
     }
+
+    pub fn is_instance_running(&self, instance_id: &str) -> bool {
+        self.slots
+            .lock()
+            .ok()
+            .and_then(|mut m| m.get_mut(instance_id).map(|s| s.reap_alive().0))
+            .unwrap_or(false)
+    }
+
+    pub fn record_traffic_sample(&self, instance_id: &str, ts_ms: i64, up_bps: u64, down_bps: u64) {
+        if let Ok(mut map) = self.histories.lock() {
+            map.entry(instance_id.to_string())
+                .or_default()
+                .record(ts_ms, up_bps, down_bps);
+        }
+    }
+
+    pub fn traffic_history_for(
+        &self,
+        instance_id: &str,
+    ) -> (
+        Vec<TelemetrySpeedPoint>,
+        Vec<TelemetrySpeedPoint>,
+        Vec<TelemetrySpeedPoint>,
+    ) {
+        self.histories
+            .lock()
+            .ok()
+            .and_then(|m| m.get(instance_id).map(|h| h.snapshot_slices()))
+            .unwrap_or_default()
+    }
+
+    pub fn ensure_history_loaded(&self, base: &Path) {
+        let need_load = self
+            .history_meta
+            .lock()
+            .ok()
+            .is_some_and(|m| !m.0);
+        if !need_load {
+            return;
+        }
+        let path = base.join(HISTORY_DISK_FILE);
+        let loaded = fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<HashMap<String, InstanceTrafficHistory>>(&raw).ok())
+            .unwrap_or_default();
+        let cutoff_24h = Utc::now().timestamp_millis() - 24 * 3_600_000;
+        if let Ok(mut map) = self.histories.lock() {
+            for (k, mut hist) in loaded {
+                hist.buckets_24h.retain(|p| p.ts_ms >= cutoff_24h);
+                hist.buckets_1h
+                    .retain(|p| p.ts_ms >= Utc::now().timestamp_millis() - 3_600_000);
+                hist.points_1m.clear();
+                map.entry(k).or_insert(hist);
+            }
+        }
+        if let Ok(mut meta) = self.history_meta.lock() {
+            meta.0 = true;
+        }
+    }
+
+    pub fn flush_history_if_due(&self, base: &Path, force: bool) {
+        let now_ms = Utc::now().timestamp_millis();
+        let should_flush = self.history_meta.lock().ok().is_some_and(|mut meta| {
+            if !force && now_ms.saturating_sub(meta.1) < 60_000 {
+                return false;
+            }
+            meta.1 = now_ms;
+            true
+        });
+        if !should_flush {
+            return;
+        }
+        let snapshot_json = self
+            .histories
+            .lock()
+            .ok()
+            .filter(|m| !m.is_empty())
+            .and_then(|m| serde_json::to_string(&*m).ok());
+        if let Some(json) = snapshot_json {
+            let _ = atomic_write_str(&base.join(HISTORY_DISK_FILE), &json);
+        }
+    }
+
+    pub fn has_any_running(&self) -> bool {
+        self.slots
+            .lock()
+            .ok()
+            .is_some_and(|mut m| m.values_mut().any(|s| s.reap_alive().0))
+    }
+
+    pub fn managed_pids(&self) -> std::collections::HashSet<u32> {
+        let mut out = std::collections::HashSet::new();
+        if let Ok(mut map) = self.slots.lock() {
+            for slot in map.values_mut() {
+                let (running, pid) = slot.reap_alive();
+                if running {
+                    if let Some(p) = pid {
+                        out.insert(p);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+pub fn validate_easytier_dir_path(path: &Path, label: &str) -> Result<(), String> {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
+        return Err(format!("EasyTier {} 路径无效", label));
+    }
+    let normalized = trimmed.replace('/', "\\");
+    if normalized.starts_with(r"\\") {
+        return Err(format!("安全策略禁止 EasyTier {} 使用 UNC 路径", label));
+    }
+    if normalized.split('\\').any(|seg| seg == "..") {
+        return Err(format!("安全策略禁止 EasyTier {} 包含 '..' 穿越片段", label));
+    }
+    if !path.is_absolute() {
+        return Err(format!("EasyTier {} 必须为绝对路径", label));
+    }
+    if path.exists() && crate::service_ipc::has_reparse_point_in_ancestry(path) {
+        return Err(format!("EasyTier {} 检测到符号链接或重解析点，已拒绝", label));
+    }
+    Ok(())
 }
 
 pub fn select_easytier_windows_asset(assets: &[serde_json::Value]) -> Option<(String, String, Option<String>)> {
@@ -2081,6 +2628,58 @@ pub fn select_easytier_windows_asset(assets: &[serde_json::Value]) -> Option<(St
         }
     }
     None
+}
+
+pub async fn check_easytier_release_with_settings(
+    current_version: Option<String>,
+    settings: &crate::models::AppSettings,
+    core_running: bool,
+    prefer_proxy: Option<bool>,
+) -> Result<EasyTierReleaseInfo, String> {
+    let attempts = crate::github_mirror::build_candidate_attempts(
+        "https://api.github.com/repos/EasyTier/EasyTier/releases/latest",
+        settings,
+        core_running,
+        prefer_proxy,
+    );
+    let (body, _used) = crate::github_mirror::fetch_capped_with_attempts(
+        &attempts,
+        2 * 1024 * 1024,
+        12,
+        Some("application/vnd.github+json"),
+        "EasyTier Release 响应体",
+    )
+    .await?;
+    let json: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|_| "解析 EasyTier Release JSON 失败".to_string())?;
+    let latest_version = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Release 响应缺少 tag_name".to_string())?
+        .to_string();
+    let release_url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .filter(|s| is_allowed_github_release_url(s))
+        .unwrap_or("https://github.com/EasyTier/EasyTier/releases")
+        .to_string();
+    let assets = json
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .map(|a| a.as_slice())
+        .unwrap_or(&[]);
+    let selected = select_easytier_windows_asset(assets);
+    Ok(EasyTierReleaseInfo {
+        has_update: compare_semver_newer(current_version.as_deref(), &latest_version),
+        current_version,
+        latest_version,
+        asset_name: selected.as_ref().map(|x| x.0.clone()),
+        download_url: selected.as_ref().map(|x| x.1.clone()),
+        asset_sha256: selected.and_then(|x| x.2),
+        release_url,
+    })
 }
 
 pub async fn check_easytier_release(
@@ -2246,6 +2845,164 @@ fn inspect_easytier_zip_entries(zip_path: &Path) -> Result<Vec<(String, String)>
         return Err("压缩包中未找到 easytier-core.exe".to_string());
     }
     Ok(selected)
+}
+
+pub async fn install_easytier_release_with_settings(
+    base: &Path,
+    download_url: &str,
+    asset_name: &str,
+    expected_sha256: Option<&str>,
+    settings: &crate::models::AppSettings,
+    core_running: bool,
+    prefer_proxy: Option<bool>,
+) -> Result<String, String> {
+    let (tag, url_file) = parse_github_release_download_url(download_url, "EasyTier/EasyTier")?;
+    if url_file != asset_name || !asset_name.to_ascii_lowercase().ends_with(".zip") {
+        return Err("EasyTier 下载地址与目标文件名不匹配".to_string());
+    }
+    let api_url = format!(
+        "https://api.github.com/repos/EasyTier/EasyTier/releases/tags/{}",
+        url::form_urlencoded::byte_serialize(tag.as_bytes()).collect::<String>()
+    );
+    let meta_attempts = crate::github_mirror::build_candidate_attempts(
+        &api_url,
+        settings,
+        core_running,
+        prefer_proxy,
+    );
+    let authoritative_sha256 = match crate::github_mirror::fetch_capped_with_attempts(
+        &meta_attempts,
+        2 * 1024 * 1024,
+        12,
+        Some("application/vnd.github+json"),
+        "EasyTier Release 元数据",
+    )
+    .await
+    {
+        Ok((meta_bytes, _)) => serde_json::from_slice::<serde_json::Value>(&meta_bytes)
+            .ok()
+            .and_then(|meta_json| {
+                meta_json
+                    .get("assets")
+                    .and_then(|v| v.as_array())
+                    .and_then(|assets| {
+                        assets.iter().find_map(|a| {
+                            if a.get("name").and_then(|v| v.as_str()) != Some(asset_name) {
+                                return None;
+                            }
+                            a.get("digest")
+                                .and_then(|v| v.as_str())
+                                .and_then(|d| d.strip_prefix("sha256:"))
+                                .map(|h| h.trim().to_ascii_lowercase())
+                                .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                        })
+                    })
+            }),
+        Err(_) => None,
+    };
+    let caller_sha = expected_sha256
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    if let (Some(auth), Some(caller)) = (authoritative_sha256.as_ref(), caller_sha.as_ref()) {
+        if auth != caller {
+            return Err("传入的 SHA256 与 GitHub Release 官方摘要不一致，已拒绝安装".to_string());
+        }
+    }
+    let want_sha256 = authoritative_sha256.or(caller_sha).ok_or_else(|| {
+        "未能获取官方 SHA-256 校验摘要，为确保安全已拒绝自动安装（请稍后重试或手动放入可信发行包）"
+            .to_string()
+    })?;
+    if want_sha256.len() != 64 || !want_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("SHA-256 校验摘要格式无效，已拒绝安装".to_string());
+    }
+
+    let dl_attempts = crate::github_mirror::build_candidate_attempts(
+        download_url,
+        settings,
+        core_running,
+        prefer_proxy,
+    );
+    let (bytes, _used) = crate::github_mirror::fetch_capped_with_attempts(
+        &dl_attempts,
+        MAX_EASYTIER_ZIP_BYTES as usize,
+        120,
+        None,
+        "EasyTier 官方发行包",
+    )
+    .await?;
+
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let got: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect();
+    if got != want_sha256 {
+        return Err(format!(
+            "EasyTier SHA256 校验失败（期望 {}，实际 {}）",
+            want_sha256, got
+        ));
+    }
+
+    let bin_dir = base.join("bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| format!("创建 bin 目录失败: {}", e))?;
+    if has_reparse_point_in_ancestry(&bin_dir) {
+        return Err("拒绝写入包含符号链接或重解析点的 bin 目录".to_string());
+    }
+    let stage_dir = bin_dir.join(format!(".easytier-stage-{}", Uuid::new_v4().simple()));
+    fs::create_dir_all(&stage_dir).map_err(|e| format!("创建暂存目录失败: {}", e))?;
+    if has_reparse_point_in_ancestry(&stage_dir) {
+        return Err("拒绝使用包含符号链接的暂存目录".to_string());
+    }
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(stage_dir.clone());
+
+    let dl_path = stage_dir.join(asset_name);
+    fs::write(&dl_path, &bytes).map_err(|e| format!("写入临时包失败: {}", e))?;
+    let entries = inspect_easytier_zip_entries(&dl_path)?;
+    let tar_bin = crate::service_ipc::system32_exe_path("tar.exe");
+    let mut cmd = Command::new(tar_bin);
+    cmd.arg("-xf").arg(&dl_path).arg("-C").arg(&stage_dir).arg("--");
+    for (entry, _) in &entries {
+        cmd.arg(entry);
+    }
+    let _ = run_command_with_timeout(cmd, Duration::from_secs(30), "解压 EasyTier 发行包")?;
+
+    let mut core_ver = None;
+    for (entry, leaf) in &entries {
+        let src = stage_dir.join(entry);
+        if has_reparse_point_in_ancestry(&src) || !src.is_file() {
+            return Err(format!("压缩包解压项异常: {}", leaf));
+        }
+        reject_hardlinks(&src)?;
+        if leaf.ends_with(".exe") || leaf.ends_with(".dll") {
+            let mut f = fs::File::open(&src).map_err(|e| format!("读取解压文件失败: {}", e))?;
+            let mut mz = [0u8; 2];
+            use std::io::Read as _;
+            f.read_exact(&mut mz).map_err(|_| format!("{} 不是合法 Windows 可执行文件", leaf))?;
+            if &mz != b"MZ" {
+                return Err(format!("{} 缺少 PE MZ 文件头", leaf));
+            }
+        }
+        let dst = bin_dir.join(leaf);
+        let tmp_dst = bin_dir.join(format!(".{}.tmp", leaf));
+        fs::copy(&src, &tmp_dst).map_err(|e| format!("写入 {} 失败: {}", leaf, e))?;
+        if let Err(_) = fs::rename(&tmp_dst, &dst) {
+            let _ = fs::remove_file(&dst);
+            fs::rename(&tmp_dst, &dst).map_err(|e| format!("替换 {} 失败（可能正在运行）: {}", leaf, e))?;
+        }
+        if leaf == "easytier-core.exe" {
+            core_ver = read_easytier_version(&dst);
+        }
+    }
+    Ok(core_ver.unwrap_or_else(|| tag))
 }
 
 pub async fn install_easytier_release(
@@ -2429,6 +3186,173 @@ pub async fn install_easytier_release(
     Ok(core_ver.unwrap_or_else(|| "installed".to_string()))
 }
 
+pub fn detect_easytier_virtual_nic_dlls(
+    base: &Path,
+    et_bin: Option<&Path>,
+) -> (Option<PathBuf>, bool) {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(p) = et_bin.and_then(|b| b.parent()) {
+        dirs.push(p.to_path_buf());
+    }
+    dirs.push(base.join("bin"));
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        dirs.push(PathBuf::from(pf).join("EasyTier"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join("Programs").join("EasyTier"));
+    }
+    let mut wintun_path = None;
+    let mut packet_present = false;
+    for d in dirs {
+        if wintun_path.is_none() {
+            let cand = d.join("wintun.dll");
+            if cand.is_file() {
+                wintun_path = Some(cand);
+            }
+        }
+        if !packet_present && d.join("Packet.dll").is_file() {
+            packet_present = true;
+        }
+    }
+    (wintun_path, packet_present)
+}
+
+#[cfg(target_os = "windows")]
+fn verify_and_preinstall_wintun(dll_path: &Path, try_create_adapter: bool) -> Result<String, String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{PCSTR, PCWSTR};
+    use windows::Win32::Foundation::{FreeLibrary, HMODULE};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    if has_reparse_point_in_ancestry(dll_path) || !dll_path.is_file() {
+        return Err(format!("无效的 wintun.dll 路径: {}", dll_path.display()));
+    }
+    let wide_path: Vec<u16> = OsStr::new(dll_path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let hmod: HMODULE = unsafe { LoadLibraryW(PCWSTR(wide_path.as_ptr())) }
+        .map_err(|e| format!("加载 wintun.dll 失败（可能架构不匹配或文件损坏）: {}", e))?;
+
+    struct LibGuard(HMODULE);
+    impl Drop for LibGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = FreeLibrary(self.0);
+            }
+        }
+    }
+    let _guard = LibGuard(hmod);
+
+    let create_sym = unsafe { GetProcAddress(hmod, PCSTR(b"WintunCreateAdapter\0".as_ptr())) };
+    let close_sym = unsafe { GetProcAddress(hmod, PCSTR(b"WintunCloseAdapter\0".as_ptr())) };
+    let ver_sym = unsafe { GetProcAddress(hmod, PCSTR(b"WintunGetRunningDriverVersion\0".as_ptr())) };
+    if create_sym.is_none() || close_sym.is_none() {
+        return Err("wintun.dll 缺少必要的 Wintun 导出函数".to_string());
+    }
+
+    if !try_create_adapter {
+        return Ok("wintun.dll 已安装并通过加载校验（首次创建虚拟网卡需管理员权限或启用 PrismlineService）".to_string());
+    }
+
+    type CreateFn = unsafe extern "system" fn(*const u16, *const u16, *const u8) -> *mut std::ffi::c_void;
+    type CloseFn = unsafe extern "system" fn(*mut std::ffi::c_void);
+    type VerFn = unsafe extern "system" fn() -> u32;
+
+    let create_fn: CreateFn = unsafe { std::mem::transmute(create_sym.unwrap()) };
+    let close_fn: CloseFn = unsafe { std::mem::transmute(close_sym.unwrap()) };
+    let name_w: Vec<u16> = OsStr::new("PrismlineWintunCheck")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let type_w: Vec<u16> = OsStr::new("EasyTier")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let adapter = unsafe { create_fn(name_w.as_ptr(), type_w.as_ptr(), std::ptr::null()) };
+    if adapter.is_null() {
+        return Err("Wintun 驱动初始化失败（请确认以管理员身份运行且系统未被安全软件拦截驱动安装）".to_string());
+    }
+    let drv_ver = if let Some(vs) = ver_sym {
+        let ver_fn: VerFn = unsafe { std::mem::transmute(vs) };
+        let v = unsafe { ver_fn() };
+        format!("v{}.{}", v >> 16, v & 0xFFFF)
+    } else {
+        "ready".to_string()
+    };
+    unsafe {
+        close_fn(adapter);
+    }
+    Ok(format!("EasyTier Wintun 虚拟网卡驱动已安装并验证通过 ({})", drv_ver))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn verify_and_preinstall_wintun(_dll_path: &Path, _try_create_adapter: bool) -> Result<String, String> {
+    Err("仅 Windows 支持 Wintun 虚拟网卡驱动安装".to_string())
+}
+
+pub async fn install_easytier_virtual_nic(
+    base: &Path,
+    et_bin: Option<&Path>,
+    proxy_port: Option<u16>,
+) -> Result<String, String> {
+    let (mut wintun_path, mut packet_present) = detect_easytier_virtual_nic_dlls(base, et_bin);
+    if wintun_path.is_none() || !packet_present {
+        let info = check_easytier_release(None, proxy_port).await?;
+        let url = info
+            .download_url
+            .ok_or_else(|| "未找到匹配的 EasyTier Windows 发行包".to_string())?;
+        let asset = info
+            .asset_name
+            .ok_or_else(|| "EasyTier 发行包缺少文件名".to_string())?;
+        let _ = install_easytier_release(
+            base,
+            &url,
+            &asset,
+            info.asset_sha256.as_deref(),
+            proxy_port,
+        )
+        .await?;
+        let detected = detect_easytier_virtual_nic_dlls(base, et_bin);
+        wintun_path = detected.0;
+        packet_present = detected.1;
+    }
+
+    let dll = wintun_path.ok_or_else(|| "安装发行包后仍未找到 wintun.dll".to_string())?;
+    // If custom et_bin resides in another writable directory, keep DLLs colocated for convenience.
+    if let Some(target_dir) = et_bin.and_then(|b| b.parent()) {
+        if !has_reparse_point_in_ancestry(target_dir) && target_dir != dll.parent().unwrap_or(target_dir) {
+            let dst_wintun = target_dir.join("wintun.dll");
+            if !dst_wintun.is_file() {
+                let _ = fs::copy(&dll, &dst_wintun);
+            }
+            if packet_present {
+                let src_pkt = dll.parent().unwrap_or(target_dir).join("Packet.dll");
+                let dst_pkt = target_dir.join("Packet.dll");
+                if src_pkt.is_file() && !dst_pkt.is_file() {
+                    let _ = fs::copy(&src_pkt, &dst_pkt);
+                }
+            }
+        }
+    }
+    let elevated = crate::startup::is_process_elevated();
+    if elevated {
+        let svc_dir = service_program_data_dir().join("easytier");
+        if svc_dir.is_dir() && !has_reparse_point_in_ancestry(&svc_dir) {
+            let _ = fs::copy(&dll, svc_dir.join("wintun.dll"));
+            let src_pkt = dll.parent().unwrap_or(base).join("Packet.dll");
+            if src_pkt.is_file() {
+                let _ = fs::copy(&src_pkt, svc_dir.join("Packet.dll"));
+            }
+        }
+    }
+    let dll_clone = dll.clone();
+    tokio::task::spawn_blocking(move || verify_and_preinstall_wintun(&dll_clone, elevated))
+        .await
+        .map_err(|e| format!("验证 Wintun 驱动失败: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2500,6 +3424,33 @@ mod tests {
         assert!(toml.contains("[vpn_portal_config]"));
         assert!(toml.contains("[acl.acl_v1]"));
         assert!(toml.contains("enable_kcp_proxy = true"));
+        assert!(toml.contains("data_compress_algo = 2"));
+        let id_line = toml
+            .lines()
+            .find(|l| l.starts_with("instance_id = "))
+            .expect("instance_id line");
+        let emitted_id = id_line
+            .trim_start_matches("instance_id = ")
+            .trim_matches('"');
+        assert!(Uuid::parse_str(emitted_id).is_ok(), "instance_id must be valid UUID: {}", emitted_id);
+
+        let mut none_prof = prof.clone();
+        none_prof.id = "shiran-demo".to_string();
+        none_prof.flags.data_compress_algo = "None".to_string();
+        let none_toml = render_easytier_toml(&none_prof).unwrap();
+        assert!(none_toml.contains("data_compress_algo = 1"));
+        let none_id = none_toml
+            .lines()
+            .find(|l| l.starts_with("instance_id = "))
+            .unwrap()
+            .trim_start_matches("instance_id = ")
+            .trim_matches('"');
+        assert!(Uuid::parse_str(none_id).is_ok());
+        assert_eq!(
+            easytier_instance_uuid("shiran-demo"),
+            none_id,
+            "derived UUID must be deterministic"
+        );
 
         let parsed = parse_easytier_toml_to_profile(&toml, None).unwrap();
         assert_eq!(parsed.network_name, "demo-net");
@@ -2568,5 +3519,45 @@ mod tests {
         p.id = "__config_server__".to_string();
         p.normalize();
         assert_ne!(p.id, "__config_server__");
+    }
+
+    #[test]
+    fn traffic_history_aggregates_1m_1h_and_24h_buckets() {
+        let mgr = EasyTierRuntimeManager::default();
+        let base_ms = 1_700_000_000_000_i64;
+        mgr.record_traffic_sample("mesh-a", base_ms, 1000, 2000);
+        mgr.record_traffic_sample("mesh-a", base_ms + 2_000, 3000, 6000);
+        mgr.record_traffic_sample("mesh-a", base_ms + 65_000, 5000, 10000);
+        let (h1m, h1h, h24h) = mgr.traffic_history_for("mesh-a");
+        assert_eq!(h1m.len(), 3);
+        assert_eq!(h1h.len(), 2);
+        assert_eq!(h1h[0].up_bps, 2000);
+        assert_eq!(h1h[0].down_bps, 4000);
+        assert!(!h24h.is_empty());
+
+        let tmp = std::env::temp_dir().join(format!("prismline-et-vnic-{}", Uuid::new_v4()));
+        let _ = fs::create_dir_all(tmp.join("bin"));
+        assert_eq!(detect_easytier_virtual_nic_dlls(&tmp, None), (None, false));
+        let _ = fs::write(tmp.join("bin").join("wintun.dll"), b"MZ");
+        let _ = fs::write(tmp.join("bin").join("Packet.dll"), b"MZ");
+        let (wt, pkt) = detect_easytier_virtual_nic_dlls(&tmp, None);
+        assert!(wt.is_some());
+        assert!(pkt);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_easytier_error_tail_skips_generic_summary_and_keeps_root_cause() {
+        let events = Arc::new(Mutex::new(VecDeque::new()));
+        push_event_ring(&events, "INFO starting instance office-mesh".to_string());
+        push_event_ring(&events, "ERROR wintun::log: Failed to create adapter: Access is denied".to_string());
+        push_event_ring(&events, "ERROR CORE: error=some instances stopped with errors".to_string());
+        let tail = extract_easytier_error_tail(&events);
+        assert!(tail.contains("Failed to create adapter: Access is denied"), "got: {}", tail);
+        assert!(!tail.contains("some instances stopped with errors"), "should omit generic summary when root cause exists: {}", tail);
+
+        let only_generic = Arc::new(Mutex::new(VecDeque::new()));
+        push_event_ring(&only_generic, "ERROR CORE: error=some instances stopped with errors".to_string());
+        assert!(extract_easytier_error_tail(&only_generic).contains("some instances stopped with errors"));
     }
 }

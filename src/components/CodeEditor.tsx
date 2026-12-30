@@ -472,7 +472,7 @@ export function CodeEditor({
     <div
       data-testid={testId ? `${testId}-wrapper` : undefined}
       onKeyDown={handleContainerKeyDown}
-      className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)] overflow-hidden flex flex-col"
+      className="sx-code-editor rounded-lg border border-[var(--line)] bg-[var(--surface-2)] overflow-hidden flex flex-col"
     >
       {searchOpen && (
         <div
