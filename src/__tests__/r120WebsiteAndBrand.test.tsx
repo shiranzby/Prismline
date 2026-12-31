@@ -199,7 +199,7 @@ describe('Prismline website, product previews and distribution', () => {
       reset.click()
       expect(source.value).toBe('0')
       expect(site.querySelector('.actions .secondary')).toHaveAttribute('href', './demo/?page=apps')
-      expect(site.activeElement).toBe(source)
+      expect(site.activeElement).toBe(site.querySelector('.process .cselect-btn'))
       expect(site.querySelector('.bundle.unused')).toBeNull()
       expect(reset).toBeDisabled()
     } finally {
@@ -263,6 +263,57 @@ describe('Prismline website, product previews and distribution', () => {
       }
       await Promise.resolve()
     } finally {
+      frame.remove()
+    }
+  })
+
+  it('uses blue liquid glass styling with zero legacy orange primary tokens and SVG displacement filters', () => {
+    const html = readRepoFile('website/index.html')
+    const css = readRepoFile('website/styles.css')
+    expect(css).not.toMatch(/#ff955c|#ff5715|#fe6415|#a8390d|#c64616/i)
+    expect(html).not.toMatch(/#ff955c|#ff5715|#fe6415|#a8390d|#c64616/i)
+    expect(html).toContain('id="liquid-glass-card"')
+    expect(html).toContain('id="liquid-glass-pill"')
+    expect(html).toContain('feDisplacementMap')
+  })
+
+  it('auto-dismisses the hero outlet pill and drives interactive console and tool optics', () => {
+    vi.useFakeTimers()
+    const { site, frame } = openWebsite()
+    try {
+      const source = site.querySelector<HTMLSelectElement>('.process select')!
+      const outlet = site.querySelector<HTMLElement>('.outlet')!
+      source.value = '1'
+      source.dispatchEvent(new Event('change'))
+      expect(outlet.hidden).toBe(false)
+      expect(outlet).toHaveClass('is-visible')
+      expect(outlet.textContent).toContain('本地直连')
+
+      vi.advanceTimersByTime(2750)
+      expect(outlet).not.toHaveClass('is-visible')
+      expect(outlet.hidden).toBe(true)
+
+      // Console interactive apps policy switch
+      const firstPolicy = site.querySelector<HTMLButtonElement>('[data-app-policy="0"]')!
+      const initialLabel = firstPolicy.textContent
+      firstPolicy.click()
+      expect(site.querySelector<HTMLButtonElement>('[data-app-policy="0"]')!.textContent).not.toBe(initialLabel)
+
+      // Console chain loop detection
+      const entryHk = site.querySelector<HTMLButtonElement>('[data-hop="entry"][data-node="hk"]')!
+      const exitHk = site.querySelector<HTMLButtonElement>('[data-hop="exit"][data-node="hk"]')!
+      entryHk.click()
+      exitHk.click()
+      expect(site.querySelector('#chain-bridge')).toHaveClass('is-loop')
+      expect(site.querySelector('#sim-chain-status')?.textContent).toContain('环路')
+
+      // Tool optics cursor/focus switching
+      const toolboxLink = site.querySelector<HTMLAnchorElement>('.directory a[data-tool="toolbox"]')!
+      toolboxLink.dispatchEvent(new Event('focus'))
+      expect(site.querySelector('#tool-optics')?.getAttribute('data-active-tool')).toBe('toolbox')
+      expect(site.querySelector('#optics-title')?.textContent).toBe('网络工具箱')
+    } finally {
+      vi.useRealTimers()
       frame.remove()
     }
   })

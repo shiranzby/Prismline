@@ -12,13 +12,19 @@
   <meta property="og:description" content="在 Windows 上为每个应用选择网络出口。在线试用，或下载开源桌面端。">
   <meta property="og:url" content="https://shyblog.cc.cd/Prismline/">
   <meta property="og:image" content="https://shyblog.cc.cd/Prismline/assets/og-cover.png">
-  <meta property="og:image:alt" content="Prismline 开源代理控制台，三款应用的流量在棱镜中汇聚，分流为三束彩色光带">
+  <meta property="og:image:alt" content="Prismline 蓝色棱镜液态玻璃官网，三款应用的流量在晶蓝棱镜中汇聚，分流为三束冷色光谱">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:site_name" content="Prismline">
+  <meta name="theme-color" content="#040814">
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@type": "SoftwareApplication",
       "name": "Prismline",
+      "softwareVersion": "0.8.0",
+      "author": { "@type": "Person", "name": "shiranzby" },
+      "codeRepository": "https://github.com/shiranzby/Prismline",
       "operatingSystem": "Windows 10, Windows 11",
       "applicationCategory": "UtilitiesApplication",
       "url": "https://shyblog.cc.cd/Prismline/",
@@ -34,30 +40,40 @@
     } catch {}
   </script>
   <link rel="preload" as="font" href="./assets/instrument-sans.woff2" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./styles.css?v=flux">
-  <script src="./main.js?v=flux" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=prism-liquid-2">
+  <script src="./main.js?v=prism-liquid-2" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" class="symbols">
+    <defs>
+      <filter id="liquid-glass-card" color-interpolation-filters="sRGB" x="0%" y="0%" width="100%" height="100%">
+        <feImage id="lg-map-card" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="map"/>
+        <feDisplacementMap in="SourceGraphic" in2="map" scale="18" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+      <filter id="liquid-glass-pill" color-interpolation-filters="sRGB" x="0%" y="0%" width="100%" height="100%">
+        <feImage id="lg-map-pill" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="map"/>
+        <feDisplacementMap in="SourceGraphic" in2="map" scale="12" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+    </defs>
     <symbol id="mark" viewBox="0 0 42 36">
       <path fill="currentColor" stroke="none" fill-rule="evenodd" d="M21 0 42 36H0ZM21 9 8 31h26Z"/>
       <path stroke="currentColor" stroke-width="3" d="m14 26 7-12 7 12Z"/>
     </symbol>
     <symbol id="browser" viewBox="0 0 24 24">
-      <circle cx="12" cy="12" r="11" fill="#fa574d"/>
-      <path fill="#24ae63" d="M2.5 6.4A11 11 0 0 0 12 23l5-9H9Z"/>
-      <path fill="#ffd75e" d="M11 23a11 11 0 0 0 11-16H12l4 7Z"/>
-      <circle cx="12" cy="12" r="4.65" fill="#478af8" stroke="white" stroke-width="1.6"/>
+      <circle cx="12" cy="12" r="11" fill="#38bdf8"/>
+      <path fill="#0284c7" d="M2.5 6.4A11 11 0 0 0 12 23l5-9H9Z"/>
+      <path fill="#7dd3fc" d="M11 23a11 11 0 0 0 11-16H12l4 7Z"/>
+      <circle cx="12" cy="12" r="4.65" fill="#1d4ed8" stroke="#f0f9ff" stroke-width="1.6"/>
     </symbol>
     <symbol id="editor" viewBox="0 0 24 24">
-      <path fill="#1784ce" d="M16 1 1 15v3l2 1L17 8l4-5Z"/>
-      <path fill="#29aeff" d="M16 23 1 9V6l2-1 14 11V1l6 3v16Z"/>
-      <path fill="#0065a8" d="M17 1v22l6-3V4Z"/>
+      <path fill="#2563eb" d="M16 1 1 15v3l2 1L17 8l4-5Z"/>
+      <path fill="#60a5fa" d="M16 23 1 9V6l2-1 14 11V1l6 3v16Z"/>
+      <path fill="#1e40af" d="M17 1v22l6-3V4Z"/>
     </symbol>
     <symbol id="chat" viewBox="0 0 24 24">
-      <path fill="#2acb4e" d="M16.8 13a9 9 0 0 0 2-4.6C18.8 4 14.3 1 9.5 1S0 4.3 0 8.5Q0 12 4 15l-.8 3.4 3.7-2.1q6.2 1.4 9.9-3.3"/>
-      <path fill="#88ee77" stroke="#174b35" stroke-width=".8" d="M24 15q0 3-3 5l.6 2.6-3.1-1.6A9 9 0 0 1 16 21.4c-4.5 0-8-3-8-6.4s3.5-6.5 8-6.5 8 3 8 6.5"/>
-      <path stroke="#09421f" stroke-width="2.3" d="M6.2 6.8h.01M13 6.8h.01M13 13.6h.01M18.7 13.6h.01"/>
+      <path fill="#0d9488" d="M16.8 13a9 9 0 0 0 2-4.6C18.8 4 14.3 1 9.5 1S0 4.3 0 8.5Q0 12 4 15l-.8 3.4 3.7-2.1q6.2 1.4 9.9-3.3"/>
+      <path fill="#5eead4" stroke="#0f4c4c" stroke-width=".8" d="M24 15q0 3-3 5l.6 2.6-3.1-1.6A9 9 0 0 1 16 21.4c-4.5 0-8-3-8-6.4s3.5-6.5 8-6.5 8 3 8 6.5"/>
+      <path stroke="#083333" stroke-width="2.3" d="M6.2 6.8h.01M13 6.8h.01M13 13.6h.01M18.7 13.6h.01"/>
     </symbol>
     <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
     <symbol id="forward" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
@@ -86,14 +102,24 @@
     <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6M9 21H3v-6"/></symbol>
     <symbol id="save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
     <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 16H3V3h13v2"/></symbol>
+    <symbol id="chevron-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+    <symbol id="chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3 4 6.5v5.6c0 4.6 3.2 8.2 8 9.4 4.8-1.2 8-4.8 8-9.4V6.5Z"/><path d="m9 12 2.2 2.2L15.5 10"/></symbol>
+    <symbol id="layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5Z"/><path d="m3 13 9 5 9-5"/><path d="m3 17.5 9 5 9-5"/></symbol>
   </svg>
+
+  <div class="page-veil" id="page-veil" aria-hidden="true"></div>
   <a class="skip" href="#hero">跳至正文</a>
+
   <header>
-    <div class="wrap masthead">
+    <div class="wrap masthead liquid-pill">
       <a class="brand" href="#hero"><svg aria-hidden="true" class="wordmark"><use href="#mark"/></svg>Prismline</a>
       <nav aria-label="主导航" id="navigation">
+        <span class="nav-pill-slider" aria-hidden="true"></span>
         <a href="#hero">分流模拟</a>
         <a href="#gallery">控制台</a>
+        <a href="#capabilities">更多工具</a>
         <a href="#download">下载</a>
         <a href="#faq">常见问题</a>
       </nav>
@@ -108,66 +134,87 @@
       </div>
     </div>
   </header>
-  <main>
-    <section id="hero" class="hero" aria-labelledby="headline">
+
+  <aside class="page-rail liquid-pill" id="page-rail" aria-label="页面章节切换">
+    <button type="button" class="rail-arrow" id="rail-prev" aria-label="上一页">
+      <svg aria-hidden="true"><use href="#chevron-up"/></svg>
+    </button>
+    <div class="rail-dots" role="group" aria-label="页面索引">
+      <button type="button" class="rail-dot is-active" data-target="hero" aria-label="第 1 页：分流模拟" title="分流模拟"></button>
+      <button type="button" class="rail-dot" data-target="gallery" aria-label="第 2 页：控制台" title="桌面控制台"></button>
+      <button type="button" class="rail-dot" data-target="capabilities" aria-label="第 3 页：更多工具" title="更多工具"></button>
+      <button type="button" class="rail-dot" data-target="download" aria-label="第 4 页：下载" title="下载安装"></button>
+      <button type="button" class="rail-dot" data-target="faq" aria-label="第 5 页：常见问题" title="常见问题"></button>
+    </div>
+    <span class="rail-counter" id="rail-counter">01 / 05</span>
+    <button type="button" class="rail-arrow" id="rail-next" aria-label="下一页">
+      <svg aria-hidden="true"><use href="#chevron-down"/></svg>
+    </button>
+  </aside>
+
+  <main id="page-deck">
+    <!-- PAGE 01: HERO & OPTICAL ROUTING -->
+    <section id="hero" class="stage-page hero is-active" data-page="1" tabindex="-1" aria-labelledby="headline">
+      <div class="ambient-mesh" aria-hidden="true"></div>
       <div class="intro">
-        <a class="release" href="https://github.com/shiranzby/Prismline/releases/tag/v0.8.0">
-          <span data-version>v0.8.0</span> 发行说明 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg>
+        <a class="release liquid-pill" href="https://github.com/shiranzby/Prismline/releases/tag/v0.8.0">
+          <span data-version>v0.8.0</span> 开源发行说明 · 未签名构建 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg>
         </a>
         <h1 id="headline">Prismline</h1>
         <p><span>Windows 开源代理控制台</span><span>为每个应用单独选路。</span></p>
         <div class="actions">
           <a class="button primary" href="#download"><svg aria-hidden="true" class="i-windows"><use href="#windows"/></svg>下载 Windows 版</a>
-          <a class="button secondary" href="./demo/?page=apps"><svg aria-hidden="true" class="i-play"><use href="#play"/></svg><span>体验应用分流</span></a>
+          <a class="button secondary liquid-pill" href="./demo/?page=apps"><svg aria-hidden="true" class="i-play"><use href="#play"/></svg><span>体验应用分流</span></a>
         </div>
       </div>
+
       <div class="instrument">
         <div class="atmosphere" aria-hidden="true">
           <div class="dust"></div>
           <div class="horizon"></div>
         </div>
-        <svg class="spectrum" viewBox="0 0 1440 440" fill="none" aria-hidden="true">
+        <svg class="spectrum" viewBox="0 0 1440 440" preserveAspectRatio="xMidYMid meet" fill="none" aria-hidden="true">
           <defs>
             <linearGradient id="edge" x2=".94" y2=".28">
-              <stop stop-color="#b9fff1"/><stop offset=".2" stop-color="white"/>
-              <stop offset=".38" stop-color="#638083"/><stop offset=".55" stop-color="white"/>
-              <stop offset=".76" stop-color="#564747"/><stop offset="1" stop-color="#ffb98d"/>
+              <stop stop-color="var(--prism-edge-a)"/><stop offset=".22" stop-color="#ffffff"/>
+              <stop offset=".42" stop-color="var(--prism-edge-b)"/><stop offset=".6" stop-color="var(--prism-edge-c)"/>
+              <stop offset=".78" stop-color="var(--prism-edge-d)"/><stop offset="1" stop-color="var(--prism-edge-e)"/>
             </linearGradient>
-            <linearGradient id="glass" x1="0" x2=".72" y1="0" y2="1">
-              <stop stop-color="#ffdec4"/><stop offset=".27" stop-color="#79584e"/>
-              <stop offset=".44" stop-color="#271b1b"/><stop offset=".71" stop-color="#0c0c0f"/>
-              <stop offset=".91" stop-color="#29474e"/><stop offset=".975" stop-color="#121219"/>
-              <stop offset="1" stop-color="#ffd8af"/>
+            <linearGradient id="glass" x1="0" x2=".76" y1="0" y2="1">
+              <stop stop-color="var(--prism-glass-a)" stop-opacity=".95"/><stop offset=".24" stop-color="var(--prism-glass-b)" stop-opacity=".6"/>
+              <stop offset=".46" stop-color="var(--prism-glass-c)" stop-opacity=".68"/><stop offset=".72" stop-color="var(--prism-glass-d)" stop-opacity=".82"/>
+              <stop offset=".9" stop-color="var(--prism-glass-e)" stop-opacity=".52"/><stop offset=".975" stop-color="var(--prism-glass-f)"/>
+              <stop offset="1" stop-color="var(--prism-edge-c)"/>
             </linearGradient>
-            <linearGradient id="depth" x1="0" x2="1" y1=".6" y2="0">
-              <stop stop-color="#100a08"/><stop offset=".18" stop-color="#a75c39"/>
-              <stop offset=".22" stop-color="#ffeec8"/><stop offset=".24" stop-color="#4a2f29"/>
-              <stop offset=".32" stop-color="#1f130e"/><stop offset=".37" stop-color="#ffe9ce"/>
-              <stop offset=".44" stop-color="#261511"/><stop offset=".58" stop-color="#ef7837"/>
-              <stop offset=".69" stop-color="#ffdac4"/><stop offset=".87" stop-color="#391c11"/>
+            <linearGradient id="depth" x1="0" x2="1" y1=".62" y2="0">
+              <stop stop-color="var(--prism-depth-a)"/><stop offset=".18" stop-color="var(--prism-depth-b)"/>
+              <stop offset=".23" stop-color="var(--prism-edge-a)"/><stop offset=".28" stop-color="var(--prism-depth-c)"/>
+              <stop offset=".37" stop-color="#dbeafe"/><stop offset=".45" stop-color="var(--prism-depth-d)"/>
+              <stop offset=".6" stop-color="var(--prism-edge-b)"/><stop offset=".72" stop-color="var(--prism-edge-c)"/>
+              <stop offset=".88" stop-color="var(--prism-depth-e)"/>
             </linearGradient>
             <linearGradient id="base" x1="0" x2=".05" y1="0" y2="1">
-              <stop stop-color="#151011" stop-opacity="0"/><stop offset=".75" stop-color="#f5c3a4" stop-opacity=".45"/>
-              <stop offset=".95" stop-color="#161215"/><stop offset="1" stop-color="#a9f5fb"/>
+              <stop stop-color="var(--prism-glass-c)" stop-opacity="0"/><stop offset=".72" stop-color="#7dd3fc" stop-opacity=".46"/>
+              <stop offset=".93" stop-color="var(--prism-glass-f)"/><stop offset="1" stop-color="#99f6e4"/>
             </linearGradient>
             <linearGradient id="fleck">
-              <stop stop-color="#ffb364" stop-opacity="0"/><stop offset=".65" stop-color="#ffdecd" stop-opacity=".16"/>
-              <stop offset="1" stop-color="white" stop-opacity=".76"/>
+              <stop stop-color="#38bdf8" stop-opacity="0"/><stop offset=".65" stop-color="#dbeafe" stop-opacity=".2"/>
+              <stop offset="1" stop-color="#ffffff" stop-opacity=".82"/>
             </linearGradient>
             <radialGradient id="flare">
-              <stop stop-color="white"/><stop offset=".09" stop-color="#ffe5df" stop-opacity=".88"/>
-              <stop offset=".28" stop-color="#ffad67" stop-opacity=".34"/><stop offset="1" stop-color="#ff4a10" stop-opacity="0"/>
+              <stop stop-color="#ffffff"/><stop offset=".11" stop-color="#bae6fd" stop-opacity=".9"/>
+              <stop offset=".32" stop-color="#38bdf8" stop-opacity=".38"/><stop offset="1" stop-color="#1d4ed8" stop-opacity="0"/>
             </radialGradient>
             <radialGradient id="caustic">
-              <stop stop-color="#fff0e6"/><stop offset=".16" stop-color="#ff6f21" stop-opacity=".65"/>
-              <stop offset="1" stop-color="#ff4911" stop-opacity="0"/>
+              <stop stop-color="#e0f2fe"/><stop offset=".2" stop-color="#38bdf8" stop-opacity=".68"/>
+              <stop offset="1" stop-color="#1d4ed8" stop-opacity="0"/>
             </radialGradient>
             <linearGradient id="reflection">
-              <stop stop-color="#fff6db" stop-opacity="0"/>
-              <stop offset=".41" stop-color="#fff6db" stop-opacity=".08"/>
-              <stop offset=".53" stop-color="#fff6db" stop-opacity=".52"/>
-              <stop offset=".62" stop-color="#ff8357" stop-opacity=".16"/>
-              <stop offset="1" stop-color="#fc612c" stop-opacity="0"/>
+              <stop stop-color="#e0f2fe" stop-opacity="0"/>
+              <stop offset=".41" stop-color="#e0f2fe" stop-opacity=".1"/>
+              <stop offset=".53" stop-color="#ffffff" stop-opacity=".62"/>
+              <stop offset=".64" stop-color="#38bdf8" stop-opacity=".22"/>
+              <stop offset="1" stop-color="#6366f1" stop-opacity="0"/>
             </linearGradient>
             <clipPath id="window"><use href="#facet"/></clipPath>
             <path id="facet" d="M700 40 510 354H890Z"/>
@@ -180,230 +227,584 @@
             <ellipse cx="718" cy="385" rx="404" ry="41" stroke-dasharray="1 9"/>
           </g>
           <g class="crystal">
-            <ellipse cx="719" cy="382" rx="248" ry="22" fill="url(#caustic)" opacity=".62"/>
+            <ellipse cx="719" cy="382" rx="248" ry="22" fill="url(#caustic)" opacity=".68"/>
             <ellipse cx="656" cy="379" rx="127" ry="4" fill="url(#caustic)"/>
             <path id="side" d="M700 40 748 51 930 329 890 354Z" fill="url(#depth)" stroke="url(#edge)" stroke-width="2"/>
-            <path d="m705 46 38 10 180 272-32 19Z" stroke="#ffe2cd" opacity=".83"/>
-            <path d="m748 51 137 275 37 1Z" fill="#ffe2ca" opacity=".16"/>
+            <path d="m705 46 38 10 180 272-32 19Z" stroke="#bae6fd" opacity=".82"/>
+            <path d="m748 51 137 275 37 1Z" fill="#e0f2fe" opacity=".18"/>
             <use href="#facet" fill="url(#glass)" stroke="url(#edge)" stroke-width="4" stroke-linejoin="round"/>
             <path d="M700 43 562 322 514 351Z" fill="url(#depth)"/>
-            <path d="M526 344 702 58 545 335 749 82 618 329Z" fill="url(#fleck)" opacity=".37"/>
+            <path d="M526 344 702 58 545 335 749 82 618 329Z" fill="url(#fleck)" opacity=".4"/>
             <path d="M524 346 572 308 854 309 885 350Z" fill="url(#base)"/>
-            <path d="M520 349 878 348 814 332 572 329Z" fill="url(#depth)" opacity=".52"/>
+            <path d="M520 349 878 348 814 332 572 329Z" fill="url(#depth)" opacity=".54"/>
             <path d="M700 42 869 346 889 353Z" fill="url(#edge)"/>
             <g clip-path="url(#window)">
               <path class="glint" fill="url(#reflection)" d="M392 30H658L902 358H636Z"/>
             </g>
             <path d="M702 52 527 345H877Z" stroke="url(#edge)" stroke-width="1.6"/>
-            <path d="M698 44 517 349H885L704 45" stroke="#e7896e" stroke-width="1.8"/>
-            <path d="M708 67 543 334H864Z" stroke="url(#edge)" opacity=".37"/>
-            <path d="M557 278 696 49M531 352H734" stroke="#b7faff" stroke-width="2"/>
-            <path d="M699 39 511 354 890 355 700 40" stroke="white" stroke-width="1.2"/>
-            <path d="M705 45 886 350" stroke="#ffb29b" stroke-width="1.5"/>
+            <path d="M698 44 517 349H885L704 45" stroke="#7dd3fc" stroke-width="1.8"/>
+            <path d="M708 67 543 334H864Z" stroke="url(#edge)" opacity=".42"/>
+            <path d="M557 278 696 49M531 352H734" stroke="#a5f3fc" stroke-width="2"/>
+            <path d="M699 39 511 354 890 355 700 40" stroke="#ffffff" stroke-width="1.2"/>
+            <path d="M705 45 886 350" stroke="#a5b4fc" stroke-width="1.5"/>
           </g>
           <g id="static-light" stroke-width="3">
-            <path stroke="#c3dbff" d="M0 218H592.293L850.784 208"/>
-            <path stroke="#ff927b" d="M850.784 208Q1100 200 1440 52"/>
-            <path stroke="#6eeacf" d="M850.784 208Q1100 220 1440 210"/>
-            <path stroke="#aaa0ff" d="M850.784 208Q1100 258 1440 388"/>
+            <path stroke="#bae6fd" d="M0 218H592.293L850.784 208"/>
+            <path stroke="#38bdf8" d="M850.784 208Q1100 200 1440 52"/>
+            <path stroke="#2dd4bf" d="M850.784 208Q1100 220 1440 210"/>
+            <path stroke="#818cf8" d="M850.784 208Q1100 258 1440 388"/>
           </g>
           <g id="feeds"></g>
           <g id="ribbons"></g>
-          <foreignObject x="840" y="-140" width="620" height="720">
+          <foreignObject x="840" y="-140" width="840" height="720">
             <canvas class="waves"></canvas>
           </foreignObject>
           <g id="junction" visibility="hidden">
-            <path class="core-glow" stroke="#ffd6a2" stroke-width="14"/>
-            <path stroke="#ffeccc" stroke-width="4"/>
-            <path stroke="white" stroke-width="1.8"/>
+            <path class="core-glow" stroke="#7dd3fc" stroke-width="15"/>
+            <path stroke="#e0f2fe" stroke-width="4.2"/>
+            <path stroke="#ffffff" stroke-width="1.8"/>
             <path class="pulse" pathLength="1"/>
             <path class="packet" pathLength="1"/>
-            <ellipse class="entry" rx="42" ry="27" fill="url(#flare)"/>
+            <ellipse class="entry" rx="44" ry="28" fill="url(#flare)"/>
             <g class="exit">
-              <circle class="flare" r="84" fill="url(#flare)"/>
-              <ellipse rx="57" ry="4" fill="url(#flare)"/>
-              <ellipse rx="3" ry="28" fill="url(#flare)"/>
-              <circle r="3.8" fill="white"/>
+              <circle class="flare" r="88" fill="url(#flare)"/>
+              <ellipse rx="60" ry="4" fill="url(#flare)"/>
+              <ellipse rx="3" ry="30" fill="url(#flare)"/>
+              <circle r="4" fill="#ffffff"/>
             </g>
           </g>
         </svg>
-        <span class="outlet" hidden aria-hidden="true"></span>
+        <span class="outlet liquid-pill" hidden aria-hidden="true"></span>
         <div class="patch" hidden role="group" aria-label="分流模拟">
           <div class="patch-head">
-            分流模拟
+            <span>分流模拟</span>
             <button hidden id="reset-routes">重置</button>
             <button hidden id="motion" aria-label="暂停光路动画">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6v12M16 6v12"/></svg>
               <svg aria-hidden="true"><use href="#play"/></svg>
             </button>
           </div>
-          <label class="process" data-route="0">
+          <div class="process liquid-card" data-route="0">
             <svg aria-hidden="true"><use href="#browser"/></svg>
-            <span>Chrome</span>
+            <span class="process-name">Chrome</span>
             <select aria-label="Chrome 模拟出口" disabled>
               <option value="0" selected>代理</option>
               <option value="1">直连</option>
               <option value="2">链式</option>
             </select>
-          </label>
-          <label class="process" data-route="1">
+            <span class="process-port" aria-hidden="true"></span>
+          </div>
+          <div class="process liquid-card" data-route="1">
             <svg aria-hidden="true"><use href="#chat"/></svg>
-            <span>微信</span>
+            <span class="process-name">微信</span>
             <select aria-label="微信 模拟出口" disabled>
               <option value="0">代理</option>
               <option value="1" selected>直连</option>
               <option value="2">链式</option>
             </select>
-          </label>
-          <label class="process" data-route="2">
+            <span class="process-port" aria-hidden="true"></span>
+          </div>
+          <div class="process liquid-card" data-route="2">
             <svg aria-hidden="true"><use href="#editor"/></svg>
-            <span>VS Code</span>
+            <span class="process-name">VS Code</span>
             <select aria-label="VS Code 模拟出口" disabled>
               <option value="0">代理</option>
               <option value="1">直连</option>
               <option value="2" selected>链式</option>
             </select>
-          </label>
+            <span class="process-port" aria-hidden="true"></span>
+          </div>
         </div>
       </div>
+
       <div class="readout wrap">
         <span id="route-log" role="status"></span>
         <a href="#gallery">探索控制台 <svg aria-hidden="true"><use href="#forward"/></svg></a>
       </div>
     </section>
 
-    <section class="wrap showcase" id="gallery" aria-labelledby="gallery-title">
-      <div class="guide">
-        <h2 id="gallery-title">桌面控制台</h2>
-        <div class="switches" aria-label="控制台视图">
-          <a href="#view-apps" id="tab-apps">
-            <svg aria-hidden="true" class="i-apps"><use href="#apps"/></svg>
-            <span><strong>按应用分流</strong><small>为不同进程指定出口</small></span>
-          </a>
-          <a href="#view-chains" id="tab-chains">
-            <svg aria-hidden="true" class="i-chains"><use href="#chains"/></svg>
-            <span><strong>链式代理</strong><small>自由搭配入口与落地节点</small></span>
-          </a>
-          <a href="#view-mesh" id="tab-mesh">
-            <svg aria-hidden="true" class="i-mesh"><use href="#mesh"/></svg>
-            <span><strong>异地组网</strong><small>与现有虚拟网络共存</small></span>
-          </a>
-          <a href="#view-dashboard" id="tab-dashboard">
-            <svg aria-hidden="true" class="i-dashboard"><use href="#dashboard"/></svg>
-            <span><strong>实时监控</strong><small>查看流量曲线与出口 IP</small></span>
-          </a>
+    <!-- PAGE 02: INTERACTIVE DESKTOP CONSOLE + SCREENSHOT TOGGLE -->
+    <section class="stage-page showcase" id="gallery" data-page="2" aria-labelledby="gallery-title">
+      <div class="stage-inner wrap showcase-layout">
+        <div class="guide">
+          <span class="page-kicker">02 / 桌面控制台</span>
+          <h2 id="gallery-title">桌面控制台</h2>
+          <p class="section-lead">右侧可直接点击体验核心工作台，也可一键切回桌面端实机截图放大查看。</p>
+          <div class="switches" aria-label="控制台视图">
+            <a href="#view-apps" id="tab-apps" class="liquid-card">
+              <svg aria-hidden="true" class="i-apps"><use href="#apps"/></svg>
+              <span><strong>按应用分流</strong><small>进程策略与按需 TUN 开关</small></span>
+            </a>
+            <a href="#view-chains" id="tab-chains" class="liquid-card">
+              <svg aria-hidden="true" class="i-chains"><use href="#chains"/></svg>
+              <span><strong>链式代理</strong><small>入口与落地节点环路检查</small></span>
+            </a>
+            <a href="#view-mesh" id="tab-mesh" class="liquid-card">
+              <svg aria-hidden="true" class="i-mesh"><use href="#mesh"/></svg>
+              <span><strong>异地组网</strong><small>EasyTier 与 Tailscale 共存</small></span>
+            </a>
+            <a href="#view-dashboard" id="tab-dashboard" class="liquid-card">
+              <svg aria-hidden="true" class="i-dashboard"><use href="#dashboard"/></svg>
+              <span><strong>实时监控</strong><small>双轨吞吐波形与出口体检</small></span>
+            </a>
+          </div>
+        </div>
+
+        <div class="console-panels">
+          <!-- Apps Figure -->
+          <figure id="view-apps">
+            <div class="console-stage liquid-card" data-view="apps">
+              <div class="console-chrome">
+                <div class="chrome-title">
+                  <span class="chrome-brand-dot" aria-hidden="true"><svg viewBox="0 0 42 36"><use href="#mark"/></svg><i></i></span>
+                  <span class="chrome-label">Prismline · 应用分流</span>
+                  <span class="chrome-badge">模拟数据</span>
+                </div>
+                <div class="chrome-actions">
+                  <div class="mode-switch" role="group" aria-label="显示模式">
+                    <button type="button" class="view-mode-btn is-active" data-mode="sim">交互模拟</button>
+                    <button type="button" class="view-mode-btn" data-mode="shot">实机截图</button>
+                  </div>
+                  <button type="button" class="chrome-icon-btn js-open-viewer" data-index="0" aria-label="放大实机截图" title="放大查看">
+                    <svg aria-hidden="true"><use href="#expand"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="console-sim" id="sim-apps">
+                <div class="sim-toolbar">
+                  <div class="sim-seg" role="group" aria-label="分流模式">
+                    <button type="button" class="sim-chip is-active" aria-pressed="true" data-app-mode="auto">自动</button>
+                    <button type="button" class="sim-chip" aria-pressed="false" data-app-mode="whitelist">白名单</button>
+                    <button type="button" class="sim-chip" aria-pressed="false" data-app-mode="blacklist">黑名单</button>
+                  </div>
+                  <div class="sim-seg" role="group" aria-label="拦截引擎">
+                    <button type="button" class="sim-chip is-active" aria-pressed="true" data-app-engine="rule">RuleInject</button>
+                    <button type="button" class="sim-chip" aria-pressed="false" data-app-engine="tun">按需 TUN</button>
+                  </div>
+                </div>
+                <p class="sim-hint" id="sim-apps-hint">自动模式：命中规则的进程按指定策略走代理或直连，其余遵循全局规则。</p>
+                <div class="sim-app-list" id="sim-app-list"></div>
+                <div class="sim-footer">
+                  <span id="sim-apps-summary">已启用 5 / 5 条进程规则</span>
+                  <span id="sim-apps-exit" aria-live="polite">当前演示出口：203.0.113.42</span>
+                </div>
+              </div>
+              <div class="console-shot">
+                <a class="screen" href="./assets/screens/screen-apps-light.webp" aria-label="放大按应用分流截图">
+                  <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="./assets/screens/screen-apps.webp">
+                    <img src="./assets/screens/screen-apps-light.webp" width="1360" height="850" alt="Prismline 应用分流规则列表" loading="lazy">
+                  </picture>
+                </a>
+              </div>
+            </div>
+            <figcaption>
+              <p>按进程名或路径分流已进入 Mihomo 的连接。忽略系统代理的应用可尝试按需 TUN。</p>
+              <a class="text-link" href="./demo/?page=apps">体验按应用分流 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
+            </figcaption>
+          </figure>
+
+          <!-- Chains Figure -->
+          <figure id="view-chains">
+            <div class="console-stage liquid-card" data-view="chains">
+              <div class="console-chrome">
+                <div class="chrome-title">
+                  <span class="chrome-brand-dot" aria-hidden="true"><svg viewBox="0 0 42 36"><use href="#mark"/></svg><i></i></span>
+                  <span class="chrome-label">Prismline · 链式代理</span>
+                  <span class="chrome-badge">dialer-proxy</span>
+                </div>
+                <div class="chrome-actions">
+                  <div class="mode-switch" role="group" aria-label="显示模式">
+                    <button type="button" class="view-mode-btn is-active" data-mode="sim">交互模拟</button>
+                    <button type="button" class="view-mode-btn" data-mode="shot">实机截图</button>
+                  </div>
+                  <button type="button" class="chrome-icon-btn js-open-viewer" data-index="1" aria-label="放大实机截图" title="放大查看">
+                    <svg aria-hidden="true"><use href="#expand"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="console-sim" id="sim-chains">
+                <div class="chain-builder">
+                  <div class="chain-col">
+                    <span class="chain-label">入口节点（第一跳）</span>
+                    <button type="button" class="node-pill is-selected" aria-pressed="true" data-hop="entry" data-node="hk"><span class="cc">HK</span><strong>香港 BGP 01</strong><small>42 ms</small></button>
+                    <button type="button" class="node-pill" aria-pressed="false" data-hop="entry" data-node="jp"><span class="cc">JP</span><strong>东京高速 01</strong><small>56 ms</small></button>
+                    <button type="button" class="node-pill" aria-pressed="false" data-hop="entry" data-node="sg"><span class="cc">SG</span><strong>新加坡专线 01</strong><small>68 ms</small></button>
+                  </div>
+                  <div class="chain-bridge" id="chain-bridge">
+                    <svg viewBox="0 0 120 84" aria-hidden="true">
+                      <path class="bridge-track" d="M6 42 H114"/>
+                      <path class="bridge-flow" d="M6 42 H114"/>
+                      <circle cx="8" cy="42" r="4"/>
+                      <circle cx="60" cy="42" r="6" class="bridge-mid"/>
+                      <circle cx="112" cy="42" r="4"/>
+                    </svg>
+                    <span class="chain-latency" id="sim-chain-latency">演示估算 110 ms</span>
+                    <span class="chain-status" id="sim-chain-status" aria-live="polite">链路无环路</span>
+                  </div>
+                  <div class="chain-col">
+                    <span class="chain-label">落地节点（出口跳）</span>
+                    <button type="button" class="node-pill" aria-pressed="false" data-hop="exit" data-node="hk"><span class="cc">HK</span><strong>香港 BGP 01</strong><small>42 ms</small></button>
+                    <button type="button" class="node-pill" aria-pressed="false" data-hop="exit" data-node="us"><span class="cc">US</span><strong>西雅图住宅 02</strong><small>162 ms</small></button>
+                    <button type="button" class="node-pill is-selected" aria-pressed="true" data-hop="exit" data-node="sg"><span class="cc">SG</span><strong>新加坡专线 01</strong><small>68 ms</small></button>
+                  </div>
+                </div>
+                <pre class="chain-yaml" id="sim-chain-yaml"><code>name: "HK-Entry -> SG-Exit"
+type: vless
+dialer-proxy: "香港 BGP 01"</code></pre>
+              </div>
+              <div class="console-shot">
+                <a class="screen" href="./assets/screens/screen-chains-light.webp" aria-label="放大链式代理截图">
+                  <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="./assets/screens/screen-chains.webp">
+                    <img src="./assets/screens/screen-chains-light.webp" width="1360" height="850" alt="Prismline 链式代理构建器" loading="lazy">
+                  </picture>
+                </a>
+              </div>
+            </div>
+            <figcaption>
+              <p>选择入口和落地节点，保存前自动检查环路。</p>
+              <a class="text-link" href="./demo/?page=chains">体验链式代理 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
+            </figcaption>
+          </figure>
+
+          <!-- Mesh Figure -->
+          <figure id="view-mesh">
+            <div class="console-stage liquid-card" data-view="mesh">
+              <div class="console-chrome">
+                <div class="chrome-title">
+                  <span class="chrome-brand-dot" aria-hidden="true"><svg viewBox="0 0 42 36"><use href="#mark"/></svg><i></i></span>
+                  <span class="chrome-label">Prismline · 异地组网共存</span>
+                  <span class="chrome-badge">非破坏式</span>
+                </div>
+                <div class="chrome-actions">
+                  <div class="mode-switch" role="group" aria-label="显示模式">
+                    <button type="button" class="view-mode-btn is-active" data-mode="sim">交互模拟</button>
+                    <button type="button" class="view-mode-btn" data-mode="shot">实机截图</button>
+                  </div>
+                  <button type="button" class="chrome-icon-btn js-open-viewer" data-index="2" aria-label="放大实机截图" title="放大查看">
+                    <svg aria-hidden="true"><use href="#expand"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="console-sim" id="sim-mesh">
+                <div class="mesh-grid">
+                  <div class="mesh-controls">
+                    <button type="button" class="mesh-toggle is-on" role="switch" aria-checked="true" data-mesh-toggle="easytier">
+                      <span><strong>EasyTier</strong><small>10.126.126.0/24</small></span>
+                      <i class="switch-pill" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" class="mesh-toggle is-on" role="switch" aria-checked="true" data-mesh-toggle="tailscale">
+                      <span><strong>Tailscale</strong><small>100.64.0.0/10</small></span>
+                      <i class="switch-pill" aria-hidden="true"></i>
+                    </button>
+                    <div class="sim-seg mesh-mode-seg" role="group" aria-label="EasyTier 模式">
+                      <button type="button" class="sim-chip is-active" aria-pressed="true" data-mesh-mode="external">外部虚拟网卡</button>
+                      <button type="button" class="sim-chip" aria-pressed="false" data-mesh-mode="managed">--no-tun --socks5</button>
+                    </div>
+                  </div>
+                  <div class="mesh-topology">
+                    <svg viewBox="0 0 280 164" aria-hidden="true">
+                      <path id="mesh-line-et" class="mesh-edge is-on" d="M74 82 Q130 30 180 38"/>
+                      <path id="mesh-line-ts" class="mesh-edge is-on" d="M74 82 Q130 134 180 126"/>
+                      <path class="mesh-edge mesh-proxy" d="M74 82 H180"/>
+                      <g transform="translate(52 82)">
+                        <circle r="22" class="mesh-node-core"/>
+                        <text text-anchor="middle" y="4">PC</text>
+                      </g>
+                      <g id="mesh-node-et" class="mesh-node is-on" transform="translate(222 38)">
+                        <rect x="-42" y="-16" width="84" height="32" rx="10"/>
+                        <text text-anchor="middle" y="4" id="mesh-node-et-label">EasyTier</text>
+                      </g>
+                      <g transform="translate(222 82)">
+                        <rect x="-42" y="-14" width="84" height="28" rx="9" class="mesh-node-proxy"/>
+                        <text text-anchor="middle" y="4">Mihomo</text>
+                      </g>
+                      <g id="mesh-node-ts" class="mesh-node is-on" transform="translate(222 126)">
+                        <rect x="-42" y="-16" width="84" height="32" rx="10"/>
+                        <text text-anchor="middle" y="4">Tailscale</text>
+                      </g>
+                    </svg>
+                  </div>
+                </div>
+                <div class="sim-footer">
+                  <span id="sim-mesh-summary" aria-live="polite">已绕行 2 条虚拟内网段 · 不接管原网卡</span>
+                  <span id="sim-mesh-mode-label">模式：外部虚拟网卡</span>
+                </div>
+              </div>
+              <div class="console-shot">
+                <a class="screen" href="./assets/screens/screen-mesh-light.webp" aria-label="放大异地组网截图">
+                  <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="./assets/screens/screen-mesh.webp">
+                    <img src="./assets/screens/screen-mesh-light.webp" width="1360" height="850" alt="Prismline EasyTier 与 Tailscale 共存设置" loading="lazy">
+                  </picture>
+                </a>
+              </div>
+            </div>
+            <figcaption>
+              <p>为虚拟网卡和组网地址设置绕行规则，保留 EasyTier 与 Tailscale 的内网访问。</p>
+              <a class="text-link" href="./demo/?page=overlay_mesh">体验异地组网 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
+            </figcaption>
+          </figure>
+
+          <!-- Dashboard Figure -->
+          <figure id="view-dashboard">
+            <div class="console-stage liquid-card" data-view="dashboard">
+              <div class="console-chrome">
+                <div class="chrome-title">
+                  <span class="chrome-brand-dot" aria-hidden="true"><svg viewBox="0 0 42 36"><use href="#mark"/></svg><i></i></span>
+                  <span class="chrome-label">Prismline · 实时监控</span>
+                  <span class="chrome-badge">RFC 5737 示例</span>
+                </div>
+                <div class="chrome-actions">
+                  <div class="mode-switch" role="group" aria-label="显示模式">
+                    <button type="button" class="view-mode-btn is-active" data-mode="sim">交互模拟</button>
+                    <button type="button" class="view-mode-btn" data-mode="shot">实机截图</button>
+                  </div>
+                  <button type="button" class="chrome-icon-btn js-open-viewer" data-index="3" aria-label="放大实机截图" title="放大查看">
+                    <svg aria-hidden="true"><use href="#expand"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="console-sim" id="sim-dashboard">
+                <div class="sim-toolbar">
+                  <div class="sim-seg" role="group" aria-label="内核模式">
+                    <button type="button" class="sim-chip is-active" aria-pressed="true" data-dash-mode="rule">规则</button>
+                    <button type="button" class="sim-chip" aria-pressed="false" data-dash-mode="global">全局</button>
+                    <button type="button" class="sim-chip" aria-pressed="false" data-dash-mode="direct">直连</button>
+                  </div>
+                  <button type="button" class="sim-chip sim-action-btn" id="sim-dash-ping">延迟测速</button>
+                </div>
+                <div class="dash-metrics">
+                  <div class="dash-chart">
+                    <svg viewBox="0 0 360 112" preserveAspectRatio="none" aria-hidden="true">
+                      <defs>
+                        <linearGradient id="dash-fill-proxy" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stop-color="#38bdf8" stop-opacity=".35"/>
+                          <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+                        </linearGradient>
+                      </defs>
+                      <path class="dash-grid" d="M0 28 H360 M0 56 H360 M0 84 H360"/>
+                      <path id="dash-area-proxy" class="dash-area" fill="url(#dash-fill-proxy)"/>
+                      <path id="dash-line-proxy" class="dash-line proxy"/>
+                      <path id="dash-line-nic" class="dash-line nic"/>
+                    </svg>
+                    <div class="dash-legend">
+                      <span class="leg-proxy">代理吞吐 <b id="sim-dash-rate">5.1 MB/s</b></span>
+                      <span class="leg-nic">物理网卡 <b id="sim-dash-nic">6.0 MB/s</b></span>
+                    </div>
+                  </div>
+                  <div class="dash-exit">
+                    <span class="chain-label" id="sim-dash-mode-label">当前出口检测（规则）</span>
+                    <strong id="sim-dash-ip">203.0.113.42</strong>
+                    <span id="sim-dash-asn">AS64500 · Example Edge Network</span>
+                    <div class="purity-track"><i id="sim-dash-purity" style="width: 82%"></i></div>
+                    <small id="sim-dash-score">纯净度 82 / 100 · SG</small>
+                  </div>
+                </div>
+                <div class="dash-nodes" id="sim-dash-nodes"></div>
+              </div>
+              <div class="console-shot">
+                <a class="screen" href="./assets/screens/screen-dashboard-light.webp" aria-label="放大实时监控截图">
+                  <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="./assets/screens/screen-dashboard.webp">
+                    <img src="./assets/screens/screen-dashboard-light.webp" width="1360" height="850" alt="Prismline 仪表盘上的流量与出口信息" loading="lazy">
+                  </picture>
+                </a>
+              </div>
+            </div>
+            <figcaption>
+              <p>对照代理和物理网卡的流量曲线，检查当前策略组与出口地址。</p>
+              <a class="text-link" href="./demo/?page=dashboard">体验实时监控 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
+            </figcaption>
+          </figure>
         </div>
       </div>
-      <figure id="view-apps">
-        <figcaption>
-          <p>按进程名或路径分流已进入 Mihomo 的连接。忽略系统代理的应用可尝试按需 TUN。</p>
-          <a class="text-link" href="./demo/?page=apps">体验按应用分流 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
-        </figcaption>
-        <a class="screen" href="./assets/screens/screen-apps-light.webp" aria-label="放大按应用分流截图">
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="./assets/screens/screen-apps.webp">
-            <img src="./assets/screens/screen-apps-light.webp" width="1360" height="850" alt="Prismline 应用分流规则列表" loading="lazy">
-          </picture>
-          <span><svg aria-hidden="true" class="i-expand"><use href="#expand"/></svg></span>
-        </a>
-      </figure>
-      <figure id="view-chains">
-        <figcaption>
-          <p>选择入口和落地节点，保存前自动检查环路。</p>
-          <a class="text-link" href="./demo/?page=chains">体验链式代理 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
-        </figcaption>
-        <a class="screen" href="./assets/screens/screen-chains-light.webp" aria-label="放大链式代理截图">
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="./assets/screens/screen-chains.webp">
-            <img src="./assets/screens/screen-chains-light.webp" width="1360" height="850" alt="Prismline 链式代理构建器" loading="lazy">
-          </picture>
-          <span><svg aria-hidden="true" class="i-expand"><use href="#expand"/></svg></span>
-        </a>
-      </figure>
-      <figure id="view-mesh">
-        <figcaption>
-          <p>为虚拟网卡和组网地址设置绕行规则，保留 EasyTier 与 Tailscale 的内网访问。</p>
-          <a class="text-link" href="./demo/?page=overlay_mesh">体验异地组网 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
-        </figcaption>
-        <a class="screen" href="./assets/screens/screen-mesh-light.webp" aria-label="放大异地组网截图">
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="./assets/screens/screen-mesh.webp">
-            <img src="./assets/screens/screen-mesh-light.webp" width="1360" height="850" alt="Prismline EasyTier 与 Tailscale 共存设置" loading="lazy">
-          </picture>
-          <span><svg aria-hidden="true" class="i-expand"><use href="#expand"/></svg></span>
-        </a>
-      </figure>
-      <figure id="view-dashboard">
-        <figcaption>
-          <p>对照代理和物理网卡的流量曲线，检查当前策略组与出口地址。</p>
-          <a class="text-link" href="./demo/?page=dashboard">体验实时监控 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
-        </figcaption>
-        <a class="screen" href="./assets/screens/screen-dashboard-light.webp" aria-label="放大实时监控截图">
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="./assets/screens/screen-dashboard.webp">
-            <img src="./assets/screens/screen-dashboard-light.webp" width="1360" height="850" alt="Prismline 仪表盘上的流量与出口信息" loading="lazy">
-          </picture>
-          <span><svg aria-hidden="true" class="i-expand"><use href="#expand"/></svg></span>
-        </a>
-      </figure>
     </section>
-    <dialog id="viewer" aria-label="控制台大图">
+
+    <dialog id="viewer" aria-labelledby="viewer-title">
       <div class="tools">
         <button class="icon-button" aria-label="上一张" id="prev"><svg aria-hidden="true" class="i-forward"><use href="#forward"/></svg></button>
-        <strong aria-live="polite"></strong>
+        <strong id="viewer-title" aria-live="polite"></strong>
         <button class="icon-button" aria-label="下一张" id="next"><svg aria-hidden="true" class="i-forward"><use href="#forward"/></svg></button>
         <button autofocus class="icon-button" aria-label="关闭大图" id="dismiss"><svg aria-hidden="true" class="i-close"><use href="#close"/></svg></button>
       </div>
       <div class="zoom" tabindex="0" role="region" aria-label="滚动查看截图"><img alt=""></div>
     </dialog>
-    <section class="wrap split more" id="capabilities" aria-labelledby="more-title">
-      <div>
-        <h2 id="more-title">更多工具</h2>
-        <p>用示例数据体验各项功能。</p>
-        <svg class="planes" viewBox="0 0 340 204" aria-hidden="true">
-          <defs>
-            <linearGradient id="copper" x2="0" y2="1">
-              <stop stop-color="currentColor" stop-opacity=".04"/>
-              <stop offset="1" stop-color="currentColor" stop-opacity=".26"/>
-            </linearGradient>
-            <g id="layer">
-              <path fill="url(#copper)" d="M10 58 164 4 318 58 164 112Z"/>
-              <path opacity=".52" d="M48 44.5 202 98.5M87 31 241 85M125 17.5 279 71.5M48 71.5 202 17.5M87 85 241 31M125 98.5 279 44.5"/>
-              <path stroke-width="2" d="m10 58 154 54 154-54"/>
-            </g>
-          </defs>
-          <use href="#layer" y="84"/>
-          <use href="#layer" y="42"/>
-          <use href="#layer"/>
-          <path stroke-dasharray="2 4" d="M10 58v84m154-30v84M318 58v84"/>
-          <g fill="currentColor">
-            <circle cx="10" cy="58" r="3"/><circle cx="164" cy="112" r="4"/><circle cx="318" cy="58" r="3"/>
-          </g>
-        </svg>
-      </div>
-      <div class="directory">
-        <a href="./demo/?page=proxy_pool"><strong>多端口代理池</strong>为每个节点分配独立端口 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
-        <a href="./demo/?page=link_aggregation"><strong>链路聚合</strong>在多张网卡之间调度流量 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
-        <a href="./demo/?page=profiles"><strong>订阅管理</strong>导入配置，跟踪流量配额 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
-        <a href="./demo/?page=rules"><strong>规则管理</strong>模拟匹配，检查分流顺序 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
-        <a href="./demo/?page=toolbox"><strong>网络工具箱</strong>排查 DNS、连通性与路由 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
-        <a href="./demo/?page=settings"><strong>外观与设置</strong>调整主题、布局和快捷键 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
+
+    <!-- PAGE 03: MORE TOOLS WITH CURSOR-TRACKING MORPHING OPTICS -->
+    <section class="stage-page more" id="capabilities" data-page="3" aria-labelledby="more-title">
+      <div class="stage-inner wrap split-tools">
+        <div class="optics-column">
+          <span class="page-kicker">03 / 扩展能力</span>
+          <h2 id="more-title">更多工具</h2>
+          <p class="section-lead"><span class="hint-desktop">移动光标或聚焦右侧模块，左侧光学仪</span><span class="hint-mobile">点击或轻触下方模块，上方光学仪</span>将实时重构对应工程原理图。</p>
+          <div class="tool-optics liquid-card" id="tool-optics" data-active-tool="proxy_pool">
+            <svg class="tool-stage-svg" viewBox="0 0 380 260" aria-hidden="true">
+              <defs>
+                <radialGradient id="optics-glow" cx="50%" cy="50%" r="50%">
+                  <stop stop-color="#38bdf8" stop-opacity=".26"/>
+                  <stop offset=".55" stop-color="#2563eb" stop-opacity=".09"/>
+                  <stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
+                </radialGradient>
+              </defs>
+              <circle cx="190" cy="126" r="118" fill="url(#optics-glow)" stroke="none"/>
+              <g class="optics-ring" id="optics-ring">
+                <circle cx="190" cy="126" r="108" stroke-dasharray="2 7"/>
+                <circle cx="190" cy="126" r="92" opacity=".36"/>
+                <path d="M190 12v12M190 228v12M76 126h12M292 126h12" stroke-width="2"/>
+              </g>
+              <g class="optics-ray-group" id="optics-ray-group">
+                <line id="optics-pointer-ray" class="optics-pointer-ray" x1="298" y1="126" x2="366" y2="96"/>
+                <circle id="optics-ray-dot" class="optics-ray-dot" cx="366" cy="96" r="3.5"/>
+              </g>
+
+              <!-- Scene 1: Proxy Pool -->
+              <g class="optics-scene is-active" data-tool="proxy_pool">
+                <circle cx="88" cy="126" r="24" class="sc-node-main"/>
+                <text x="88" y="130" text-anchor="middle" class="sc-text">APP</text>
+                <path class="sc-flow" d="M112 126 C158 126 158 68 214 68 H222"/>
+                <path class="sc-flow delay-1" d="M112 126 H222"/>
+                <path class="sc-flow delay-2" d="M112 126 C158 126 158 184 214 184 H222"/>
+                <rect x="220" y="52" width="102" height="32" rx="9" class="sc-box"/>
+                <text x="271" y="72" text-anchor="middle" class="sc-text">:20101 · SG</text>
+                <rect x="220" y="110" width="102" height="32" rx="9" class="sc-box"/>
+                <text x="271" y="130" text-anchor="middle" class="sc-text">:20102 · JP</text>
+                <rect x="220" y="168" width="102" height="32" rx="9" class="sc-box"/>
+                <text x="271" y="188" text-anchor="middle" class="sc-text">:20103 · US</text>
+              </g>
+
+              <!-- Scene 2: Link Aggregation -->
+              <g class="optics-scene" data-tool="link_aggregation">
+                <path class="sc-flow" d="M126 72 C172 72 172 126 208 126"/>
+                <path class="sc-flow delay-1" d="M126 126 H208"/>
+                <path class="sc-flow delay-2" d="M126 180 C172 180 172 126 208 126"/>
+                <path class="sc-flow" d="M268 126 H342"/>
+                <rect x="44" y="55" width="82" height="34" rx="10" class="sc-box"/>
+                <text x="85" y="76" text-anchor="middle" class="sc-text">ETH 01</text>
+                <rect x="44" y="109" width="82" height="34" rx="10" class="sc-box"/>
+                <text x="85" y="130" text-anchor="middle" class="sc-text">WLAN</text>
+                <rect x="44" y="163" width="82" height="34" rx="10" class="sc-box"/>
+                <text x="85" y="184" text-anchor="middle" class="sc-text">PROXY</text>
+                <polygon points="228,96 268,126 228,156 208,126" class="sc-node-main"/>
+                <text x="312" y="108" text-anchor="middle" class="sc-sub">粘性调度</text>
+              </g>
+
+              <!-- Scene 3: Profiles -->
+              <g class="optics-scene" data-tool="profiles">
+                <rect x="92" y="48" width="196" height="44" rx="10" class="sc-box sc-layer-1"/>
+                <rect x="92" y="104" width="196" height="44" rx="10" class="sc-box sc-layer-2"/>
+                <rect x="92" y="160" width="196" height="44" rx="10" class="sc-box sc-layer-3"/>
+                <rect x="110" y="66" width="96" height="8" rx="4" class="sc-bar"/>
+                <rect x="110" y="122" width="118" height="8" rx="4" class="sc-bar"/>
+                <rect x="110" y="178" width="76" height="8" rx="4" class="sc-bar"/>
+                <text x="272" y="74" text-anchor="end" class="sc-sub">YAML</text>
+                <text x="272" y="130" text-anchor="end" class="sc-sub">配额 62%</text>
+                <text x="272" y="186" text-anchor="end" class="sc-sub">WebDAV</text>
+              </g>
+
+              <!-- Scene 4: Rules -->
+              <g class="optics-scene" data-tool="rules">
+                <line x1="190" y1="22" x2="190" y2="230" class="sc-flow"/>
+                <polygon points="190,40 286,88 190,136 94,88" class="sc-box"/>
+                <polygon points="190,78 286,126 190,174 94,126" class="sc-box"/>
+                <polygon points="190,116 286,164 190,212 94,164" class="sc-node-main"/>
+                <circle cx="190" cy="88" r="5" class="sc-dot"/>
+                <circle cx="190" cy="126" r="5" class="sc-dot"/>
+                <circle cx="190" cy="164" r="6" class="sc-dot"/>
+                <text x="304" y="92" class="sc-sub">PROCESS</text>
+                <text x="304" y="130" class="sc-sub">DOMAIN</text>
+                <text x="304" y="168" class="sc-sub">IP-CIDR</text>
+              </g>
+
+              <!-- Scene 5: Toolbox -->
+              <g class="optics-scene" data-tool="toolbox">
+                <circle cx="190" cy="126" r="68" class="sc-box"/>
+                <circle cx="190" cy="126" r="44" class="sc-box" stroke-dasharray="4 4"/>
+                <circle cx="190" cy="126" r="10" class="sc-node-main"/>
+                <line x1="190" y1="126" x2="244" y2="86" class="sc-radar-arm"/>
+                <path class="sc-flow" d="M128 176 H162 L174 158 L188 188 L200 162 L212 176 H252"/>
+                <rect x="78" y="214" width="224" height="28" rx="9" class="sc-box"/>
+                <text x="190" y="232" text-anchor="middle" class="sc-text">DNS · 去程路由 · 五层六项体检</text>
+              </g>
+
+              <!-- Scene 6: Settings -->
+              <g class="optics-scene" data-tool="settings">
+                <line x1="94" y1="74" x2="286" y2="74" class="sc-track"/>
+                <line x1="94" y1="126" x2="286" y2="126" class="sc-track"/>
+                <line x1="94" y1="178" x2="286" y2="178" class="sc-track"/>
+                <circle cx="152" cy="74" r="14" class="sc-node-main"/>
+                <circle cx="234" cy="126" r="14" class="sc-node-main"/>
+                <circle cx="186" cy="178" r="14" class="sc-node-main"/>
+                <text x="94" y="58" class="sc-sub">主题材质</text>
+                <text x="94" y="110" class="sc-sub">全局快捷键</text>
+                <text x="94" y="162" class="sc-sub">布局与服务</text>
+              </g>
+            </svg>
+            <div class="optics-meta">
+              <span class="optics-tag" id="optics-tag">TOOL 01</span>
+              <strong id="optics-title">多端口代理池</strong>
+              <p id="optics-spec">从 20101 起为单个节点分配独立监听端口，支持鉴权、批量探测与 JSON 导出。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="directory">
+          <a href="./demo/?page=proxy_pool" class="liquid-card is-hovered" data-tool="proxy_pool">
+            <span class="dir-index">01</span>
+            <div><strong>多端口代理池</strong><small>为每个节点分配独立端口</small></div>
+            <svg aria-hidden="true" class="i-external"><use href="#external"/></svg>
+          </a>
+          <a href="./demo/?page=link_aggregation" class="liquid-card" data-tool="link_aggregation">
+            <span class="dir-index">02</span>
+            <div><strong>链路聚合</strong><small>在多张网卡之间调度流量</small></div>
+            <svg aria-hidden="true" class="i-external"><use href="#external"/></svg>
+          </a>
+          <a href="./demo/?page=profiles" class="liquid-card" data-tool="profiles">
+            <span class="dir-index">03</span>
+            <div><strong>订阅管理</strong><small>导入配置，跟踪流量配额</small></div>
+            <svg aria-hidden="true" class="i-external"><use href="#external"/></svg>
+          </a>
+          <a href="./demo/?page=rules" class="liquid-card" data-tool="rules">
+            <span class="dir-index">04</span>
+            <div><strong>规则管理</strong><small>模拟匹配，检查分流顺序</small></div>
+            <svg aria-hidden="true" class="i-external"><use href="#external"/></svg>
+          </a>
+          <a href="./demo/?page=toolbox" class="liquid-card" data-tool="toolbox">
+            <span class="dir-index">05</span>
+            <div><strong>网络工具箱</strong><small>排查 DNS、连通性与去程路由</small></div>
+            <svg aria-hidden="true" class="i-external"><use href="#external"/></svg>
+          </a>
+          <a href="./demo/?page=settings" class="liquid-card" data-tool="settings">
+            <span class="dir-index">06</span>
+            <div><strong>外观与设置</strong><small>调整主题、布局和快捷键</small></div>
+            <svg aria-hidden="true" class="i-external"><use href="#external"/></svg>
+          </a>
+        </div>
       </div>
     </section>
-    <section class="download" id="download" aria-labelledby="download-title">
+
+    <!-- PAGE 04: DOWNLOAD & VERIFY -->
+    <section class="stage-page download" id="download" data-page="4" aria-labelledby="download-title">
       <svg class="traces" viewBox="0 0 520 140" aria-hidden="true">
         <path class="route-0" d="M-5 6C215 6 156 113 492 113"/>
         <path class="route-1" d="M-5 57C168 57 164 113 492 113"/>
         <path class="route-2" d="M-5 137C187 137 264 113 492 113"/>
         <circle cx="492" cy="113" r="4" fill="currentColor"/>
       </svg>
-      <div class="wrap split">
-        <div>
+      <div class="stage-inner wrap download-layout">
+        <div class="download-intro">
+          <span class="page-kicker">04 / 获取发行版</span>
           <h2 id="download-title">下载 Prismline</h2>
-          <p>Windows 10 / 11 · <span data-version>v0.8.0</span><br>开源免费，当前构建未签名。</p>
-          <a class="text-link" href="https://github.com/shiranzby/Prismline/releases">所有版本 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
+          <p class="section-lead">Windows 10 / 11 · <span data-version>v0.8.0</span><br>GPL-3.0 开源免费，当前构建未签名，建议下载后核对 SHA256 摘要。</p>
+          <div class="download-badges">
+            <span><svg aria-hidden="true"><use href="#shield"/></svg> 默认普通用户运行</span>
+            <span><svg aria-hidden="true"><use href="#layers"/></svg> 便携版独立 data 目录</span>
+          </div>
+          <a class="text-link" href="https://github.com/shiranzby/Prismline/releases">所有发行版本 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
         </div>
-        <div class="packages">
+
+        <div class="packages liquid-card">
           <div class="table-row">
             <span>处理器架构</span>
             <b>安装版</b>
@@ -411,7 +812,7 @@
           </div>
           <div class="table-row">
             <strong>x64</strong>
-            <a href="https://github.com/shiranzby/Prismline/releases/download/v0.8.0/Prismline_0.8.0_x64-setup.exe" aria-label="下载 x64 安装版"><svg aria-hidden="true" class="i-save"><use href="#save"/></svg> .exe</a>
+            <a href="https://github.com/shiranzby/Prismline/releases/download/v0.8.0/Prismline_0.8.0_x64-setup.exe" class="pkg-recommended" aria-label="下载 x64 安装版"><svg aria-hidden="true" class="i-save"><use href="#save"/></svg> .exe <em>推荐</em></a>
             <a href="https://github.com/shiranzby/Prismline/releases/download/v0.8.0/Prismline_0.8.0_x64-portable.zip" aria-label="下载 x64 便携版"><svg aria-hidden="true" class="i-save"><use href="#save"/></svg> .zip</a>
           </div>
           <div class="table-row">
@@ -419,12 +820,11 @@
             <a href="https://github.com/shiranzby/Prismline/releases/download/v0.8.0/Prismline_0.8.0_arm64-setup.exe" aria-label="下载 arm64 安装版"><svg aria-hidden="true" class="i-save"><use href="#save"/></svg> .exe</a>
             <a href="https://github.com/shiranzby/Prismline/releases/download/v0.8.0/Prismline_0.8.0_arm64-portable.zip" aria-label="下载 arm64 便携版"><svg aria-hidden="true" class="i-save"><use href="#save"/></svg> .zip</a>
           </div>
-          <p>Intel 和 AMD 电脑通常选 x64。便携版解压即可运行，配置保存在 data 目录中。</p>
-          <p>首次使用时，按向导配置 Mihomo 内核，再导入自己的节点或订阅。</p>
-          <details class="verify">
+          <p class="pkg-note">Intel 和 AMD 电脑通常选 x64。便携版解压后请保留 portable.flag 文件。首次使用时按向导配置 Mihomo 内核并导入自己的节点或订阅。</p>
+          <details class="verify" open>
             <summary>使用 PowerShell 核对 SHA256</summary>
-            <p>在下载目录执行命令，将结果与 <a id="hashes" href="https://github.com/shiranzby/Prismline/releases/download/v0.8.0/SHA256SUMS.txt">SHA256SUMS.txt</a> 中同名文件的摘要比对。</p>
-            <label hidden>校验文件 <select id="file"></select></label>
+            <p>在下载目录执行命令，将结果与 <a id="hashes" href="https://github.com/shiranzby/Prismline/releases/download/v0.8.0/SHA256SUMS.txt">SHA256SUMS.txt</a> 中同名文件的摘要比对（忽略大小写）。</p>
+            <div hidden class="verify-select-label"><span>校验文件</span><select id="file" aria-label="校验文件"></select></div>
             <div class="snippet">
               <code id="command">Get-FileHash -Algorithm SHA256 .\Prismline_0.8.0_*</code>
               <button class="icon-button" id="copy-command" aria-label="复制命令" hidden><svg aria-hidden="true" class="i-copy"><use href="#copy"/></svg></button>
@@ -434,96 +834,110 @@
         </div>
       </div>
     </section>
-    <section class="wrap split help" id="faq" aria-labelledby="faq-title" itemscope itemtype="https://schema.org/FAQPage">
-      <div>
-        <h2 id="faq-title">常见问题</h2>
-        <a class="text-link" href="https://github.com/shiranzby/Prismline/issues">反馈问题 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
+
+    <!-- PAGE 05: FAQ + FOOTER -->
+    <section class="stage-page help" id="faq" data-page="5" aria-labelledby="faq-title" itemscope itemtype="https://schema.org/FAQPage">
+      <div class="stage-inner wrap faq-layout">
+        <div class="faq-sidebar">
+          <span class="page-kicker">05 / 帮助与披露</span>
+          <h2 id="faq-title">常见问题</h2>
+          <p class="section-lead">涵盖分流机制、内核更新来源、未签名校验与卸载步骤。</p>
+          <div class="faq-filters" hidden role="group" aria-label="问题分类">
+            <button type="button" class="sim-chip is-active" data-faq-cat="all">全部 (11)</button>
+            <button type="button" class="sim-chip" data-faq-cat="routing">分流与代理</button>
+            <button type="button" class="sim-chip" data-faq-cat="setup">安装与迁移</button>
+            <button type="button" class="sim-chip" data-faq-cat="security">安全与排查</button>
+          </div>
+          <a class="text-link" href="https://github.com/shiranzby/Prismline/issues">提交问题反馈 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
+        </div>
+
+        <div class="faq-scroll liquid-card" tabindex="0" role="region" aria-label="常见问题列表">
+          <details open data-cat="routing" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+            <summary itemprop="name">需要自备节点或订阅吗？</summary>
+            <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+              <p itemprop="text">需要。Prismline 负责管理规则与连接，你可以导入 Mihomo 兼容的 YAML 配置、订阅链接或添加自定义节点。在线演示使用示例数据，仅供体验界面。</p>
+            </div>
+          </details>
+          <details data-cat="routing" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+            <summary itemprop="name">如何只让指定应用走代理？</summary>
+            <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+              <p itemprop="text">在「应用分流」选择白名单模式，添加进程并指定策略。默认的 RuleInject 只匹配已进入 Mihomo 的流量。应用可使用本地代理端口 17890，忽略代理设置的应用可以尝试按需 TUN。</p>
+            </div>
+          </details>
+          <details data-cat="setup" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+            <summary itemprop="name">需要管理员权限吗？</summary>
+            <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+              <p itemprop="text">默认的规则注入模式以普通用户权限运行。启用 TUN 等需要提权的操作时，可以按提示授权或安装可选的 PrismlineService。</p>
+            </div>
+          </details>
+          <details data-cat="routing" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+            <summary itemprop="name">链式代理和多端口代理池有什么区别？</summary>
+            <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+              <p itemprop="text">链式代理让同一条连接依次经过入口节点和落地节点。代理池则给不同节点分配各自的本地端口，适合让多个浏览器配置同时使用不同出口。</p>
+            </div>
+          </details>
+          <details data-cat="setup" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+            <summary itemprop="name">如何选择安装版和便携版？</summary>
+            <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+              <p itemprop="text">日常使用可选安装版。需要把程序和配置放在一起时选便携版，解压后请保留 portable.flag 文件。迁移时完整复制程序目录即可。</p>
+            </div>
+          </details>
+          <details data-cat="security" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question" id="security">
+            <summary itemprop="name">会影响现有代理和局域网吗？</summary>
+            <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+              <p itemprop="text">默认混合端口为 17890，控制端口为 17897。启用系统代理或 PAC 后才会写入相应设置。正常关闭时会尝试恢复原值，异常退出后可在下次启动或体检时检查残留。异地组网可单独设置绕行规则。</p>
+            </div>
+          </details>
+          <details data-cat="setup" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+            <summary itemprop="name">如何迁入配置和备份？</summary>
+            <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+              <p itemprop="text">在「订阅配置」导入本地配置或订阅链接。修改规则前可在设置中备份工作区，也可以使用 HTTPS WebDAV 在设备之间迁移数据。</p>
+            </div>
+          </details>
+          <details data-cat="setup" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+            <summary itemprop="name">如何安装或更新内核？</summary>
+            <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+              <p itemprop="text">在设置中选择本地 mihomo.exe 或 easytier-core.exe，也可用内置更新器下载并校验 SHA256。默认 auto 依次尝试可用的本地代理、第三方镜像和直连；mirror_first 优先镜像。镜像包括 ghfast.top、gh-proxy.com、mirror.ghproxy.com 和 ghproxy.net。direct 强制直连，proxy_only 在本地代理不可用时会回退到直连。</p>
+            </div>
+          </details>
+          <details data-cat="security" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+            <summary itemprop="name">下载时 Windows 提示未知发布者怎么办？</summary>
+            <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+              <p itemprop="text">当前构建未签名。请确认文件来自项目的 GitHub Releases，在下载目录运行上方对应 PowerShell 命令核对 SHA256SUMS.txt（忽略大小写）一致后，在 SmartScreen 提示页点「更多信息 → 仍要运行」。</p>
+            </div>
+          </details>
+          <details data-cat="security" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+            <summary itemprop="name">怎样排查连接问题？</summary>
+            <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+              <p itemprop="text">先在「实时连接」查看进程和命中的规则，再用网络工具箱执行 DNS 查询、去程路由追踪或五层六项基线体检。回程路径需要从服务端另行核对。</p>
+            </div>
+          </details>
+          <details data-cat="setup" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+            <summary itemprop="name">怎样彻底退出或卸载？</summary>
+            <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+              <p itemprop="text">先关闭系统代理、PAC 和 TUN。如安装过辅助服务，请从设置里卸载服务，再从托盘完整退出。安装版从 Windows 的「已安装的应用」卸载，便携版备份 data 目录后即可移除解压目录。</p>
+            </div>
+          </details>
+        </div>
       </div>
-      <div>
-        <details itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
-          <summary itemprop="name">需要自备节点或订阅吗？</summary>
-          <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-            <p itemprop="text">需要。Prismline 负责管理规则与连接，你可以导入 Mihomo 兼容的 YAML 配置、订阅链接或添加自定义节点。在线演示使用示例数据，仅供体验界面。</p>
-          </div>
-        </details>
-        <details itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
-          <summary itemprop="name">如何只让指定应用走代理？</summary>
-          <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-            <p itemprop="text">在「应用分流」选择白名单模式，添加进程并指定策略。默认的 RuleInject 只匹配已进入 Mihomo 的流量。应用可使用本地代理端口 17890，忽略代理设置的应用可以尝试按需 TUN。</p>
-          </div>
-        </details>
-        <details itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
-          <summary itemprop="name">需要管理员权限吗？</summary>
-          <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-            <p itemprop="text">默认的规则注入模式以普通用户权限运行。启用 TUN 等需要提权的操作时，可以按提示授权或安装可选的 PrismlineService。</p>
-          </div>
-        </details>
-        <details itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
-          <summary itemprop="name">链式代理和多端口代理池有什么区别？</summary>
-          <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-            <p itemprop="text">链式代理让同一条连接依次经过入口节点和落地节点。代理池则给不同节点分配各自的本地端口，适合让多个浏览器配置同时使用不同出口。</p>
-          </div>
-        </details>
-        <details itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
-          <summary itemprop="name">如何选择安装版和便携版？</summary>
-          <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-            <p itemprop="text">日常使用可选安装版。需要把程序和配置放在一起时选便携版，解压后请保留 portable.flag 文件。迁移时完整复制程序目录即可。</p>
-          </div>
-        </details>
-        <details itemprop="mainEntity" itemscope itemtype="https://schema.org/Question" id="security">
-          <summary itemprop="name">会影响现有代理和局域网吗？</summary>
-          <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-            <p itemprop="text">默认混合端口为 17890，控制端口为 17897。启用系统代理或 PAC 后才会写入相应设置。正常关闭时会尝试恢复原值，异常退出后可在下次启动或体检时检查残留。异地组网可单独设置绕行规则。</p>
-          </div>
-        </details>
-        <details itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
-          <summary itemprop="name">如何迁入配置和备份？</summary>
-          <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-            <p itemprop="text">在「订阅配置」导入本地配置或订阅链接。修改规则前可在设置中备份工作区，也可以使用 HTTPS WebDAV 在设备之间迁移数据。</p>
-          </div>
-        </details>
-        <details itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
-          <summary itemprop="name">如何安装或更新内核？</summary>
-          <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-            <p itemprop="text">在设置中选择本地 mihomo.exe 或 easytier-core.exe，也可用内置更新器下载并校验 SHA256。默认 auto 依次尝试可用的本地代理、第三方镜像和直连。镜像包括 ghfast.top、gh-proxy.com、mirror.ghproxy.com 和 ghproxy.net。direct 强制直连，proxy_only 在本地代理不可用时会回退到直连。</p>
-          </div>
-        </details>
-        <details itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
-          <summary itemprop="name">下载时 Windows 提示未知发布者怎么办？</summary>
-          <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-            <p itemprop="text">当前构建未签名。请确认文件来自项目的 GitHub Releases，并在下载目录运行上方对应的 PowerShell 命令，将结果与同版本 SHA256SUMS.txt 中的文件摘要逐一核对。</p>
-          </div>
-        </details>
-        <details itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
-          <summary itemprop="name">怎样排查连接问题？</summary>
-          <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-            <p itemprop="text">先在「实时连接」查看进程和命中的规则，再用网络工具箱执行 DNS 查询、去程路由追踪或五层六项基线体检。回程路径需要从服务端另行核对。</p>
-          </div>
-        </details>
-        <details itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
-          <summary itemprop="name">怎样彻底退出或卸载？</summary>
-          <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-            <p itemprop="text">先关闭系统代理、PAC 和 TUN。如安装过辅助服务，请从设置里卸载服务，再从托盘完整退出。安装版从 Windows 的「已安装的应用」卸载，便携版备份 data 目录后即可移除解压目录。</p>
-          </div>
-        </details>
-      </div>
+
+      <footer class="wrap site-footer">
+        <div class="footer-brand">
+          <a class="brand" href="#hero"><svg aria-hidden="true" class="wordmark"><use href="#mark"/></svg>Prismline</a>
+          <p>Copyright (C) 2026 shiranzby</p>
+        </div>
+        <div class="links">
+          <a href="https://github.com/shiranzby/Prismline">GitHub</a>
+          <a href="https://github.com/shiranzby/Prismline/blob/main/README_EN.md">English</a>
+          <a href="https://github.com/shiranzby/Prismline/blob/main/CHANGELOG.md">更新日志</a>
+          <a href="https://github.com/shiranzby/Prismline/blob/main/CONTRIBUTING.md">参与贡献</a>
+          <a href="https://github.com/shiranzby/Prismline/blob/main/SECURITY.md">安全披露</a>
+          <a href="https://github.com/shiranzby/Prismline/blob/main/THIRD_PARTY_NOTICES.md">第三方声明</a>
+          <a href="https://github.com/shiranzby/Prismline/blob/main/LICENSE">GPL-3.0-or-later</a>
+          <a href="https://github.com/shiranzby/Prismline/blob/main/NOTICE">署名条款</a>
+        </div>
+      </footer>
     </section>
   </main>
-  <footer class="wrap">
-    <div>
-      <a class="brand" href="#hero"><svg aria-hidden="true" class="wordmark"><use href="#mark"/></svg>Prismline</a>
-      <p>Copyright (C) 2026 shiranzby</p>
-    </div>
-    <div class="links">
-      <a href="https://github.com/shiranzby/Prismline">GitHub</a>
-      <a href="https://github.com/shiranzby/Prismline/blob/main/README_EN.md">English</a>
-      <a href="https://github.com/shiranzby/Prismline/blob/main/CHANGELOG.md">更新日志</a>
-      <a href="https://github.com/shiranzby/Prismline/blob/main/CONTRIBUTING.md">参与贡献</a>
-      <a href="https://github.com/shiranzby/Prismline/blob/main/SECURITY.md">安全披露</a>
-      <a href="https://github.com/shiranzby/Prismline/blob/main/THIRD_PARTY_NOTICES.md">第三方声明</a>
-      <a href="https://github.com/shiranzby/Prismline/blob/main/LICENSE">GPL-3.0-or-later</a>
-      <a href="https://github.com/shiranzby/Prismline/blob/main/NOTICE">署名条款</a>
-    </div>
-  </footer>
 </body>
 </html>

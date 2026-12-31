@@ -1,27 +1,37 @@
 'use strict'
 
 const root = document.documentElement
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+const reducedMotion = typeof matchMedia === 'function'
+  ? matchMedia('(prefers-reduced-motion: reduce)')
+  : { matches: false, addEventListener() {} }
+
+root.classList.add('js-ready')
+
+function safeMatch(query) {
+  if (typeof matchMedia === 'function') return matchMedia(query)
+  return { matches: false, addEventListener() {} }
+}
 
 function setupTheme() {
   const button = document.querySelector('#theme')
   const sources = document.querySelectorAll('picture source')
 
   function applyTheme(theme) {
-    const dark = theme === 'dark'
-    root.dataset.theme = theme
+    const dark = theme !== 'light'
+    root.dataset.theme = dark ? 'dark' : 'light'
     button.setAttribute('aria-label', dark ? '切换浅色主题' : '切换深色主题')
     for (const source of sources) {
       source.media = dark ? 'all' : 'not all'
       const screen = source.closest('.screen')
       if (screen) screen.href = dark ? source.srcset : source.nextElementSibling.src
     }
+    document.dispatchEvent(new Event('prismline-theme-change'))
   }
 
   applyTheme(root.dataset.theme)
   window.addEventListener('pageshow', () => {
     try {
-      const stored = localStorage.getItem('prismline-theme')
+      const stored = localStorage.getItem('prismline-theme') || localStorage.getItem('sparklex-theme')
       if (stored === 'dark' || stored === 'light') applyTheme(stored)
     } catch {}
   })
@@ -34,7 +44,294 @@ function setupTheme() {
   })
 }
 
-// Optical diagram in one 1440 × 440 space. The beam crosses the full depth of the crystal.
+// Generate SDF rounded-rect Snell-law displacement maps for Liquid Glass refraction.
+function buildDisplacementMap(size, radiusRatio, bevelRatio) {
+  const canvas = document.createElement('canvas')
+  if (!canvas.getContext) return null
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (!ctx || !ctx.createImageData) return null
+  const img = ctx.createImageData(size, size)
+  const data = img.data
+  const half = size * 0.5
+  const radius = size * radiusRatio
+  const bevel = size * bevelRatio
+  const ior = 1.5
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const px = x + 0.5 - half
+      const py = y + 0.5 - half
+      const ax = Math.abs(px) - (half - radius)
+      const ay = Math.abs(py) - (half - radius)
+      const ox = Math.max(ax, 0)
+      const oy = Math.max(ay, 0)
+      const outside = Math.hypot(ox, oy)
+      const inside = Math.min(Math.max(ax, ay), 0)
+      const sd = outside + inside - radius
+      const idx = (y * size + x) * 4
+
+      if (sd < -bevel || sd > 1) {
+        data[idx] = 128
+        data[idx + 1] = 128
+        data[idx + 2] = 128
+        data[idx + 3] = 255
+        continue
+      }
+
+      const t = Math.max(0, Math.min(1, 1 + sd / bevel))
+      const slope = Math.sin(t * Math.PI * 0.5)
+      const sinTheta = Math.min(0.95, slope * 0.85)
+      const bend = Math.asin(sinTheta / ior) / (Math.PI * 0.5)
+      let nx = 0
+      let ny = 0
+      if (outside > 0.0001) {
+        nx = (ox / outside) * Math.sign(px)
+        ny = (oy / outside) * Math.sign(py)
+      } else if (ax > ay) {
+        nx = Math.sign(px)
+      } else {
+        ny = Math.sign(py)
+      }
+      data[idx] = Math.round(128 - nx * bend * 116)
+      data[idx + 1] = Math.round(128 - ny * bend * 116)
+      data[idx + 2] = 128
+      data[idx + 3] = 255
+    }
+  }
+  ctx.putImageData(img, 0, 0)
+  return typeof canvas.toDataURL === 'function' ? canvas.toDataURL('image/png') : null
+}
+
+function setupLiquidGlass() {
+  const cardMap = document.querySelector('#lg-map-card')
+  const pillMap = document.querySelector('#lg-map-pill')
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+  const isChromium = /Chrome|Chromium|Edg\//.test(ua) && !/Firefox\//.test(ua)
+  const supportsBackdrop = typeof CSS !== 'undefined' && typeof CSS.supports === 'function'
+    && CSS.supports('backdrop-filter', 'blur(2px)')
+
+  function syncLiquidClass() {
+    if (isChromium && supportsBackdrop && !reducedMotion.matches) {
+      try {
+        if (!cardMap.getAttribute('href')) {
+          const cardData = buildDisplacementMap(160, 0.12, 0.16)
+          const pillData = buildDisplacementMap(128, 0.42, 0.24)
+          if (cardData && pillData) {
+            cardMap.setAttribute('href', cardData)
+            pillMap.setAttribute('href', pillData)
+          }
+        }
+        if (cardMap.getAttribute('href')) root.classList.add('lg-svg-ready')
+      } catch {}
+    } else {
+      root.classList.remove('lg-svg-ready')
+    }
+  }
+  syncLiquidClass()
+  reducedMotion.addEventListener('change', syncLiquidClass)
+
+  let rafPending = false
+  let lastEvent = null
+  document.addEventListener('pointermove', event => {
+    if (event.pointerType === 'touch') return
+    lastEvent = event
+    if (rafPending || typeof requestAnimationFrame !== 'function') return
+    rafPending = true
+    requestAnimationFrame(() => {
+      rafPending = false
+      if (!lastEvent) return
+      const target = lastEvent.target?.closest?.('.liquid-card, .liquid-pill')
+      if (!target) return
+      const rect = target.getBoundingClientRect()
+      if (!rect.width || !rect.height) return
+      target.style.setProperty('--mx', (lastEvent.clientX - rect.left).toFixed(1) + 'px')
+      target.style.setProperty('--my', (lastEvent.clientY - rect.top).toFixed(1) + 'px')
+    })
+  }, { passive: true })
+}
+
+// Custom Liquid Glass combobox preserving native select value/events & full WCAG keyboard access.
+let cselectCounter = 0
+function enhanceSelect(select, options = {}) {
+  if (!select || select._cselectWrap) return select?._syncCselect
+  const uid = 'csel-' + (++cselectCounter)
+  const wrap = document.createElement('div')
+  wrap.className = 'cselect' + (options.wide ? ' is-wide' : '')
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  btn.className = 'cselect-btn'
+  btn.setAttribute('role', 'combobox')
+  btn.setAttribute('aria-haspopup', 'listbox')
+  btn.setAttribute('aria-expanded', 'false')
+  btn.setAttribute('aria-controls', uid + '-list')
+  const label = document.createElement('span')
+  label.className = 'cselect-label'
+  const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  arrow.setAttribute('class', 'cselect-arrow')
+  arrow.setAttribute('viewBox', '0 0 24 24')
+  arrow.setAttribute('aria-hidden', 'true')
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use')
+  use.setAttribute('href', '#chevron-down')
+  arrow.append(use)
+  btn.append(label, arrow)
+
+  const menu = document.createElement('div')
+  menu.id = uid + '-list'
+  menu.className = 'cselect-menu'
+  menu.setAttribute('role', 'listbox')
+
+  select.parentNode.insertBefore(wrap, select)
+  wrap.append(select, btn, menu)
+  select.classList.add('cselect-native')
+  select.tabIndex = -1
+  select.setAttribute('aria-hidden', 'true')
+  select._cselectWrap = wrap
+
+  let activeIdx = Math.max(0, select.selectedIndex)
+
+  function updateHostOpen(isOpen) {
+    const proc = wrap.closest('.process')
+    if (proc) {
+      proc.classList.toggle('is-open', isOpen)
+      const patch = proc.closest('.patch')
+      if (patch) patch.classList.toggle('has-open', Boolean(patch.querySelector('.cselect.open')))
+    }
+  }
+
+  function close(restoreFocus = false) {
+    wrap.classList.remove('open', 'is-up')
+    btn.setAttribute('aria-expanded', 'false')
+    btn.removeAttribute('aria-activedescendant')
+    updateHostOpen(false)
+    if (restoreFocus) btn.focus()
+  }
+
+  function setActiveOption(index) {
+    const items = Array.from(menu.querySelectorAll('.cselect-opt'))
+    if (!items.length) return
+    activeIdx = (index + items.length) % items.length
+    items.forEach((el, i) => el.classList.toggle('is-focused', i === activeIdx))
+    btn.setAttribute('aria-activedescendant', items[activeIdx].id)
+  }
+
+  function openMenu() {
+    document.querySelectorAll('.cselect.open').forEach(node => {
+      if (node !== wrap && node._closeCselect) node._closeCselect(false)
+    })
+    const rect = btn.getBoundingClientRect()
+    const spaceBelow = (window.innerHeight || 800) - rect.bottom
+    wrap.classList.toggle('is-up', spaceBelow < 210)
+    wrap.classList.add('open')
+    btn.setAttribute('aria-expanded', 'true')
+    updateHostOpen(true)
+    setActiveOption(Math.max(0, select.selectedIndex))
+  }
+  wrap._closeCselect = close
+
+  function sync() {
+    const items = Array.from(select.options)
+    const active = items.find(opt => opt.value === select.value) || items[0]
+    label.textContent = active ? active.textContent : ''
+    btn.disabled = select.disabled
+    btn.setAttribute('aria-label', (select.getAttribute('aria-label') || '选择项') + '：' + (active ? active.textContent : ''))
+    menu.replaceChildren(...items.map((opt, idx) => {
+      const item = document.createElement('button')
+      item.type = 'button'
+      item.id = uid + '-opt-' + idx
+      item.tabIndex = -1
+      item.className = 'cselect-opt' + (opt.value === select.value ? ' active' : '')
+      item.setAttribute('role', 'option')
+      item.setAttribute('aria-selected', String(opt.value === select.value))
+      item.dataset.value = opt.value
+      const text = document.createElement('span')
+      text.textContent = opt.textContent
+      item.append(text)
+      if (opt.value === select.value) {
+        const mark = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+        mark.setAttribute('class', 'cselect-check')
+        mark.setAttribute('viewBox', '0 0 24 24')
+        mark.setAttribute('aria-hidden', 'true')
+        const checkUse = document.createElementNS('http://www.w3.org/2000/svg', 'use')
+        checkUse.setAttribute('href', '#check')
+        mark.append(checkUse)
+        item.append(mark)
+      }
+      return item
+    }))
+  }
+  select._syncCselect = sync
+
+  btn.addEventListener('click', event => {
+    event.preventDefault()
+    if (select.disabled) return
+    if (wrap.classList.contains('open')) close(false)
+    else openMenu()
+  })
+  btn.addEventListener('keydown', event => {
+    if (select.disabled) return
+    const open = wrap.classList.contains('open')
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      if (!open) openMenu()
+      else setActiveOption(activeIdx + 1)
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      if (!open) openMenu()
+      else setActiveOption(activeIdx - 1)
+    } else if (event.key === 'Home' && open) {
+      event.preventDefault()
+      setActiveOption(0)
+    } else if (event.key === 'End' && open) {
+      event.preventDefault()
+      setActiveOption(select.options.length - 1)
+    } else if ((event.key === 'Enter' || event.key === ' ') && open) {
+      event.preventDefault()
+      const optEl = menu.querySelectorAll('.cselect-opt')[activeIdx]
+      if (optEl) {
+        const changed = select.value !== optEl.dataset.value
+        select.value = optEl.dataset.value
+        sync()
+        close(true)
+        if (changed) select.dispatchEvent(new Event('change', { bubbles: true }))
+      }
+    } else if (event.key === 'Escape' && open) {
+      event.preventDefault()
+      close(true)
+    }
+  })
+  menu.addEventListener('click', event => {
+    const item = event.target.closest('[data-value]')
+    if (!item) return
+    const changed = select.value !== item.dataset.value
+    select.value = item.dataset.value
+    sync()
+    close(true)
+    if (changed) select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  wrap.addEventListener('focusout', event => {
+    if (!wrap.contains(event.relatedTarget) && wrap.classList.contains('open')) close(false)
+  })
+  select.addEventListener('change', sync)
+  sync()
+  return sync
+}
+
+document.addEventListener('click', event => {
+  document.querySelectorAll('.cselect.open').forEach(node => {
+    if (!node.contains(event.target) && node._closeCselect) node._closeCselect(false)
+  })
+})
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    document.querySelectorAll('.cselect.open').forEach(node => {
+      if (node._closeCselect) node._closeCselect(true)
+    })
+  }
+})
+
+// Optical diagram in one 1440 x 440 space. The beam crosses the full depth of the crystal.
 function setupSpectrum() {
   const stage = document.querySelector('.instrument')
   const surface = stage.querySelector('.spectrum')
@@ -46,10 +343,40 @@ function setupSpectrum() {
   const legend = ['代理节点', '本地直连', '入口节点 → 落地节点']
   const demo = document.querySelector('.actions .secondary')
   const outlet = stage.querySelector('.outlet')
-  // Intersect the left edge of #facet and the outer edge of #side at the beam heights.
   const entry = [700 - 190 * (218 - 40) / 314, 218]
   const exit = [748 + 182 * (208 - 51) / 278, 208]
   const svgNS = 'http://www.w3.org/2000/svg'
+
+  let outletTimer = null
+  let outletHideTimer = null
+
+  function hideOutlet(immediate) {
+    if (outletTimer) { clearTimeout(outletTimer); outletTimer = null }
+    if (outletHideTimer) { clearTimeout(outletHideTimer); outletHideTimer = null }
+    outlet.classList.remove('is-visible')
+    if (immediate) {
+      outlet.hidden = true
+      return
+    }
+    outletHideTimer = setTimeout(() => {
+      outlet.hidden = true
+      outletHideTimer = null
+    }, 260)
+  }
+
+  function showOutlet(route, text) {
+    if (outletTimer) { clearTimeout(outletTimer); outletTimer = null }
+    if (outletHideTimer) { clearTimeout(outletHideTimer); outletHideTimer = null }
+    outlet.dataset.route = route
+    outlet.textContent = text
+    const wasHidden = outlet.hidden
+    outlet.hidden = false
+    if (wasHidden) void outlet.offsetWidth
+    outlet.classList.add('is-visible')
+    outletTimer = setTimeout(() => {
+      hideOutlet(false)
+    }, 2400)
+  }
 
   function shape(parent, type, attributes) {
     const element = document.createElementNS(svgNS, type)
@@ -63,12 +390,11 @@ function setupSpectrum() {
   }
   surface.querySelector('.entry').setAttribute('transform', 'translate(' + entry + ')')
   surface.querySelector('.exit').setAttribute('transform', 'translate(' + exit + ')')
-
   surface.querySelector('#junction').removeAttribute('visibility')
 
-  const compact = matchMedia('(max-width: 760px)')
+  const compact = safeMatch('(max-width: 760px)')
   const canvas = stage.querySelector('canvas')
-  const context = window.CanvasRenderingContext2D && canvas.getContext('2d')
+  const context = window.CanvasRenderingContext2D && canvas.getContext && canvas.getContext('2d')
   const viewport = canvas.parentElement
   const layer = {
     x: Number(viewport.getAttribute('x')),
@@ -86,11 +412,11 @@ function setupSpectrum() {
   let pointer = 0
   let target = 0
 
-  // The straight fan and the first Bézier handle share a tangent at the prism edge.
+  // Blue prism optical bands: ice blue, prism teal, optical indigo.
   const bands = [
-    { hue: 354, turn: 48, rise: -46, control: 205, end: -8, spread: -237, speed: 1.45 },
-    { hue: 152, turn: 54, rise: 1, control: 128, end: 248, spread: 205, speed: 1.12 },
-    { hue: 218, turn: 66, rise: 46, control: 397, end: 343, spread: -214, speed: 1.67 }
+    { hue: 194, turn: 28, rise: -46, control: 205, end: -8, spread: -237, speed: 1.45 },
+    { hue: 162, turn: 26, rise: 1, control: 128, end: 248, spread: 205, speed: 1.12 },
+    { hue: 232, turn: 40, rise: 46, control: 397, end: 343, spread: -214, speed: 1.67 }
   ]
   const bundles = bands.map((_, index) => {
     const group = shape(ribbons, 'g', { class: 'bundle route-' + index })
@@ -100,7 +426,6 @@ function setupSpectrum() {
     return { group, aura, packet, intensity: 1, target: 1 }
   })
 
-  // Only the far end of each strand can move. SVG glows and canvas share the same spine.
   function strand(band, t, phase) {
     const bend = t * band.spread
     const dy = band.rise + bend * .16
@@ -111,7 +436,7 @@ function setupSpectrum() {
       exit[0] + 92, exit[1] + dy,
       exit[0] + 207, exit[1] + dy * 2.25,
       exit[0] + 303 + bend + 32 * wave, twist + pointer * 130,
-      1480, tail
+      1660, tail
     ]
   }
 
@@ -134,19 +459,18 @@ function setupSpectrum() {
         const [fanX, fanY, ...points] = strand(band, t, phase)
         const shimmer = Math.pow(Math.max(0, Math.sin(7 * t - elapsed * 2.1 + index)), 5)
         const hue = band.hue + (t + .5) * band.turn
-        const level = light ? 44 - 10 * shimmer : 60 + 26 * shimmer
+        const level = light ? 42 - 10 * shimmer : 62 + 24 * shimmer
         context.beginPath()
         context.moveTo(...exit)
         context.lineTo(fanX, fanY)
         context.bezierCurveTo(...points)
-        context.globalAlpha = Math.min(1, bundle.intensity * (.36 + .54 * Math.cos(t * Math.PI)))
-        context.strokeStyle = `hsl(${hue} 100% ${level}%)`
-        context.lineWidth = (compact.matches ? 1.7 : .92) + shimmer * .65
+        context.globalAlpha = Math.min(1, bundle.intensity * (.38 + .52 * Math.cos(t * Math.PI)))
+        context.strokeStyle = `hsl(${hue} 96% ${level}%)`
+        context.lineWidth = (compact.matches ? 1.7 : .96) + shimmer * .65
         context.stroke()
         if (i % 9 === 3) {
           context.lineWidth = 2.2
-          context.strokeStyle = light ? `hsl(${hue} 100% 26%)` : '#fff'
-          // Paired pulses distinguish the two legs of a chain.
+          context.strokeStyle = light ? `hsl(${hue} 96% 26%)` : '#f0f9ff'
           context.setLineDash(index === 2 ? [8, 8, 8, 706] : [10, 720])
           context.lineDashOffset = -((elapsed * (188 + i) + i * 47 + index * 169) % 730)
           context.stroke()
@@ -172,13 +496,13 @@ function setupSpectrum() {
     hero.classList.toggle('playing', running)
     motion.setAttribute('aria-label', paused ? '播放光路动画' : '暂停光路动画')
     motion.classList.toggle('paused', paused)
-    if (frame) window.cancelAnimationFrame(frame)
+    if (frame && window.cancelAnimationFrame) window.cancelAnimationFrame(frame)
     if (!running) {
       stopPackets()
       for (const bundle of bundles) bundle.intensity = bundle.target
       drawSpectrum()
     }
-    if (running && context) {
+    if (running && context && window.requestAnimationFrame) {
       lastTime = performance.now()
       frame = window.requestAnimationFrame(tick)
     }
@@ -188,19 +512,17 @@ function setupSpectrum() {
   const inputs = selectors.map((select, index) => {
     select.disabled = false
     const group = shape(feeds, 'g', {})
-    shape(group, 'path', { stroke: 'currentColor', 'stroke-width': 2, opacity: .84 })
+    shape(group, 'path', { stroke: 'currentColor', 'stroke-width': 2, opacity: .88 })
     shape(group, 'path', { class: 'pulse', pathLength: 1 })
     shape(group, 'path', { class: 'packet', pathLength: 1 })
     const { x, y, radius } = sockets[index]
-    const anchor = shape(group, 'g', {
-      class: 'socket',
-      transform: `translate(${x} ${y})`
-    })
+    const anchor = shape(group, 'g', { class: 'socket', transform: `translate(${x} ${y})` })
     shape(anchor, 'circle', { r: radius, stroke: 'currentColor' })
     shape(anchor, 'use', {
-      href: select.parentElement.querySelector('use').getAttribute('href'),
+      href: select.closest('.process').querySelector('use').getAttribute('href'),
       x: -22, y: -22, width: 44, height: 44
     })
+    enhanceSelect(select)
     return group
   })
 
@@ -208,11 +530,11 @@ function setupSpectrum() {
   patch.hidden = false
   surface.querySelector('#static-light').remove()
 
-  // Map the actual socket positions back into the SVG, including after a breakpoint change.
   function alignFeeds() {
     if (context) {
-      const scale = surface.getBoundingClientRect().width / 1440
-      const density = Math.min(2, scale * window.devicePixelRatio)
+      const rect = surface.getBoundingClientRect()
+      const scale = Math.max(0.4, rect.width / 1440)
+      const density = Math.min(2, scale * (window.devicePixelRatio || 1))
       canvas.width = Math.round(layer.width * density)
       canvas.height = Math.round(layer.height * density)
       context.setTransform(canvas.width / layer.width, 0, 0, canvas.height / layer.height, 0, 0)
@@ -225,7 +547,8 @@ function setupSpectrum() {
       let x = sockets[index].x + sockets[index].radius
       let y = sockets[index].y
       if (!stacked && inverse) {
-        const rect = selectors[index].parentElement.getBoundingClientRect()
+        const card = selectors[index].closest('.process')
+        const rect = card.getBoundingClientRect()
         const socket = new DOMPoint(rect.right, rect.top + rect.height / 2).matrixTransform(inverse)
         x = socket.x
         y = socket.y
@@ -261,9 +584,10 @@ function setupSpectrum() {
   })
   document.addEventListener('visibilitychange', updatePlayback)
   document.querySelector('#theme').addEventListener('click', drawSpectrum)
+  document.addEventListener('prismline-theme-change', drawSpectrum)
   if (window.IntersectionObserver) {
-    new IntersectionObserver(([entry]) => {
-      visible = entry.isIntersecting
+    new IntersectionObserver(([entryItem]) => {
+      visible = entryItem.isIntersecting
       updatePlayback()
     }).observe(surface)
   }
@@ -294,10 +618,12 @@ function setupSpectrum() {
   function render(active) {
     const modes = selectors.map(select => Number(select.value))
     modes.forEach((route, index) => {
-      selectors[index].parentElement.dataset.route = route
+      const card = selectors[index].closest('.process')
+      card.dataset.route = route
       inputs[index].setAttribute('class', 'route-' + route)
       inputs[index].classList.toggle('lit', active === index)
-      selectors[index].parentElement.classList.toggle('lit', active === index)
+      card.classList.toggle('lit', active === index)
+      selectors[index]._syncCselect?.()
     })
     bundles.forEach((bundle, route) => {
       const used = modes.includes(route)
@@ -310,15 +636,15 @@ function setupSpectrum() {
     const route = modes[active]
     demo.href = route === 2 ? './demo/?page=chains' : './demo/?page=apps'
     demo.querySelector('span').textContent = route === 2 ? '体验链式代理' : '体验应用分流'
-    outlet.hidden = active === undefined
     reset.disabled = modes.every((mode, i) => i === mode)
     if (active === undefined) {
       log.textContent = '切换出口，查看模拟路径'
+      hideOutlet(true)
     } else {
-      const name = selectors[active].previousElementSibling.textContent
-      log.textContent = name + ' → ' + legend[route]
-      outlet.dataset.route = route
-      outlet.textContent = route === 2 ? '链式 · 入口 → 落地' : legend[route]
+      const name = selectors[active].closest('.process').querySelector('.process-name').textContent
+      const label = name + ' → ' + legend[route]
+      log.textContent = label
+      showOutlet(route, route === 2 ? name + ' · 链式' : name + ' · ' + legend[route])
     }
     drawSpectrum()
     illuminate(active, route)
@@ -329,20 +655,35 @@ function setupSpectrum() {
   })
   reset.hidden = false
   reset.addEventListener('click', () => {
-    selectors.forEach((select, i) => { select.selectedIndex = i })
-    selectors[0].focus()
+    selectors.forEach((select, i) => {
+      select.selectedIndex = i
+      select._syncCselect?.()
+    })
     render()
+    log.textContent = '已重置为默认分流'
+    const firstBtn = selectors[0]._cselectWrap?.querySelector('.cselect-btn')
+    if (firstBtn) firstBtn.focus()
+    else selectors[0].focus()
   })
   render()
 }
 
-function setupNavigation() {
+function setupPageDeck() {
   const menu = document.querySelector('#menu')
   const nav = document.querySelector('#navigation')
+  const slider = nav.querySelector('.nav-pill-slider')
   const links = Array.from(nav.querySelectorAll('a'))
   const sections = links.map(link => document.querySelector(link.hash))
   const header = document.querySelector('header')
-  const mobile = matchMedia('(max-width: 760px)')
+  const railDots = Array.from(document.querySelectorAll('.rail-dot'))
+  const railCounter = document.querySelector('#rail-counter')
+  const railPrev = document.querySelector('#rail-prev')
+  const railNext = document.querySelector('#rail-next')
+  const veil = document.querySelector('#page-veil')
+  const mobile = safeMatch('(max-width: 760px)')
+  let activeIndex = 0
+  let scrollLockTimer = null
+  let isProgrammaticScroll = false
 
   function closeMenu() {
     menu.setAttribute('aria-expanded', 'false')
@@ -362,36 +703,137 @@ function setupNavigation() {
     }
   })
   document.addEventListener('click', event => {
-    if (menu.getAttribute('aria-expanded') === 'true' && !menu.contains(event.target)) closeMenu()
+    if (menu.getAttribute('aria-expanded') === 'true' && !menu.contains(event.target) && !nav.contains(event.target)) {
+      closeMenu()
+    }
   })
   header.addEventListener('focusout', event => {
     if (!header.contains(event.relatedTarget)) closeMenu()
   })
 
-  let current
-  function highlight() {
-    const marker = Math.round(header.offsetHeight + window.innerHeight * .2) + 1
-    const index = sections.findLastIndex(section => section.getBoundingClientRect().top <= marker)
-    const target = links[Math.max(0, index)]
-    if (current === target) return
-    for (const link of links) link.removeAttribute('aria-current')
-    target.setAttribute('aria-current', 'location')
-    current = target
-  }
-  let observer
-  function watchSections() {
-    if (window.IntersectionObserver) {
-      observer?.disconnect()
-      const top = Math.round(header.offsetHeight + window.innerHeight * .2)
-      const bottom = Math.max(0, window.innerHeight - top - 2)
-      observer = new IntersectionObserver(highlight, { rootMargin: '-' + top + 'px 0px -' + bottom + 'px 0px' })
-      for (const section of sections) observer.observe(section)
+  function syncSlider(link) {
+    if (!slider || !link || !link.offsetWidth) {
+      if (slider) slider.style.opacity = '0'
+      return
     }
-    highlight()
+    slider.style.opacity = '1'
+    slider.style.width = link.offsetWidth + 'px'
+    slider.style.transform = `translateX(${link.offsetLeft}px)`
   }
-  if (!window.IntersectionObserver) window.addEventListener('scroll', highlight, { passive: true })
-  window.addEventListener('resize', watchSections)
-  watchSections()
+
+  function flashVeil() {
+    if (!veil || reducedMotion.matches) return
+    veil.classList.remove('flashing')
+    void veil.offsetWidth
+    veil.classList.add('flashing')
+  }
+
+  function setActive(index) {
+    const clamped = Math.max(0, Math.min(sections.length - 1, index))
+    activeIndex = clamped
+    sections.forEach((sec, i) => sec.classList.toggle('is-active', i === clamped))
+    links.forEach((link, i) => {
+      if (i === clamped) {
+        link.setAttribute('aria-current', 'location')
+        syncSlider(link)
+      } else {
+        link.removeAttribute('aria-current')
+      }
+    })
+    railDots.forEach((dot, i) => dot.classList.toggle('is-active', i === clamped))
+    railCounter.textContent = String(clamped + 1).padStart(2, '0') + ' / ' + String(sections.length).padStart(2, '0')
+    railPrev.disabled = clamped === 0
+    railNext.disabled = clamped === sections.length - 1
+  }
+
+  function goToPage(index) {
+    const clamped = Math.max(0, Math.min(sections.length - 1, index))
+    if (clamped !== activeIndex) flashVeil()
+    isProgrammaticScroll = true
+    if (scrollLockTimer) clearTimeout(scrollLockTimer)
+    scrollLockTimer = setTimeout(() => {
+      isProgrammaticScroll = false
+      scrollLockTimer = null
+    }, 680)
+    setActive(clamped)
+    sections[clamped].scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'start' })
+    closeMenu()
+  }
+
+  window.addEventListener('scrollend', () => {
+    isProgrammaticScroll = false
+    if (scrollLockTimer) { clearTimeout(scrollLockTimer); scrollLockTimer = null }
+  })
+
+  links.forEach((link, index) => {
+    link.addEventListener('click', event => {
+      event.preventDefault()
+      goToPage(index)
+    })
+  })
+  railDots.forEach((dot, index) => {
+    dot.addEventListener('click', () => goToPage(index))
+  })
+  railPrev.addEventListener('click', () => goToPage(activeIndex - 1))
+  railNext.addEventListener('click', () => goToPage(activeIndex + 1))
+
+  document.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.defaultPrevented) return
+    if (document.querySelector('dialog[open]')) return
+    const tag = event.target?.tagName
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') return
+    if (event.target?.closest?.('.faq-scroll, details')) return
+    if (event.key === 'PageDown') {
+      event.preventDefault()
+      goToPage(activeIndex + 1)
+    } else if (event.key === 'PageUp') {
+      event.preventDefault()
+      goToPage(activeIndex - 1)
+    }
+  })
+
+  function detectActive() {
+    if (isProgrammaticScroll) return
+    const mid = (window.innerHeight || 800) * 0.44
+    let best = 0
+    let bestDist = Infinity
+    sections.forEach((sec, i) => {
+      const rect = sec.getBoundingClientRect()
+      const dist = Math.abs(rect.top + Math.min(rect.height, window.innerHeight || 800) * 0.5 - mid)
+      if (dist < bestDist) {
+        bestDist = dist
+        best = i
+      }
+    })
+    setActive(best)
+  }
+
+  function resolveInitialHash() {
+    if (!location.hash) {
+      setActive(0)
+      return
+    }
+    const target = document.querySelector(location.hash)
+    if (!target) {
+      setActive(0)
+      return
+    }
+    const detailsParent = target.closest('details')
+    if (detailsParent) detailsParent.open = true
+    const sectionIdx = sections.findIndex(sec => sec === target || sec.contains(target))
+    setActive(sectionIdx >= 0 ? sectionIdx : 0)
+  }
+
+  if (window.IntersectionObserver) {
+    const observer = new IntersectionObserver(detectActive, { threshold: [0.25, 0.5, 0.75] })
+    for (const sec of sections) observer.observe(sec)
+  } else {
+    window.addEventListener('scroll', detectActive, { passive: true })
+  }
+  window.addEventListener('resize', () => syncSlider(links[activeIndex]))
+  mobile.addEventListener('change', () => syncSlider(links[activeIndex]))
+  if (document.fonts?.ready) document.fonts.ready.then(() => syncSlider(links[activeIndex]))
+  resolveInitialHash()
 }
 
 function setupGallery() {
@@ -402,6 +844,7 @@ function setupGallery() {
   const large = viewer.querySelector('img')
   const title = viewer.querySelector('strong')
   let selected = 0
+  let lastTrigger = null
 
   function select(index) {
     selected = (index + tabs.length) % tabs.length
@@ -414,26 +857,41 @@ function setupGallery() {
   }
 
   function preview(index) {
+    if (!viewer.open) lastTrigger = document.activeElement
     select(index)
     const shot = panels[selected].querySelector('img')
     title.textContent = tabs[selected].querySelector('strong').textContent
     large.src = shot.closest('.screen').href
     large.alt = shot.alt
-    large.parentElement.scrollTo(0, 0)
-    if (!viewer.open) viewer.showModal()
+    large.parentElement.scrollTo?.(0, 0)
+    if (!viewer.open && viewer.showModal) viewer.showModal()
   }
 
-  const vertical = matchMedia('(min-width: 1051px)')
-  const compact = matchMedia('(max-width: 760px)')
+  const vertical = safeMatch('(min-width: 1025px)')
   function orientation() {
     list.setAttribute('aria-orientation', vertical.matches ? 'vertical' : 'horizontal')
   }
   list.setAttribute('role', 'tablist')
   vertical.addEventListener('change', orientation)
   orientation()
+
   tabs.forEach((tab, index) => {
     const panel = panels[index]
+    const stage = panel.querySelector('.console-stage')
     const link = panel.querySelector('.screen')
+    const modeBtns = panel.querySelectorAll('.view-mode-btn')
+    if (stage) stage.dataset.display = 'sim'
+    modeBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.mode
+        stage.dataset.display = mode
+        modeBtns.forEach(b => b.classList.toggle('is-active', b === btn))
+      })
+    })
+    panel.querySelectorAll('.js-open-viewer').forEach(btn => {
+      btn.addEventListener('click', () => preview(index))
+    })
+
     tab.setAttribute('role', 'tab')
     tab.setAttribute('aria-controls', panel.id)
     panel.setAttribute('role', 'tabpanel')
@@ -443,11 +901,11 @@ function setupGallery() {
       if (index === selected) return
       const direction = Math.sign(index - selected)
       select(index)
-      if (!reducedMotion.matches && link.animate) {
-        link.animate([
-          { opacity: .48, transform: `perspective(1100px) translateX(${direction * 22}px) rotateY(${direction * 5}deg) scale(.975)` },
+      if (!reducedMotion.matches && stage && stage.animate) {
+        stage.animate([
+          { opacity: .52, transform: `perspective(1100px) translateX(${direction * 20}px) rotateY(${direction * 4}deg) scale(.98)` },
           { opacity: 1, transform: 'none' }
-        ], { duration: 420, easing: 'cubic-bezier(.2,.7,.25,1)' })
+        ], { duration: 380, easing: 'cubic-bezier(.22,1,.36,1)' })
       }
     })
     tab.addEventListener('keydown', event => {
@@ -456,10 +914,9 @@ function setupGallery() {
         tab.click()
         return
       }
-      const step = compact.matches ? 2 : 1
       const target = {
-        ArrowUp: (index + tabs.length - step) % tabs.length,
-        ArrowDown: (index + step) % tabs.length,
+        ArrowUp: (index + tabs.length - 1) % tabs.length,
+        ArrowDown: (index + 1) % tabs.length,
         ArrowLeft: (index + tabs.length - 1) % tabs.length,
         ArrowRight: (index + 1) % tabs.length,
         Home: 0,
@@ -486,20 +943,502 @@ function setupGallery() {
   select(0)
   selectFromHash()
   window.addEventListener('hashchange', selectFromHash)
+
   viewer.querySelector('#prev').addEventListener('click', () => preview(selected - 1))
   viewer.querySelector('#next').addEventListener('click', () => preview(selected + 1))
   viewer.querySelector('#dismiss').addEventListener('click', () => viewer.close())
   viewer.addEventListener('keydown', event => {
     if (event.target.closest('.zoom')) return
+    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) event.preventDefault()
     if (event.key === 'ArrowLeft') preview(selected - 1)
     if (event.key === 'ArrowRight') preview(selected + 1)
     if (event.key === 'Home') preview(0)
     if (event.key === 'End') preview(tabs.length - 1)
   })
-  viewer.addEventListener('click', event => {
-    if (event.target === viewer) viewer.close()
+  // Iron rule: close modal only when pointerdown AND pointerup both land on backdrop.
+  let downOnBackdrop = false
+  viewer.addEventListener('pointerdown', event => { downOnBackdrop = event.target === viewer })
+  viewer.addEventListener('pointerup', event => {
+    if (downOnBackdrop && event.target === viewer) viewer.close()
+    downOnBackdrop = false
   })
-  viewer.addEventListener('close', () => panels[selected].querySelector('.screen').focus({ preventScroll: true }))
+  viewer.addEventListener('close', () => {
+    const panel = panels[selected]
+    if (lastTrigger && panel.contains(lastTrigger) && lastTrigger.offsetParent !== null) {
+      lastTrigger.focus({ preventScroll: true })
+    } else {
+      (panel.querySelector('.js-open-viewer') || panel.querySelector('.screen'))?.focus?.({ preventScroll: true })
+    }
+    lastTrigger = null
+  })
+}
+
+function setupInteractiveConsole() {
+  // 1. App Routing Simulator
+  const appList = document.querySelector('#sim-app-list')
+  const appHint = document.querySelector('#sim-apps-hint')
+  const appSummary = document.querySelector('#sim-apps-summary')
+  const appExit = document.querySelector('#sim-apps-exit')
+  const policyCycle = [
+    { key: 'ai', label: 'AI 专用', exit: '198.51.100.88' },
+    { key: 'proxy', label: 'PROXY', exit: '203.0.113.42' },
+    { key: 'chain', label: '链式代理', exit: '198.51.100.24' },
+    { key: 'direct', label: 'DIRECT', exit: '本地宽带直连' }
+  ]
+  const apps = [
+    { code: 'CR', name: 'Cursor', exe: 'Cursor.exe', enabled: true, policyIdx: 0 },
+    { code: 'CL', name: 'Claude Desktop', exe: 'Claude.exe', enabled: true, policyIdx: 0 },
+    { code: 'DC', name: 'Discord', exe: 'Discord.exe', enabled: true, policyIdx: 1 },
+    { code: 'ST', name: 'Steam', exe: 'steam.exe', enabled: true, policyIdx: 3 },
+    { code: 'VL', name: 'VALORANT', exe: 'VALORANT-Win64-Shipping.exe', enabled: true, policyIdx: 3 }
+  ]
+  const modeHints = {
+    auto: '自动模式：命中规则的进程按指定策略走代理或直连，其余遵循全局规则。',
+    whitelist: '白名单模式：仅列表内已启用的应用进入代理，其余流量默认本地直连。',
+    blacklist: '黑名单模式：列表内已启用的应用强制直连，其余流量按订阅规则分流。'
+  }
+  let currentEngine = 'rule'
+
+  // Build fixed DOM rows once so toggling/switching never steals keyboard focus.
+  const appRefs = apps.map((item, idx) => {
+    const row = document.createElement('div')
+    row.className = 'sim-app-row'
+
+    const glyph = document.createElement('span')
+    glyph.className = 'app-glyph'
+    glyph.textContent = item.code
+
+    const meta = document.createElement('div')
+    meta.className = 'sim-app-meta'
+    const title = document.createElement('strong')
+    title.textContent = item.name
+    const sub = document.createElement('small')
+    meta.append(title, sub)
+
+    const policyBtn = document.createElement('button')
+    policyBtn.type = 'button'
+    policyBtn.className = 'sim-policy-btn'
+    policyBtn.dataset.appPolicy = String(idx)
+    policyBtn.addEventListener('click', () => {
+      item.policyIdx = (item.policyIdx + 1) % policyCycle.length
+      appExit.textContent = '当前演示出口：' + policyCycle[item.policyIdx].exit
+      syncApps()
+    })
+
+    const toggle = document.createElement('button')
+    toggle.type = 'button'
+    toggle.className = 'switch-toggle'
+    toggle.setAttribute('role', 'switch')
+    toggle.addEventListener('click', () => {
+      item.enabled = !item.enabled
+      syncApps()
+    })
+
+    row.append(glyph, meta, policyBtn, toggle)
+    return { row, sub, policyBtn, toggle, item }
+  })
+  appList.replaceChildren(...appRefs.map(r => r.row))
+
+  function syncApps() {
+    for (const ref of appRefs) {
+      const policy = policyCycle[ref.item.policyIdx]
+      ref.row.classList.toggle('is-disabled', !ref.item.enabled)
+      ref.sub.textContent = ref.item.exe + ' · ' + (currentEngine === 'tun' ? 'TUN 接管' : 'RuleInject')
+      ref.policyBtn.dataset.kind = policy.key
+      ref.policyBtn.textContent = policy.label
+      ref.toggle.classList.toggle('is-on', ref.item.enabled)
+      ref.toggle.setAttribute('aria-checked', String(ref.item.enabled))
+      ref.toggle.setAttribute('aria-label', (ref.item.enabled ? '禁用 ' : '启用 ') + ref.item.name)
+    }
+    const enabledCount = apps.filter(a => a.enabled).length
+    appSummary.textContent = `已启用 ${enabledCount} / ${apps.length} 条进程规则`
+  }
+
+  document.querySelectorAll('[data-app-mode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-app-mode]').forEach(b => {
+        const active = b === btn
+        b.classList.toggle('is-active', active)
+        b.setAttribute('aria-pressed', String(active))
+      })
+      appHint.textContent = modeHints[btn.dataset.appMode]
+    })
+  })
+  document.querySelectorAll('[data-app-engine]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      currentEngine = btn.dataset.appEngine
+      document.querySelectorAll('[data-app-engine]').forEach(b => {
+        const active = b === btn
+        b.classList.toggle('is-active', active)
+        b.setAttribute('aria-pressed', String(active))
+      })
+      syncApps()
+    })
+  })
+  syncApps()
+
+  // 2. Chain Builder Simulator (with real loop check)
+  const nodeMeta = {
+    hk: { code: 'HK', label: '香港 BGP 01', latency: 42 },
+    jp: { code: 'JP', label: '东京高速 01', latency: 56 },
+    sg: { code: 'SG', label: '新加坡专线 01', latency: 68 },
+    us: { code: 'US', label: '西雅图住宅 02', latency: 162 }
+  }
+  let entryKey = 'hk'
+  let exitKey = 'sg'
+  const bridge = document.querySelector('#chain-bridge')
+  const chainLatency = document.querySelector('#sim-chain-latency')
+  const chainStatus = document.querySelector('#sim-chain-status')
+  const chainYamlCode = document.querySelector('#sim-chain-yaml code')
+
+  function renderChain() {
+    const isLoop = entryKey === exitKey
+    document.querySelectorAll('[data-hop="entry"]').forEach(btn => {
+      const selected = btn.dataset.node === entryKey
+      btn.classList.toggle('is-selected', selected)
+      btn.classList.toggle('is-conflict', isLoop && selected)
+      btn.setAttribute('aria-pressed', String(selected))
+    })
+    document.querySelectorAll('[data-hop="exit"]').forEach(btn => {
+      const selected = btn.dataset.node === exitKey
+      btn.classList.toggle('is-selected', selected)
+      btn.classList.toggle('is-conflict', isLoop && selected)
+      btn.setAttribute('aria-pressed', String(selected))
+    })
+    bridge.classList.toggle('is-loop', isLoop)
+    const entryNode = nodeMeta[entryKey]
+    const exitNode = nodeMeta[exitKey]
+    if (isLoop) {
+      chainLatency.textContent = '环路阻塞'
+      chainStatus.textContent = '检测到同节点环路'
+      chainYamlCode.textContent = `# 校验未通过：入口与落地节点不能相同\n# 请重新选择不同的节点组合（${entryNode.label}）`
+    } else {
+      chainLatency.textContent = `演示估算 ${entryNode.latency + exitNode.latency} ms`
+      chainStatus.textContent = '链路无环路'
+      chainYamlCode.textContent = `name: "${entryNode.code}-Entry -> ${exitNode.code}-Exit"\ntype: vless\ndialer-proxy: "${entryNode.label}"`
+    }
+  }
+  document.querySelectorAll('[data-hop]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.hop === 'entry') entryKey = btn.dataset.node
+      else exitKey = btn.dataset.node
+      renderChain()
+    })
+  })
+  renderChain()
+
+  // 3. Overlay Mesh Simulator
+  const meshState = { easytier: true, tailscale: true, mode: 'external' }
+  const meshSummary = document.querySelector('#sim-mesh-summary')
+  const meshModeLabel = document.querySelector('#sim-mesh-mode-label')
+  const meshEtLabel = document.querySelector('#mesh-node-et-label')
+
+  function renderMesh() {
+    document.querySelector('#mesh-line-et').classList.toggle('is-on', meshState.easytier)
+    document.querySelector('#mesh-node-et').classList.toggle('is-on', meshState.easytier)
+    document.querySelector('#mesh-line-ts').classList.toggle('is-on', meshState.tailscale)
+    document.querySelector('#mesh-node-ts').classList.toggle('is-on', meshState.tailscale)
+    const etBtn = document.querySelector('[data-mesh-toggle="easytier"]')
+    const tsBtn = document.querySelector('[data-mesh-toggle="tailscale"]')
+    etBtn.classList.toggle('is-on', meshState.easytier)
+    etBtn.setAttribute('aria-checked', String(meshState.easytier))
+    tsBtn.classList.toggle('is-on', meshState.tailscale)
+    tsBtn.setAttribute('aria-checked', String(meshState.tailscale))
+    meshEtLabel.textContent = meshState.mode === 'external' ? 'EasyTier' : 'ET SOCKS5'
+    const count = Number(meshState.easytier) + Number(meshState.tailscale)
+    if (meshState.mode === 'managed') {
+      meshSummary.textContent = '--socks5 默认无鉴权监听 0.0.0.0，请配合防火墙'
+      meshModeLabel.textContent = '模式：受管 --no-tun --socks5'
+    } else {
+      meshSummary.textContent = count > 0
+        ? `已绕行 ${count} 条虚拟内网段 · 不接管原网卡`
+        : '当前未启用组网绕行规则'
+      meshModeLabel.textContent = '模式：外部虚拟网卡'
+    }
+  }
+  document.querySelectorAll('[data-mesh-toggle]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.meshToggle
+      meshState[key] = !meshState[key]
+      renderMesh()
+    })
+  })
+  document.querySelectorAll('[data-mesh-mode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      meshState.mode = btn.dataset.meshMode
+      document.querySelectorAll('[data-mesh-mode]').forEach(b => {
+        const active = b === btn
+        b.classList.toggle('is-active', active)
+        b.setAttribute('aria-pressed', String(active))
+      })
+      renderMesh()
+    })
+  })
+  renderMesh()
+
+  // 4. Dashboard Monitor Simulator
+  const dashNodesWrap = document.querySelector('#sim-dash-nodes')
+  const dashIp = document.querySelector('#sim-dash-ip')
+  const dashAsn = document.querySelector('#sim-dash-asn')
+  const dashPurity = document.querySelector('#sim-dash-purity')
+  const dashScore = document.querySelector('#sim-dash-score')
+  const dashModeLabel = document.querySelector('#sim-dash-mode-label')
+  const dashLineProxy = document.querySelector('#dash-line-proxy')
+  const dashAreaProxy = document.querySelector('#dash-area-proxy')
+  const dashLineNic = document.querySelector('#dash-line-nic')
+  const dashRate = document.querySelector('#sim-dash-rate')
+  const dashNic = document.querySelector('#sim-dash-nic')
+  const dashPing = document.querySelector('#sim-dash-ping')
+
+  const dashNodes = [
+    { name: '新加坡专线 01', code: 'SG', delay: 68, ip: '203.0.113.42', asn: 'AS64500 · Example Edge Network', score: 82 },
+    { name: '西雅图住宅 02', code: 'US', delay: 162, ip: '198.51.100.88', asn: 'AS64501 · Demo Fiber Residential', score: 88 },
+    { name: '香港 BGP 01', code: 'HK', delay: 42, ip: '192.0.2.55', asn: 'AS64502 · Demo APAC Telecom', score: 72 },
+    { name: '东京高速 01', code: 'JP', delay: 56, ip: '198.51.100.24', asn: 'AS64503 · Demo Tokyo Transit', score: 79 }
+  ]
+  const dashModeText = { rule: '规则', global: '全局', direct: '直连' }
+  let dashMode = 'rule'
+  let selectedDashNode = 0
+  let dashSeriesProxy = [34, 42, 38, 56, 62, 48, 70, 64, 58, 76, 68, 72]
+  let dashSeriesNic = [48, 54, 50, 68, 74, 62, 82, 76, 70, 86, 80, 84]
+  let pingTimer = null
+  let dashInterval = null
+
+  // Build fixed node buttons once to keep focus intact during selection/ping updates.
+  const dashRefs = dashNodes.map((node, idx) => {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'dash-node-card'
+    const name = document.createElement('strong')
+    name.textContent = node.code + ' · ' + node.name
+    const delay = document.createElement('small')
+    btn.append(name, delay)
+    btn.addEventListener('click', () => {
+      selectedDashNode = idx
+      syncDashNodes()
+      syncDashExit()
+    })
+    return { btn, delay, node }
+  })
+  dashNodesWrap.replaceChildren(...dashRefs.map(r => r.btn))
+
+  function syncDashNodes() {
+    dashRefs.forEach((ref, idx) => {
+      const selected = idx === selectedDashNode
+      ref.btn.classList.toggle('is-selected', selected)
+      ref.btn.setAttribute('aria-pressed', String(selected))
+      ref.delay.textContent = ref.node.delay + ' ms'
+      ref.delay.className = ref.node.delay < 80 ? '' : (ref.node.delay <= 130 ? 'lat-mid' : 'lat-slow')
+    })
+  }
+
+  function syncDashExit() {
+    const node = dashNodes[selectedDashNode]
+    dashModeLabel.textContent = `当前出口检测（${dashModeText[dashMode]}）`
+    if (dashMode === 'direct') {
+      dashIp.textContent = '192.0.2.1'
+      dashAsn.textContent = '直连模式 · 绕过代理节点'
+      dashPurity.style.width = '100%'
+      dashScore.textContent = '本地物理网卡直出'
+    } else {
+      dashIp.textContent = node.ip
+      dashAsn.textContent = node.asn
+      dashPurity.style.width = node.score + '%'
+      dashScore.textContent = `纯净度 ${node.score} / 100 · ${node.code}`
+    }
+  }
+
+  function renderDashChart() {
+    const scale = dashMode === 'direct' ? 0.08 : (dashMode === 'global' ? 1.18 : 1)
+    const scaledProxy = dashSeriesProxy.map(v => Math.min(98, v * scale))
+    const buildPath = arr => arr.map((v, i) => {
+      const x = (i / (arr.length - 1)) * 360
+      const y = 104 - (v / 100) * 92
+      return (i === 0 ? 'M' : 'L') + x.toFixed(1) + ' ' + y.toFixed(1)
+    }).join(' ')
+    const proxyPath = buildPath(scaledProxy)
+    dashLineProxy.setAttribute('d', proxyPath)
+    dashAreaProxy.setAttribute('d', proxyPath + ' L360 112 L0 112 Z')
+    dashLineNic.setAttribute('d', buildPath(dashSeriesNic))
+    dashRate.textContent = (scaledProxy.at(-1) / 14).toFixed(1) + ' MB/s'
+    dashNic.textContent = (dashSeriesNic.at(-1) / 14).toFixed(1) + ' MB/s'
+  }
+
+  dashPing.addEventListener('click', () => {
+    if (pingTimer) return
+    dashPing.disabled = true
+    dashPing.textContent = '测速中...'
+    pingTimer = setTimeout(() => {
+      dashNodes.forEach((node, idx) => {
+        const delta = ((idx * 7 + Date.now()) % 11) - 5
+        node.delay = Math.max(28, node.delay + delta)
+      })
+      dashPing.disabled = false
+      dashPing.textContent = '延迟测速'
+      pingTimer = null
+      syncDashNodes()
+    }, 320)
+  })
+  document.querySelectorAll('[data-dash-mode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      dashMode = btn.dataset.dashMode
+      document.querySelectorAll('[data-dash-mode]').forEach(b => {
+        const active = b === btn
+        b.classList.toggle('is-active', active)
+        b.setAttribute('aria-pressed', String(active))
+      })
+      syncDashExit()
+      renderDashChart()
+    })
+  })
+  syncDashNodes()
+  syncDashExit()
+  renderDashChart()
+
+  function syncDashTimer() {
+    if (dashInterval && window.clearInterval) {
+      window.clearInterval(dashInterval)
+      dashInterval = null
+    }
+    if (!reducedMotion.matches && window.setInterval) {
+      dashInterval = window.setInterval(() => {
+        const gallery = document.querySelector('#gallery')
+        const viewDash = document.querySelector('#view-dashboard')
+        const stage = viewDash?.closest('.console-stage')
+        if (!gallery?.classList.contains('is-active') || viewDash?.hidden || stage?.dataset.display !== 'sim' || document.hidden) return
+        const nextProxy = 38 + Math.round(Math.random() * 44)
+        const nextNic = Math.min(96, nextProxy + 8 + Math.round(Math.random() * 14))
+        dashSeriesProxy = [...dashSeriesProxy.slice(1), nextProxy]
+        dashSeriesNic = [...dashSeriesNic.slice(1), nextNic]
+        renderDashChart()
+      }, 1600)
+    }
+  }
+  syncDashTimer()
+  reducedMotion.addEventListener('change', syncDashTimer)
+}
+
+// Page 03 cursor-reactive morphing optics instrument
+function setupToolOptics() {
+  const section = document.querySelector('#capabilities')
+  const card = document.querySelector('#tool-optics')
+  const svg = card.querySelector('.tool-stage-svg')
+  const ring = document.querySelector('#optics-ring')
+  const ray = document.querySelector('#optics-pointer-ray')
+  const rayDot = document.querySelector('#optics-ray-dot')
+  const tag = document.querySelector('#optics-tag')
+  const title = document.querySelector('#optics-title')
+  const spec = document.querySelector('#optics-spec')
+  const links = Array.from(section.querySelectorAll('.directory a[data-tool]'))
+  const scenes = Array.from(card.querySelectorAll('.optics-scene'))
+  let activeKey = 'proxy_pool'
+  let activeEl = links[0]
+
+  const meta = {
+    proxy_pool: {
+      tag: 'TOOL 01',
+      title: '多端口代理池',
+      spec: '从 20101 起为单个节点分配独立监听端口，支持鉴权、批量探测与 JSON 导出。',
+      angle: 0,
+      rayY: 56
+    },
+    link_aggregation: {
+      tag: 'TOOL 02',
+      title: '链路聚合',
+      spec: '原生 Rust 调度器在多张物理网卡或代理链路间实现粘性分流、加权与自动故障转移。',
+      angle: 60,
+      rayY: 86
+    },
+    profiles: {
+      tag: 'TOOL 03',
+      title: '订阅管理',
+      spec: '支持 YAML 导入、流量配额与到期时间跟踪，并可通过 HTTPS WebDAV 跨设备备份迁移。',
+      angle: 120,
+      rayY: 118
+    },
+    rules: {
+      tag: 'TOOL 04',
+      title: '规则管理',
+      spec: '直观编辑用户覆写规则，按优先级模拟命中结果，快速定位规则冲突与顺序问题。',
+      angle: 180,
+      rayY: 150
+    },
+    toolbox: {
+      tag: 'TOOL 05',
+      title: '网络工具箱',
+      spec: '集成 DNS 查询、物理网卡去程路由追踪与五层六项基线体检，回程路径需服务端对照。',
+      angle: 240,
+      rayY: 182
+    },
+    settings: {
+      tag: 'TOOL 06',
+      title: '外观与设置',
+      spec: '支持深浅外观、布局偏好、全局快捷键与可选 PrismlineService 辅助服务管理。',
+      angle: 300,
+      rayY: 214
+    }
+  }
+
+  function alignRay(sourceEl, fallbackY) {
+    let targetY = fallbackY
+    if (sourceEl && svg && svg.getBoundingClientRect) {
+      const svgRect = svg.getBoundingClientRect()
+      const elRect = sourceEl.getBoundingClientRect()
+      if (svgRect.height > 0 && elRect.height > 0) {
+        const rel = (elRect.top + elRect.height * 0.5 - svgRect.top) / svgRect.height
+        targetY = Math.max(24, Math.min(236, rel * 260))
+      }
+    }
+    ray.setAttribute('y1', '126')
+    ray.setAttribute('y2', targetY.toFixed(1))
+    rayDot.setAttribute('cy', targetY.toFixed(1))
+  }
+
+  function activate(toolKey, sourceEl) {
+    const info = meta[toolKey]
+    if (!info) return
+    activeKey = toolKey
+    activeEl = sourceEl
+    card.dataset.activeTool = toolKey
+    scenes.forEach(scene => scene.classList.toggle('is-active', scene.dataset.tool === toolKey))
+    links.forEach(link => link.classList.toggle('is-hovered', link.dataset.tool === toolKey))
+    ring.style.transform = `rotate(${info.angle}deg)`
+    tag.textContent = info.tag
+    title.textContent = info.title
+    spec.textContent = info.spec
+    alignRay(sourceEl, info.rayY)
+  }
+
+  links.forEach(link => {
+    link.addEventListener('pointerenter', () => activate(link.dataset.tool, link))
+    link.addEventListener('focus', () => activate(link.dataset.tool, link))
+  })
+
+  let glowRaf = false
+  let lastMove = null
+  const splitWrap = section.querySelector('.split-tools') || section
+  splitWrap.addEventListener('pointermove', event => {
+    if (reducedMotion.matches || event.pointerType === 'touch') return
+    lastMove = event
+    if (glowRaf || typeof requestAnimationFrame !== 'function') return
+    glowRaf = true
+    requestAnimationFrame(() => {
+      glowRaf = false
+      if (!lastMove) return
+      const rect = card.getBoundingClientRect()
+      if (!rect.width || !rect.height) return
+      const x = Math.max(12, Math.min(88, ((lastMove.clientX - rect.left) / rect.width) * 100))
+      const y = Math.max(12, Math.min(88, ((lastMove.clientY - rect.top) / rect.height) * 100))
+      card.style.setProperty('--glow-x', x.toFixed(1) + '%')
+      card.style.setProperty('--glow-y', y.toFixed(1) + '%')
+    })
+  }, { passive: true })
+  splitWrap.addEventListener('pointerleave', () => {
+    card.style.setProperty('--glow-x', '50%')
+    card.style.setProperty('--glow-y', '44%')
+  })
+  window.addEventListener('resize', () => alignRay(activeEl, meta[activeKey].rayY))
+  activate('proxy_pool', links[0])
 }
 
 function setupDownloads() {
@@ -512,40 +1451,55 @@ function setupDownloads() {
   const release = document.querySelector('.release')
   const repository = 'https://github.com/shiranzby/Prismline/releases'
   const fallback = release.querySelector('[data-version]').textContent
+  let statusTimer = null
+
+  function setStatus(text) {
+    if (statusTimer) { clearTimeout(statusTimer); statusTimer = null }
+    status.textContent = text
+    if (text) {
+      statusTimer = setTimeout(() => {
+        status.textContent = ''
+        statusTimer = null
+      }, 2600)
+    }
+  }
 
   function showCommand() {
     command.textContent = 'Get-FileHash -Algorithm SHA256 .\\' + selector.value
-    status.textContent = ''
+    setStatus('')
   }
 
   function listFiles() {
     const index = selector.selectedIndex
     selector.replaceChildren(...files.map(link => new Option(link.pathname.split('/').pop())))
     selector.selectedIndex = Math.max(index, 0)
+    selector._syncCselect?.()
     showCommand()
   }
 
   files.forEach((link, index) => {
     link.addEventListener('click', () => {
       selector.selectedIndex = index
+      selector._syncCselect?.()
       showCommand()
     })
   })
   listFiles()
-  selector.parentElement.hidden = false
+  enhanceSelect(selector, { wide: true })
+  const labelWrap = selector.closest('.verify-select-label')
+  if (labelWrap) labelWrap.hidden = false
   selector.addEventListener('change', showCommand)
   copy.hidden = false
   copy.addEventListener('click', async () => {
     const text = command.textContent
     try {
       await navigator.clipboard.writeText(text)
-      if (command.textContent === text) status.textContent = '已复制命令'
+      if (command.textContent === text) setStatus('已复制校验命令')
     } catch {
-      status.textContent = '请选中上方命令手动复制'
+      setStatus('请选中上方命令手动复制')
     }
   })
 
-  // Keep the bundled release usable as a complete set on slow or incomplete API responses.
   async function refresh() {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 4500)
@@ -559,7 +1513,7 @@ function setupDownloads() {
       const targets = [...files, checksum]
       const names = targets.map(link => link.pathname.split('/').pop().replace(fallback.slice(1), tag.slice(1)))
       if (!names.every(name => assets.some(asset => asset.name === name))) return
-      if (selector.closest('details').open || document.querySelector('.packages:focus-within')) return
+      if (document.querySelector('.packages:focus-within')) return
       targets.forEach((link, index) => {
         link.href = repository + '/download/' + tag + '/' + names[index]
       })
@@ -567,7 +1521,7 @@ function setupDownloads() {
       document.querySelectorAll('[data-version]').forEach(node => { node.textContent = tag })
       listFiles()
     } catch {
-      // Offline and rate-limited visitors can still use every static link.
+      // Offline and rate-limited visitors keep complete bundled release links.
     } finally {
       clearTimeout(timer)
     }
@@ -575,8 +1529,32 @@ function setupDownloads() {
   refresh()
 }
 
+function setupFaq() {
+  const filters = document.querySelector('.faq-filters')
+  if (filters) filters.hidden = false
+  const buttons = Array.from(document.querySelectorAll('[data-faq-cat]'))
+  const items = Array.from(document.querySelectorAll('.faq-scroll details[itemprop="mainEntity"]'))
+  buttons.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const cat = btn.dataset.faqCat
+      buttons.forEach(b => {
+        const active = b === btn
+        b.classList.toggle('is-active', active)
+        b.setAttribute('aria-pressed', String(active))
+      })
+      items.forEach(item => {
+        item.hidden = cat !== 'all' && item.dataset.cat !== cat
+      })
+    })
+  })
+}
+
 setupTheme()
-setupNavigation()
+setupLiquidGlass()
+setupPageDeck()
 setupGallery()
+setupInteractiveConsole()
+setupToolOptics()
 setupDownloads()
+setupFaq()
 setupSpectrum()
