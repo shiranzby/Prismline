@@ -25,16 +25,19 @@ function assertValidWebp(filePath: string): void {
   expect(buf.subarray(8, 12).toString('ascii')).toBe('WEBP')
 }
 
-describe('R120/R121/R122 official website & commercial quality gates', () => {
+describe('R123 official website, spatial motion & commercial quality gates', () => {
   const emojiRegex = /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}]/u
 
-  it('contains zero emoji across website files and README documents', () => {
+  it('contains zero emoji across website files and core docs', () => {
     for (const rel of [
       'website/index.html',
       'website/styles.css',
       'website/main.js',
       'README.md',
-      'README_EN.md'
+      'README_EN.md',
+      'SECURITY.md',
+      'THIRD_PARTY_NOTICES.md',
+      'CHANGELOG.md'
     ]) {
       const text = readRepoFile(rel)
       const hit = text.match(emojiRegex)
@@ -66,7 +69,7 @@ describe('R120/R121/R122 official website & commercial quality gates', () => {
     expect(missing).toEqual([])
   })
 
-  it('renders 10 core capability cards with required features, 160x160 icons and 4 real console screenshots', () => {
+  it('ships 10 normalized 160x160 icons, 4 uniform console screenshots, and 1200x630 OG cover', () => {
     const html = readRepoFile('website/index.html')
     const cards = html.match(/<article\s+class="cap-card\b/g) ?? []
     expect(cards.length).toBe(10)
@@ -90,8 +93,7 @@ describe('R120/R121/R122 official website & commercial quality gates', () => {
       expect(html).toContain(`./assets/icons/cap-${code}.png`)
       const iconPath = path.join(repoRoot, 'website', 'assets', 'icons', `cap-${code}.png`)
       expect(existsSync(iconPath), `Missing icon ${iconPath}`).toBe(true)
-      const dim = readPngDimensions(iconPath)
-      expect(dim).toEqual({ width: 160, height: 160 })
+      expect(readPngDimensions(iconPath)).toEqual({ width: 160, height: 160 })
     }
 
     for (const name of ['dashboard', 'apps', 'chains', 'mesh']) {
@@ -101,105 +103,103 @@ describe('R120/R121/R122 official website & commercial quality gates', () => {
       assertValidWebp(screenPath)
     }
 
-    for (const hydrationId of [
-      'header-version',
-      'release-tag',
-      'hero-dl-primary',
-      'dl-x64-setup',
-      'dl-arm64-setup',
-      'dl-x64-portable',
-      'dl-arm64-portable',
-      'dl-sha256'
-    ]) {
-      expect(html).toContain(`id="${hydrationId}"`)
-    }
+    const ogPath = path.join(repoRoot, 'website', 'assets', 'og-cover.png')
+    expect(existsSync(ogPath), 'Missing og-cover.png').toBe(true)
+    expect(readPngDimensions(ogPath)).toEqual({ width: 1200, height: 630 })
   })
 
-  it('enforces R121 factual accuracy, minimal theme toggle, zero canvas thrash and accessibility gates', () => {
+  it('enforces factual accuracy, confident non-defensive copy, SEO/OG, compliance and zero canvas thrash', () => {
     const html = readRepoFile('website/index.html')
     const css = readRepoFile('website/styles.css')
     const js = readRepoFile('website/main.js')
 
-    // Zero unimplemented engine claims across website
     for (const content of [html, css, js]) {
       expect(content).not.toMatch(/WinDivert/i)
       expect(content).not.toContain('三引擎')
+      expect(content).not.toContain('壳体')
     }
 
-    // Minimal linear theme toggle (no shiran-theme-v5 cloud pill on landing site)
+    // No self-defensive showcase phrasing
+    expect(html).not.toContain('而非概念渲染图')
+    expect(html).not.toContain('无外层伪窗口包装')
+    expect(html).not.toContain('隔离端口采样')
+    expect(html).not.toContain('data-skin="sparkle"')
+    expect(html).toContain('data-skin="prism"')
+
+    // Minimal linear theme toggle without conflicting aria-pressed
     expect(html).toContain('id="theme-toggle-btn"')
+    expect(html).not.toMatch(/id="theme-toggle-btn"[^>]*aria-pressed/)
     expect(html).not.toContain('<theme-button')
     expect(html).not.toContain('shiran-theme-v5')
-    expect(js).not.toContain('shiran-theme-v5')
-
-    // Zero canvas beams / macOS window dots / per-frame root style reads
     expect(html).not.toContain('prism-canvas')
     expect(html).not.toContain('chrome-dots')
-    expect(js).not.toContain('prism-canvas')
     expect(js).not.toContain('getComputedStyle(document.documentElement)')
 
-    // Required commercial sections and mobile drawer
-    for (const id of ['mobile-menu-btn', 'mobile-drawer', 'gallery', 'security', 'faq']) {
-      expect(html).toContain(`id="${id}"`)
-    }
+    // SEO & legal attribution
+    expect(html).toContain('rel="canonical" href="https://shyblog.cc.cd/Prismline/"')
+    expect(html).toContain('property="og:image" content="https://shyblog.cc.cd/Prismline/assets/og-cover.png"')
+    expect(html).toContain('name="twitter:card" content="summary_large_image"')
+    expect(html).toContain('Copyright (C) 2026 shiranzby')
+    expect(html).toContain('THIRD_PARTY_NOTICES.md')
+    expect(html).toContain('README_EN.md')
+    expect(html).toContain('Get-FileHash')
+    expect(html).toContain('releases/download/v0.8.0/Prismline_0.8.0_x64-setup.exe')
+    expect(html).toContain('releases/download/v0.8.0/SHA256SUMS.txt')
 
-    // Fluid layout, PingFang SC stack, sticky-safe overflow-x: clip, focus-visible ring
+    // Doc precision
+    const secDoc = readRepoFile('SECURITY.md')
+    expect(secDoc).toContain('tar.exe')
+    expect(secDoc).toContain('EasyTier updater')
+    const tpDoc = readRepoFile('THIRD_PARTY_NOTICES.md')
+    expect(tpDoc).toContain('EasyTier')
+    expect(tpDoc).toContain('Tailscale')
+    expect(tpDoc).toContain('Wintun')
+
+    // Fluid layout, PingFang SC, sticky-safe overflow
     expect(css).toContain('PingFang SC')
     expect(css).toContain('overflow-x: clip')
-    expect(css).not.toMatch(/body\s*\{[^}]*overflow-x\s*:\s*hidden/s)
-    expect(css).not.toContain('min(1160px')
-    expect(css).toContain('position: sticky')
-    expect(css).toContain('clamp(')
-    expect(css).toContain(':focus-visible')
+    expect(css).not.toContain('win-caption-btns')
+    expect(css).not.toContain('--icon-scale: 1.22')
+    expect(css).toContain('scrollbar-gutter: stable')
   })
 
-  it('enforces R122 inert focus isolation, real v0.8.0 direct links, memory tiers and mobile ergonomics', () => {
+  it('enforces R123 5-mode scroll choreography, horizontal filmstrip, lightbox and WCAG 2.2 AA gates', () => {
     const html = readRepoFile('website/index.html')
     const css = readRepoFile('website/styles.css')
     const js = readRepoFile('website/main.js')
 
-    // Static inert attributes on hidden overlapping panels (WCAG 2.4.3 / 4.1.2)
+    // Static inert on stacked overlapping Story & Hero panels (NOT horizontal peek gallery panels)
     for (const id of [
       'spanel-1', 'spanel-2', 'spanel-3', 'spanel-4',
-      'gpanel-apps', 'gpanel-chains', 'gpanel-mesh',
       'ppanel-apps', 'ppanel-chain', 'ppanel-mesh', 'ppanel-toolbox'
     ]) {
-      const m = html.match(new RegExp(`id="${id}"[^>]*\\binert\\b`))
-      expect(m, `Expected static inert attribute on #${id}`).not.toBeNull()
+      expect(html.match(new RegExp(`id="${id}"[^>]*\\binert\\b`)), `Missing inert on #${id}`).not.toBeNull()
     }
 
-    // Real v0.8.0 direct asset fallback URLs + tiered CTA classes + honest disclosure
-    expect(html).toContain('releases/download/v0.8.0/Prismline_0.8.0_x64-setup.exe')
-    expect(html).toContain('releases/download/v0.8.0/Prismline_0.8.0_arm64-setup.exe')
-    expect(html).toContain('releases/download/v0.8.0/Prismline_0.8.0_x64-portable.zip')
-    expect(html).toContain('releases/download/v0.8.0/Prismline_0.8.0_arm64-portable.zip')
-    expect(html).toContain('releases/download/v0.8.0/SHA256SUMS.txt')
-    expect(html).toContain('dl-card-primary')
-    expect(html).toContain('btn-secondary-brand')
-    expect(html).toContain('cap-filter-status')
-    expect(html).toContain('gallery-caption-bar')
-    expect(html).toContain('memory-tiers')
-    expect(html).not.toContain('gallery-titlebar')
-    expect(html).not.toContain('ring-compare')
-    expect(html).not.toContain('win-caption-btns')
-    expect(html).toContain('ADMIN_ONLY_SDDL')
-    expect(html).toContain('Prismline.exe --service')
+    // Horizontal filmstrip + iris aperture + accessible lightbox + dialog mobile drawer
+    for (const id of ['gallery-track', 'gallery-sticky', 'gallery-aperture', 'gallery-rail', 'gallery-lightbox', 'copy-hash-btn']) {
+      expect(html).toContain(`id="${id}"`)
+    }
+    expect(html).toMatch(/id="story-steps"[^>]*aria-orientation="vertical"/)
+    expect(html).toMatch(/id="mobile-drawer"[^>]*role="dialog"[^>]*aria-modal="true"/)
 
-    // CSS gates: visibility: hidden on stacked panels, 28px swatch box, no mobile seg-slider hide
-    expect(css).toContain('visibility: hidden')
-    expect(css).toMatch(/\.swatch-btn\s*\{[^}]*width:\s*28px[^}]*height:\s*28px/s)
-    expect(css).not.toContain('ring-compare')
-    expect(css).toContain('min-height: 720px')
-    expect(css).toContain('--icon-scale: 1.22')
+    // CSS gates: scroll-snap fallback, rotate(45deg) FAQ toggle, animation-play-state pause, no mobile slider hide
+    expect(css).toContain('scroll-snap-type: x mandatory')
+    expect(css).toContain('overscroll-behavior: contain')
+    expect(css).toContain('rotate(45deg)')
+    expect(css).toContain('animation-play-state: paused')
+    expect(css).toContain('has-fade-right')
     expect(css).not.toMatch(/@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*\.seg-slider\s*\{\s*display:\s*none/)
 
-    // JS gates: inert toggling, scrollIntoView, gesture lock release, zero-jump offset, aria-live
-    expect(js).toContain('.inert =')
-    expect(js).toContain('scrollIntoView')
-    expect(js).toContain('wheel')
-    expect(js).toContain('touchstart')
-    expect(js).toContain('CLICK_STEP_OFFSET = 0.45')
-    expect(js).toContain('cap-filter-status')
-    expect(js).toContain('isStickyStoryViewport')
+    // JS gates: zero scrollIntoView/preventDefault wheel hijack, full lock release, ResizeObserver, AbortController
+    expect(js).not.toContain('scrollIntoView')
+    expect(js).toContain('.scrollTo(')
+    expect(js).not.toMatch(/wheel[\s\S]{0,80}preventDefault/)
+    expect(js).toContain('pointerdown')
+    expect(js).toContain('AbortController')
+    expect(js).toContain('ResizeObserver')
+    expect(js).toContain("aria-current', 'location'")
+    expect(js).toContain("faq: 'faq'")
+    expect(js).toContain('isStickyViewport')
   })
 })

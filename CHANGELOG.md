@@ -1,9 +1,9 @@
 # Changelog
 
-All notable changes to **Prismline** are documented here. Pre-1.0 versions are organized into milestone releases (`v0.1.0`–`v0.8.0`).
+All notable changes to **Prismline** are documented here. Pre-1.0 versions (`v0.1.0`–`v0.8.0`) are milestone snapshots organized retroactively from the initial `2026-12-22` public release baseline to document architectural progression clearly.
 
 ## [0.8.0] - 2026-12-22
-- Unified single-binary architecture: integrated the optional privileged helper directly into `Prismline.exe` (`--service` / `--install-service` / `--uninstall-service` / `--standalone-pipe`), removing the separate `service.exe` binary.
+- Unified single-binary architecture: integrated the optional privileged helper directly into `prismline.exe` (`--service` / `--install-service` / `--uninstall-service` / `--standalone-pipe`), copying itself to `%ProgramData%\PrismlineService\PrismlineService.exe` on install and removing the separate `service.exe` binary.
 - Windows `x64` & `arm64` releases: architecture-aware Mihomo core updater (`amd64-compatible` on `x86_64`, `arm64` on `aarch64`) and CI release matrix publishing `Prismline_<ver>_<arch>-setup.exe`, `Prismline_<ver>_<arch>-portable.zip`, and `SHA256SUMS.txt`.
 - Routing fix: scoped the self-process `DIRECT` guard strictly to `AND,((IN-TYPE,TUN),(PROCESS-NAME,prismline.exe)),DIRECT` (plus explicit non-TUN whitelist rule before `MATCH,DIRECT`) so explicit proxy probes obey `rule` mode.
 - Brand & visual polish: frosted blue prism icon suite (7-layer RGBA `icon.ico`), `object-contain` logo framing, `'棱镜蓝'` accent preset, static code-split bundles (`< 500 kB`), WCAG AA contrast tokens, and hardened IPC/ACL/SSRF/ReDoS guards.
