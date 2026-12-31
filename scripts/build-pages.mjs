@@ -17,14 +17,10 @@ console.log(`[build-pages] cleaning ${distPages}`)
 rmSync(distPages, { recursive: true, force: true })
 mkdirSync(distPages, { recursive: true })
 
-// 1. Copy official landing site assets (minimal theme toggle built inline; demo bundles shiran-theme-v5.js via Vite)
+// 1. Copy official landing site assets (uses fast native OS font stack; zero 8.3MB landing font payload)
 cpSync(websiteDir, distPages, { recursive: true })
 for (const file of ['prismline-logo.png', 'favicon.png']) {
   cpSync(path.join(repoRoot, 'public', file), path.join(distPages, file))
-}
-const fontsSrc = path.join(repoRoot, 'public', 'fonts')
-if (existsSync(fontsSrc)) {
-  cpSync(fontsSrc, path.join(distPages, 'fonts'), { recursive: true })
 }
 writeFileSync(path.join(distPages, '.nojekyll'), '', 'utf8')
 
@@ -63,6 +59,9 @@ const requiredPaths = [
   path.join(distPages, 'main.js'),
   path.join(distPages, 'prismline-logo.png'),
   path.join(distPages, 'favicon.png'),
+  path.join(distPages, 'robots.txt'),
+  path.join(distPages, 'sitemap.xml'),
+  path.join(distPages, 'assets', 'og-cover.png'),
   path.join(distPages, '.nojekyll'),
   path.join(demoOutDir, 'index.html'),
   ...Array.from({ length: 10 }, (_, idx) =>

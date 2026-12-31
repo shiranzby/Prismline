@@ -155,12 +155,17 @@ describe('R123 official website, spatial motion & commercial quality gates', () 
     expect(tpDoc).toContain('Tailscale')
     expect(tpDoc).toContain('Wintun')
 
-    // Fluid layout, PingFang SC, sticky-safe overflow
+    // Fluid layout, PingFang SC, sticky-safe overflow, zero 8.3MB landing font download
     expect(css).toContain('PingFang SC')
     expect(css).toContain('overflow-x: clip')
     expect(css).not.toContain('win-caption-btns')
     expect(css).not.toContain('--icon-scale: 1.22')
-    expect(css).toContain('scrollbar-gutter: stable')
+    expect(css).not.toContain('HarmonyOS_Sans_SC_Regular.woff2')
+    expect(css).not.toContain('scrollbar-gutter: stable')
+    expect(html).toContain('application/ld+json')
+    expect(html).toContain('id="mobile-drawer-close"')
+    expect(existsSync(path.join(repoRoot, 'website', 'robots.txt'))).toBe(true)
+    expect(existsSync(path.join(repoRoot, 'website', 'sitemap.xml'))).toBe(true)
   })
 
   it('enforces R123 5-mode scroll choreography, horizontal filmstrip, lightbox and WCAG 2.2 AA gates', () => {

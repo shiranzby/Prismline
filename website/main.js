@@ -165,6 +165,7 @@ function setupThemeToggle() {
 function setupMobileDrawer() {
   const btn = document.getElementById('mobile-menu-btn')
   const drawer = document.getElementById('mobile-drawer')
+  const drawerClose = document.getElementById('mobile-drawer-close')
   const backdrop = document.getElementById('mobile-backdrop')
   const mainEl = document.getElementById('main-content')
   const footerEl = document.getElementById('site-footer')
@@ -218,6 +219,9 @@ function setupMobileDrawer() {
     const isOpen = btn.getAttribute('aria-expanded') === 'true'
     setOpen(!isOpen, isOpen ? btn : null)
   })
+  if (drawerClose) {
+    drawerClose.addEventListener('click', () => setOpen(false, btn))
+  }
   backdrop.addEventListener('click', () => setOpen(false, btn))
 
   drawer.querySelectorAll('a').forEach((link) => {
@@ -459,12 +463,18 @@ function setupStoryTheater() {
   refreshMetrics()
   window.addEventListener('resize', refreshMetrics, { passive: true })
 
+  const GALLERY_INTERRUPT_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', ' ', 'Spacebar', 'Home', 'End'
+  ])
   if ('onscrollend' in window) {
     window.addEventListener('scrollend', releaseLock, { passive: true })
   }
   window.addEventListener('wheel', releaseLock, { passive: true })
   window.addEventListener('touchstart', releaseLock, { passive: true })
   window.addEventListener('pointerdown', releaseLock, { passive: true })
+  window.addEventListener('keydown', (e) => {
+    if (programmaticLockUntil > 0 && GALLERY_INTERRUPT_KEYS.has(e.key)) releaseLock()
+  })
   window.addEventListener('keydown', (e) => {
     if (programmaticLockUntil <= 0) return
     if (stepsBox && e.target instanceof Node && stepsBox.contains(e.target) && TAB_KEYS.has(e.key)) {
@@ -487,29 +497,33 @@ function setupStoryTheater() {
   }
 
   const applyDeckTransforms = (s) => {
+    // Strictly C0/C1 continuous curve centered on each stage (zero s=0.02 discontinuity jump)
     const frac = s - Math.floor(s)
+    const activeDist = Math.abs(frac - 0.5) * 2
     if (chrome) {
       const sheenX = lerp(-120, 420, easeInOutCubic(frac))
-      const sheenO = Math.sin(frac * Math.PI) * 0.55
+      const sheenO = Math.sin(frac * Math.PI) * activeDist * 0.22
       chrome.style.setProperty('--sheen-x', `${sheenX.toFixed(1)}%`)
       chrome.style.setProperty('--sheen-o', sheenO.toFixed(3))
     }
+    const maxS = total - 1
+    const sc = Math.max(0, Math.min(maxS, s - 0.5))
     stagePanels.forEach((panel, i) => {
-      const d = s <= 0.02 ? i : i - (s - 0.5)
+      const d = i - sc
       const ad = Math.abs(d)
-      if (ad <= 0.22) {
+      if (ad <= 0.24) {
         panel.style.transform = 'translate3d(0, 0, 0) rotateX(0deg) scale(1)'
         panel.style.opacity = '1'
       } else if (ad <= 1.0) {
-        const e = easeInOutCubic((ad - 0.22) / 0.78)
+        const e = easeInOutCubic((ad - 0.24) / 0.76)
         if (d > 0) {
-          panel.style.transform = `translate3d(0, ${(42 * e).toFixed(1)}px, ${(-100 * e).toFixed(1)}px) rotateX(${(-8 * e).toFixed(2)}deg) scale(${(1 - 0.07 * e).toFixed(3)})`
+          panel.style.transform = `translate3d(0, ${(38 * e).toFixed(1)}px, ${(-95 * e).toFixed(1)}px) rotateX(${(-7.5 * e).toFixed(2)}deg) scale(${(1 - 0.065 * e).toFixed(3)})`
         } else {
-          panel.style.transform = `translate3d(0, ${(-36 * e).toFixed(1)}px, ${(-125 * e).toFixed(1)}px) rotateX(${(7 * e).toFixed(2)}deg) scale(${(1 - 0.095 * e).toFixed(3)})`
+          panel.style.transform = `translate3d(0, ${(-32 * e).toFixed(1)}px, ${(-120 * e).toFixed(1)}px) rotateX(${(6.5 * e).toFixed(2)}deg) scale(${(1 - 0.09 * e).toFixed(3)})`
         }
-        panel.style.opacity = clamp01(1 - 1.2 * e).toFixed(3)
+        panel.style.opacity = clamp01(1 - 1.25 * e).toFixed(3)
       } else {
-        panel.style.transform = d > 0 ? 'translate3d(0, 42px, -100px) rotateX(-8deg) scale(0.93)' : 'translate3d(0, -36px, -125px) rotateX(7deg) scale(0.905)'
+        panel.style.transform = d > 0 ? 'translate3d(0, 38px, -95px) rotateX(-7.5deg) scale(0.935)' : 'translate3d(0, -32px, -120px) rotateX(6.5deg) scale(0.91)'
         panel.style.opacity = '0'
       }
     })
@@ -594,6 +608,13 @@ function setupCapabilityFilter() {
     if (isUserAction) {
       filterLock = true
       hasConverged = true
+      // Cancel any in-flight WAAPI animations and clear scroll tilt before measuring FLIP rects
+      cards.forEach((card) => {
+        if (typeof card.getAnimations === 'function') {
+          card.getAnimations().forEach((a) => a.cancel())
+        }
+      })
+      clearCardInline()
     }
 
     const firstRects = new Map()
@@ -755,7 +776,7 @@ function setupGallery() {
   const slider = document.getElementById('gallery-slider')
   const titleEl = document.getElementById('gallery-title-text')
   const summaryEl = document.getElementById('gallery-summary-text')
-  const highlightsEl = document.getElementById('gallery-highlights')
+  const liveStatusEl = document.getElementById('gallery-live-status')
   const demoLink = document.getElementById('gallery-demo-link')
   const zoomBtn = document.getElementById('gallery-zoom-btn')
   const tabs = Array.from(document.querySelectorAll('.gallery-tab'))
@@ -767,6 +788,7 @@ function setupGallery() {
   const lbTitle = document.getElementById('lightbox-title')
   const lbIndex = document.getElementById('lightbox-index')
   const lbSummary = document.getElementById('lightbox-summary')
+  const lbStatus = document.getElementById('lightbox-status')
   const lbDemoLink = document.getElementById('lightbox-demo-link')
   const lbClose = document.getElementById('lightbox-close')
   const lbPrev = document.getElementById('lightbox-prev')
@@ -807,8 +829,7 @@ function setupGallery() {
     tabs.forEach((btn, i) => {
       const on = i === clamped
       btn.classList.toggle('is-active', on)
-      btn.setAttribute('aria-selected', on ? 'true' : 'false')
-      btn.tabIndex = on ? 0 : -1
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false')
       if (on) activeBtn = btn
     })
 
@@ -826,13 +847,8 @@ function setupGallery() {
     if (meta) {
       if (titleEl) titleEl.textContent = meta.title
       if (summaryEl) summaryEl.textContent = meta.summary
-      if (highlightsEl && Array.isArray(meta.highlights)) {
-        const nodes = meta.highlights.map((label) => {
-          const span = document.createElement('span')
-          span.textContent = label
-          return span
-        })
-        highlightsEl.replaceChildren(...nodes)
+      if (liveStatusEl && isUserAction) {
+        liveStatusEl.textContent = `已切换至 ${clamped + 1} / ${total}：${meta.title}，${meta.summary}`
       }
       if (demoLink) demoLink.href = `./demo/?page=${meta.page}`
     }
@@ -868,6 +884,7 @@ function setupGallery() {
     if (lbTitle) lbTitle.textContent = meta.title
     if (lbIndex) lbIndex.textContent = `0${lbIdx + 1} / 0${total}`
     if (lbSummary) lbSummary.textContent = meta.summary
+    if (lbStatus) lbStatus.textContent = `0${lbIdx + 1} / 0${total} ${meta.title}：${meta.summary}`
     if (lbDemoLink) lbDemoLink.href = `./demo/?page=${meta.page}`
   }
 
@@ -875,7 +892,11 @@ function setupGallery() {
     if (!lightbox || typeof lightbox.showModal !== 'function') return
     lbTriggerEl = trigger || document.activeElement
     renderLightbox(idx)
-    if (!lightbox.open) lightbox.showModal()
+    if (!lightbox.open) {
+      document.body.style.overflow = 'hidden'
+      lightbox.showModal()
+      if (lbClose) lbClose.focus({ preventScroll: true })
+    }
   }
 
   const closeLightbox = () => {
@@ -899,6 +920,7 @@ function setupGallery() {
       }
     })
     lightbox.addEventListener('close', () => {
+      document.body.style.overflow = ''
       if (lbTriggerEl && typeof lbTriggerEl.focus === 'function') {
         lbTriggerEl.focus({ preventScroll: true })
       }
@@ -992,12 +1014,18 @@ function setupGallery() {
     })
   }, { passive: true })
 
+  const GALLERY_INTERRUPT_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', ' ', 'Spacebar', 'Home', 'End'
+  ])
   if ('onscrollend' in window) {
     window.addEventListener('scrollend', releaseLock, { passive: true })
   }
   window.addEventListener('wheel', releaseLock, { passive: true })
   window.addEventListener('touchstart', releaseLock, { passive: true })
   window.addEventListener('pointerdown', releaseLock, { passive: true })
+  window.addEventListener('keydown', (e) => {
+    if (programmaticLockUntil > 0 && GALLERY_INTERRUPT_KEYS.has(e.key)) releaseLock()
+  })
 
   sliderRecords.push({
     container: bar,
@@ -1044,7 +1072,7 @@ function setupArchFlow() {
   const reset = () => {
     nodes.forEach((n) => { n.style.opacity = ''; n.style.transform = '' })
     lines.forEach((l) => { l.style.strokeDashoffset = '0' })
-    dots.forEach((d) => { d.style.opacity = '0'; d.style.transform = '' })
+    dots.forEach((d) => { d.style.opacity = '0'; d.setAttribute('cx', '2') })
   }
 
   return {
@@ -1073,7 +1101,7 @@ function setupArchFlow() {
         line.style.strokeDashoffset = String(((1 - e) * 100).toFixed(1))
         const dot = dots[i]
         if (dot) {
-          dot.style.transform = `translateX(${(e * 54).toFixed(1)}px)`
+          dot.setAttribute('cx', (2 + e * 54).toFixed(1))
           dot.style.opacity = (e > 0.02 && e < 0.99 ? 1 : 0).toString()
         }
       })
@@ -1118,14 +1146,22 @@ function setupScrollSpy() {
   }
 
   if (typeof IntersectionObserver !== 'undefined') {
+    const ratios = new Map()
     const io = new IntersectionObserver(
       (entries) => {
-        const visible = entries
-          .filter((en) => en.isIntersecting)
-          .sort((a, b) => b.intersectionRatio - a.intersectionRatio)
-        if (visible[0]?.target?.dataset?.section) {
-          setActive(visible[0].target.dataset.section)
-        }
+        entries.forEach((en) => {
+          const id = en.target?.dataset?.section
+          if (id) ratios.set(id, en.isIntersecting ? en.intersectionRatio : 0)
+        })
+        let bestId = ''
+        let bestRatio = 0
+        ratios.forEach((r, id) => {
+          if (r > bestRatio) {
+            bestRatio = r
+            bestId = id
+          }
+        })
+        if (bestId) setActive(bestId)
       },
       { rootMargin: '-28% 0px -46% 0px', threshold: [0.05, 0.25, 0.5] }
     )
@@ -1201,6 +1237,7 @@ function setupHashCopy() {
     timer = setTimeout(() => {
       btn.textContent = '复制'
       btn.classList.remove('is-copied')
+      if (statusEl) statusEl.textContent = ''
     }, 2000)
   })
 }
