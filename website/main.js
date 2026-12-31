@@ -64,6 +64,7 @@ function recalcAllSliders() {
 
 function syncSegSlider(container, slider, activeEl) {
   if (!container || !slider || !activeEl) return
+  if (getComputedStyle(slider).display === 'none') return
   const width = activeEl.offsetWidth
   if (width <= 0) {
     slider.style.opacity = '0'
@@ -112,6 +113,25 @@ function bindTabKeyboard(container, tabs, onActivate, vertical = false) {
   })
 }
 
+function syncGalleryImagesForTheme(mode) {
+  const isLight = mode === 'light'
+  document.querySelectorAll('.gallery-panel img[data-src-dark][data-src-light]').forEach((img) => {
+    const nextSrc = isLight ? img.dataset.srcLight : img.dataset.srcDark
+    if (nextSrc && img.getAttribute('src') !== nextSrc) {
+      img.setAttribute('src', nextSrc)
+    }
+  })
+  const lbImg = document.getElementById('lightbox-img')
+  const lb = document.getElementById('gallery-lightbox')
+  if (lbImg && lb?.open) {
+    const activePanelImg = document.querySelector('.gallery-panel.is-active img[data-src-dark][data-src-light]')
+    if (activePanelImg) {
+      const nextSrc = isLight ? activePanelImg.dataset.srcLight : activePanelImg.dataset.srcDark
+      if (nextSrc && lbImg.getAttribute('src') !== nextSrc) lbImg.setAttribute('src', nextSrc)
+    }
+  }
+}
+
 function setupThemeToggle() {
   const btn = document.getElementById('theme-toggle-btn')
   const root = document.documentElement
@@ -123,6 +143,7 @@ function setupThemeToggle() {
     root.dataset.theme = next
     root.style.colorScheme = next
     root.classList.toggle('dark', next === 'dark')
+    syncGalleryImagesForTheme(next)
     if (persist) {
       try {
         localStorage.setItem(THEME_STORAGE_KEY, next)
@@ -361,12 +382,14 @@ function setupCustomLab() {
 }
 
 const STAGE_CAPTIONS = [
-  'RuleInject 规则注入 · 按需 TUN',
-  '双跳 dialer-proxy · 自建节点池 · 20101+',
+  'RuleInject 规则注入 · 按需 TUN · CLI 代理同步',
+  '双跳 dialer-proxy · 独立节点池 · 20101+',
   '品牌图标 · 强调色 · 棱镜毛玻璃 · CSS 注入',
   'EasyTier 多实例 · Tailscale 共存 · ICMP',
-  '六层基线自愈 · 快照回滚 · 后台托盘常驻 ~15 MB'
+  '五层六项基线自愈 · 快照回滚 · 后台托盘常驻 ~15 MB'
 ]
+
+let onLayoutMetricsChange = () => {}
 
 function setupStoryTheater() {
   const section = document.getElementById('story')
@@ -375,6 +398,7 @@ function setupStoryTheater() {
   const stepsBox = document.getElementById('story-steps')
   const viewport = document.getElementById('stage-viewport')
   const chrome = document.getElementById('stage-chrome')
+  const toggleBtn = document.getElementById('story-view-toggle')
   const stepBtns = Array.from(document.querySelectorAll('.story-step'))
   const stagePanels = Array.from(document.querySelectorAll('.stage-panel'))
   const indicator = document.getElementById('stage-indicator')
@@ -382,25 +406,16 @@ function setupStoryTheater() {
   if (!track || !stickyEl || !stepBtns.length || !stagePanels.length) return null
 
   const CLICK_STEP_OFFSET = 0.45
-  const TAB_KEYS = new Set(['ArrowUp', 'ArrowDown', 'Home', 'End'])
-  const INTERRUPT_KEYS = new Set([
-    'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', ' ', 'Spacebar', 'Home', 'End'
-  ])
   let activeIdx = 0
   let cachedStickyTop = 74
-  let programmaticLockUntil = 0
-  let scrollTargetY = null
+  let expanded = false
   const total = stepBtns.length
-
-  const releaseLock = () => {
-    programmaticLockUntil = 0
-    scrollTargetY = null
-  }
 
   const clearPanelTransforms = () => {
     stagePanels.forEach((p) => {
       p.style.transform = ''
       p.style.opacity = ''
+      p.style.visibility = ''
     })
     if (chrome) {
       chrome.style.setProperty('--sheen-x', '-140%')
@@ -416,6 +431,12 @@ function setupStoryTheater() {
       btn.tabIndex = on ? 0 : -1
     })
     stagePanels.forEach((panel, i) => {
+      if (expanded) {
+        panel.classList.add('is-active')
+        panel.inert = false
+        panel.setAttribute('aria-hidden', 'false')
+        return
+      }
       const on = i === clamped
       panel.classList.toggle('is-active', on)
       panel.inert = !on
@@ -425,15 +446,31 @@ function setupStoryTheater() {
     if (caption) caption.textContent = STAGE_CAPTIONS[clamped] || ''
   }
 
+  const setExpanded = (next) => {
+    expanded = next
+    if (section) section.classList.toggle('is-expanded', expanded)
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-pressed', expanded ? 'true' : 'false')
+      toggleBtn.textContent = expanded ? '收起为步进剧场' : '展开全览 5 大链路'
+    }
+    clearPanelTransforms()
+    syncPanelsAndTabs(activeIdx)
+    onLayoutMetricsChange()
+  }
+
+  if (toggleBtn) {
+    toggleBtn.addEventListener('click', () => setExpanded(!expanded))
+  }
+
   const refreshMetrics = () => {
-    if (isStickyViewport()) {
+    if (!expanded && isStickyViewport()) {
       cachedStickyTop = parseFloat(getComputedStyle(stickyEl).top) || 74
     } else {
       cachedStickyTop = 0
-      releaseLock()
       clearPanelTransforms()
-      const activeBtn = stepBtns[activeIdx]
-      if (activeBtn) activeBtn.style.setProperty('--step-fill', '1')
+      stepBtns.forEach((btn, i) => {
+        btn.style.setProperty('--step-fill', expanded || i === activeIdx ? '1' : '0')
+      })
     }
   }
 
@@ -454,20 +491,6 @@ function setupStoryTheater() {
   refreshMetrics()
   window.addEventListener('resize', refreshMetrics, { passive: true })
 
-  if ('onscrollend' in window) {
-    window.addEventListener('scrollend', releaseLock, { passive: true })
-  }
-  window.addEventListener('wheel', releaseLock, { passive: true })
-  window.addEventListener('touchstart', releaseLock, { passive: true })
-  window.addEventListener('pointerdown', releaseLock, { passive: true })
-  window.addEventListener('keydown', (e) => {
-    if (programmaticLockUntil <= 0) return
-    if (stepsBox && e.target instanceof Node && stepsBox.contains(e.target) && TAB_KEYS.has(e.key)) {
-      return
-    }
-    if (INTERRUPT_KEYS.has(e.key)) releaseLock()
-  })
-
   const setActiveStep = (idx, fillRatio = 1) => {
     const clamped = Math.max(0, Math.min(total - 1, idx))
     if (clamped !== activeIdx) {
@@ -475,14 +498,16 @@ function setupStoryTheater() {
       activeIdx = clamped
       syncPanelsAndTabs(clamped)
     }
-    const activeBtn = stepBtns[clamped]
-    if (activeBtn) {
-      activeBtn.style.setProperty('--step-fill', String(Math.max(0.08, Math.min(1, fillRatio))))
-    }
+    const clampedFill = String(Math.max(0.08, Math.min(1, fillRatio)))
+    stepBtns.forEach((btn, i) => {
+      if (i < clamped) btn.style.setProperty('--step-fill', '1')
+      else if (i === clamped) btn.style.setProperty('--step-fill', clampedFill)
+      else btn.style.setProperty('--step-fill', '0')
+    })
   }
 
   const applyDeckTransforms = (s) => {
-    // Strictly C0/C1 continuous curve centered on each stage (zero s=0.02 discontinuity jump)
+    // Strictly C0/C1 continuous curve centered on each stage with dynamic visibility
     const frac = s - Math.floor(s)
     const activeDist = Math.abs(frac - 0.5) * 2
     if (chrome) {
@@ -499,23 +524,27 @@ function setupStoryTheater() {
       if (ad <= 0.24) {
         panel.style.transform = 'translate3d(0, 0, 0) rotateX(0deg) scale(1)'
         panel.style.opacity = '1'
+        panel.style.visibility = 'visible'
       } else if (ad <= 1.0) {
         const e = easeInOutCubic((ad - 0.24) / 0.76)
+        const op = clamp01(1 - 1.25 * e)
         if (d > 0) {
           panel.style.transform = `translate3d(0, ${(38 * e).toFixed(1)}px, ${(-95 * e).toFixed(1)}px) rotateX(${(-7.5 * e).toFixed(2)}deg) scale(${(1 - 0.065 * e).toFixed(3)})`
         } else {
           panel.style.transform = `translate3d(0, ${(-32 * e).toFixed(1)}px, ${(-120 * e).toFixed(1)}px) rotateX(${(6.5 * e).toFixed(2)}deg) scale(${(1 - 0.09 * e).toFixed(3)})`
         }
-        panel.style.opacity = clamp01(1 - 1.25 * e).toFixed(3)
+        panel.style.opacity = op.toFixed(3)
+        panel.style.visibility = op > 0.01 ? 'visible' : 'hidden'
       } else {
         panel.style.transform = d > 0 ? 'translate3d(0, 38px, -95px) rotateX(-7.5deg) scale(0.935)' : 'translate3d(0, -32px, -120px) rotateX(6.5deg) scale(0.91)'
         panel.style.opacity = '0'
+        panel.style.visibility = 'hidden'
       }
     })
   }
 
   const activateByUser = (i) => {
-    const stickyMode = isStickyViewport()
+    const stickyMode = !expanded && isStickyViewport()
     if (stickyMode) {
       const rect = track.getBoundingClientRect()
       const trackTopDoc = rect.top + window.scrollY
@@ -524,13 +553,10 @@ function setupStoryTheater() {
       const destY = trackTopDoc - cachedStickyTop + scrollable * targetProgress
       const distance = Math.abs(destY - window.scrollY)
       if (distance < 4) {
-        releaseLock()
         setActiveStep(i, CLICK_STEP_OFFSET)
         applyDeckTransforms(i + CLICK_STEP_OFFSET)
         return
       }
-      // Let smooth scroll continuously drive updateFromScroll() without pre-jumping frames
-      releaseLock()
       window.scrollTo({ top: destY, behavior: REDUCED_MOTION() ? 'auto' : 'smooth' })
     } else {
       setActiveStep(i, 1)
@@ -547,14 +573,7 @@ function setupStoryTheater() {
     refreshMetrics,
     clearPanelTransforms,
     updateFromScroll() {
-      if (!isStickyViewport()) return
-      if (performance.now() < programmaticLockUntil) {
-        if (scrollTargetY !== null && Math.abs(window.scrollY - scrollTargetY) < 6) {
-          releaseLock()
-        } else {
-          return
-        }
-      }
+      if (expanded || !isStickyViewport()) return
       const rect = track.getBoundingClientRect()
       const elapsed = cachedStickyTop - rect.top
       const scrollable = Math.max(1, track.offsetHeight - stickyEl.offsetHeight)
@@ -668,6 +687,7 @@ function setupCapabilityFilter() {
     }
     syncSegSlider(bar, slider, activeBtn)
     scrollPillIntoCenter(bar, activeBtn, isUserAction)
+    if (isUserAction) onLayoutMetricsChange()
   }
 
   btns.forEach((btn) => {
@@ -785,14 +805,14 @@ function setupGallery() {
   let activeIdx = 0
   let cachedStickyTop = 62
   let cachedStride = 0
-  let programmaticLockUntil = 0
-  let scrollTargetY = null
   let lbTriggerEl = null
   let lbIdx = 0
 
-  const releaseLock = () => {
-    programmaticLockUntil = 0
-    scrollTargetY = null
+  const getThemeSrc = (meta) => {
+    if (!meta) return ''
+    return document.documentElement.dataset.theme === 'light'
+      ? meta.src.replace(/\.webp$/, '-light.webp')
+      : meta.src
   }
 
   const measureStride = () => {
@@ -839,6 +859,7 @@ function setupGallery() {
 
     syncSegSlider(bar, slider, activeBtn)
     scrollPillIntoCenter(bar, activeBtn, isUserAction)
+    if (isUserAction) onLayoutMetricsChange()
   }
 
   const clearFilmstripInline = () => {
@@ -852,7 +873,6 @@ function setupGallery() {
       cachedStickyTop = parseFloat(getComputedStyle(stickyEl).top) || 62
     } else {
       cachedStickyTop = 0
-      releaseLock()
       clearFilmstripInline()
     }
   }
@@ -862,7 +882,7 @@ function setupGallery() {
     const meta = GALLERY_META[lbIdx]
     if (!meta) return
     if (lbImg) {
-      lbImg.src = meta.src
+      lbImg.src = getThemeSrc(meta)
       lbImg.alt = meta.alt
     }
     if (lbTitle) lbTitle.textContent = meta.title
@@ -873,7 +893,11 @@ function setupGallery() {
   }
 
   const openLightbox = (idx, trigger) => {
-    if (!lightbox || typeof lightbox.showModal !== 'function') return
+    const meta = GALLERY_META[(idx + total) % total]
+    if (!lightbox || typeof lightbox.showModal !== 'function') {
+      if (meta) window.open(getThemeSrc(meta), '_blank', 'noopener,noreferrer')
+      return
+    }
     lbTriggerEl = trigger || document.activeElement
     renderLightbox(idx)
     if (!lightbox.open) {
@@ -944,13 +968,10 @@ function setupGallery() {
       const destY = trackTopDoc - cachedStickyTop + scrollable * progress
       const distance = Math.abs(destY - window.scrollY)
       if (distance < 4) {
-        releaseLock()
         updateMeta(clamped, isUserAction)
         applyFilmstrip(progress)
         return
       }
-      // Let smooth scroll drive applyFilmstrip() continuously without jumping ahead
-      releaseLock()
       window.scrollTo({ top: destY, behavior: REDUCED_MOTION() ? 'auto' : 'smooth' })
     } else if (panels[clamped]) {
       updateMeta(clamped, isUserAction)
@@ -1004,19 +1025,6 @@ function setupGallery() {
     })
   }, { passive: true })
 
-  const GALLERY_INTERRUPT_KEYS = new Set([
-    'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', ' ', 'Spacebar', 'Home', 'End'
-  ])
-  if ('onscrollend' in window) {
-    window.addEventListener('scrollend', releaseLock, { passive: true })
-  }
-  window.addEventListener('wheel', releaseLock, { passive: true })
-  window.addEventListener('touchstart', releaseLock, { passive: true })
-  window.addEventListener('pointerdown', releaseLock, { passive: true })
-  window.addEventListener('keydown', (e) => {
-    if (programmaticLockUntil > 0 && GALLERY_INTERRUPT_KEYS.has(e.key)) releaseLock()
-  })
-
   sliderRecords.push({
     container: bar,
     slider,
@@ -1035,13 +1043,6 @@ function setupGallery() {
     clearFilmstripInline,
     updateFromScroll() {
       if (!isStickyViewport() || !track || !stickyEl) return
-      if (performance.now() < programmaticLockUntil) {
-        if (scrollTargetY !== null && Math.abs(window.scrollY - scrollTargetY) < 6) {
-          releaseLock()
-        } else {
-          return
-        }
-      }
       if (cachedStride <= 0) measureStride()
       const rect = track.getBoundingClientRect()
       const elapsed = cachedStickyTop - rect.top
@@ -1326,6 +1327,7 @@ function setupScrollDriver(controllers) {
       })
     }
   }
+  onLayoutMetricsChange = onResize
 
   update()
   window.addEventListener('scroll', onScroll, { passive: true })
@@ -1399,9 +1401,12 @@ async function hydrateLatestRelease() {
       assets.find((a) => a && typeof a.name === 'string' && re.test(a.name) && isSafeUrl(a.browser_download_url))
 
     const setupX64 = findAsset(/x64-setup\.exe$/i)
+    const setupArm64 = findAsset(/arm64-setup\.exe$/i)
     const portX64 = findAsset(/x64-portable\.zip$/i)
-    // Atomic gate: abort hydration if primary packages are absent to avoid mixed versions
-    if (!setupX64 || !portX64) return
+    const portArm64 = findAsset(/arm64-portable\.zip$/i)
+    const shaAsset = findAsset(/^SHA256SUMS\.txt$/i)
+    // Full atomic gate: abort hydration unless all 4 release binaries and SHA256SUMS.txt exist
+    if (!setupX64 || !setupArm64 || !portX64 || !portArm64 || !shaAsset) return
 
     if (tagEl) tagEl.textContent = data.tag_name
     if (headerVerEl) headerVerEl.textContent = data.tag_name
@@ -1429,16 +1434,13 @@ async function hydrateLatestRelease() {
       hashCmdEl.textContent = `Get-FileHash .\\${setupX64.name} -Algorithm SHA256`
     }
 
-    bindAsset(findAsset(/arm64-setup\.exe$/i), arm64Setup, sizeArm64Setup)
+    bindAsset(setupArm64, arm64Setup, sizeArm64Setup)
     bindAsset(portX64, x64Portable, sizeX64Port)
-    bindAsset(findAsset(/arm64-portable\.zip$/i), arm64Portable, sizeArm64Port)
+    bindAsset(portArm64, arm64Portable, sizeArm64Port)
 
-    const shaAsset = findAsset(/^SHA256SUMS\.txt$/i)
     const shaTopLink = document.getElementById('dl-sha256-top')
-    if (shaAsset) {
-      if (shaLink) shaLink.href = shaAsset.browser_download_url
-      if (shaTopLink) shaTopLink.href = shaAsset.browser_download_url
-    }
+    if (shaLink) shaLink.href = shaAsset.browser_download_url
+    if (shaTopLink) shaTopLink.href = shaAsset.browser_download_url
   } catch {
     // Graceful fallback to static v0.8.0 release asset links
   } finally {

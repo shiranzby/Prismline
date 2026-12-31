@@ -41,7 +41,7 @@
 - **覆写引擎与内置代码编辑器**：YAML 深度合并覆写（支持 `+key`、`key+`、`-key` 及锚点 / 别名炸弹防护）、无网络 Blob Web Worker JS 沙箱（严格 CSP，禁用 `'unsafe-eval'`），以及内置语法高亮、页内搜索与实时 YAML 校验的轻量编辑器。
 - **订阅、规则与外部资源**：订阅管理与流量配额追踪、二维码 / 深链分享（`prismline://`、`clash://`、`mihomo://`）、YAML / rule-set / proxy-provider / GeoData 管理、内置规则匹配模拟器与 Mihomo `/dns/query` 工作台。
 - **诊断与实时监控**：融合 Mihomo 与 Win32 IPHelper 的实时连接监控（支持防公式注入的 CSV 导出）、按小时持久化流量统计、安全正则日志查看器、DNS / DoH / STUN / QUIC / PMTU 网络探测与 WPAD 检测 / 回滚。
-- **桌面深度集成**：无边框自定义窗口、置顶悬浮流量 HUD、全局快捷键、**多级智能托盘**（直达全部策略组与延迟重测、多订阅切换、多网络 EasyTier 独立启停、链路聚合与代理池控制、打开目录与多壳环境变量、**轻量模式**释放 WebView2 内存、**保留内核退出**与原地重启）、便携模式（`portable.flag` 或 `<exe_dir>/data`）、用户级 `HKCU` URL Scheme 注册、工作区预设、`Ctrl+K` 命令面板、支持原子回滚的 HTTPS WebDAV 备份，以及经 SHA256 校验的 Mihomo 内核更新。
+- **桌面深度集成**：无边框自定义窗口、置顶悬浮流量 HUD、全局快捷键、**多级智能托盘**（直达全部策略组与延迟重测、多订阅切换、多网络 EasyTier 独立启停、链路聚合与代理池控制、打开目录与多壳环境变量、**轻量模式**释放 WebView2 内存、**保留内核退出**与原地重启）、便携模式（`portable.flag` 或 `<exe_dir>/data`）、用户级 `HKCU` URL Scheme 注册、工作区预设、`Ctrl+K` 命令面板、支持原子回滚的 HTTPS WebDAV 备份，以及经 SHA256 校验的 Mihomo / EasyTier 内核更新。
 
 ## 下载与安装
 

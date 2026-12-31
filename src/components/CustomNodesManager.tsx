@@ -143,7 +143,7 @@ export function CustomNodesManager({
             </span>
           </div>
           <div className="text-[11px] text-[var(--muted)] mt-0.5">
-            支持导入动态住宅 IP / 独立 SOCKS5 / HTTP / Hysteria2 / VLESS / Trojan / SS / VMess / TUIC / AnyTLS，自动注入「✨ 自定义节点」策略组
+            支持导入动态住宅 IP / 独立 SOCKS5 / HTTP / Hysteria2 / VLESS / Trojan / SS / VMess / TUIC / AnyTLS，自动注入「自定义节点」策略组
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">

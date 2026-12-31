@@ -1504,6 +1504,28 @@ export const api = {
 
   async checkExitIp(viaProxy: boolean): Promise<ExitIpInfo> {
     if (isTauriEnv()) return tauriInvoke('check_exit_ip_cmd', { viaProxy })
+    if (import.meta.env.VITE_DEMO_MODE === '1') {
+      return {
+        ip: viaProxy ? '203.0.113.42' : '198.51.100.10',
+        country: viaProxy ? 'Singapore' : 'China',
+        countryCode: viaProxy ? 'SG' : 'CN',
+        region: viaProxy ? 'Singapore' : 'Shanghai',
+        city: viaProxy ? 'Singapore' : 'Shanghai',
+        asn: viaProxy ? 'AS64500' : 'AS64501',
+        org: viaProxy ? 'Example Edge Network' : 'Example Broadband ISP',
+        isp: viaProxy ? 'Example Edge Network' : 'Example Broadband ISP',
+        riskScore: viaProxy ? 18 : 3,
+        purityScore: viaProxy ? 82 : 97,
+        riskLevel: 'low',
+        networkType: 'residential',
+        isNative: true,
+        isResidential: true,
+        latitude: viaProxy ? 1.3521 : 31.2304,
+        longitude: viaProxy ? 103.8198 : 121.4737,
+        viaProxy,
+        error: null
+      }
+    }
     return {
       ip: viaProxy ? '203.0.113.50' : '198.51.100.10',
       country: viaProxy ? 'Singapore' : 'China',
@@ -1530,14 +1552,17 @@ export const api = {
     if (isTauriEnv()) return tauriInvoke('get_live_telemetry_cmd')
     const now = Date.now()
     const running = mockProxies.coreRunning
-    const upBps = running ? Math.round(18_000 + Math.random() * 48_000) : 0
-    const downBps = running ? Math.round(92_000 + Math.random() * 420_000) : 0
+    const isDemo = import.meta.env.VITE_DEMO_MODE === '1'
+    const upBps = running ? (isDemo ? 19_763 : Math.round(18_000 + Math.random() * 48_000)) : 0
+    const downBps = running ? (isDemo ? 94_925 : Math.round(92_000 + Math.random() * 420_000)) : 0
     if (running) {
       mockUploadTotal += upBps
       mockDownloadTotal += downBps
     }
-    mockTelemetryHistory.push({ tsMs: now, upBps, downBps })
-    while (mockTelemetryHistory.length > 300) mockTelemetryHistory.shift()
+    if (!isDemo) {
+      mockTelemetryHistory.push({ tsMs: now, upBps, downBps })
+      while (mockTelemetryHistory.length > 300) mockTelemetryHistory.shift()
+    }
     const sysUpWlan = Math.round(14_000 + Math.random() * 34_000)
     const sysDownWlan = Math.round(96_000 + Math.random() * 290_000)
     const sysUpEth = Math.round(4_000 + Math.random() * 16_000)
@@ -1644,25 +1669,26 @@ export const api = {
   ): Promise<EgressAiProbeReport> {
     if (isTauriEnv()) return tauriInvoke('probe_egress_and_ai_cmd', { viaProxy, routeMode: routeMode ?? null })
     const effectiveProxy = routeMode === 'direct' ? false : routeMode === 'proxy' ? true : viaProxy
+    const isDemo = import.meta.env.VITE_DEMO_MODE === '1'
     return {
       viaProxy: effectiveProxy,
       routeMode: effectiveProxy ? 'sysproxy' : 'direct',
       routeLabel: effectiveProxy ? `系统代理 (127.0.0.1:${mockSettings.mixedPort || 17890})` : '网卡直连',
       provider: effectiveProxy ? 'my.ippure.com' : 'ip-api.com',
-      ip: effectiveProxy ? '203.0.113.50' : '198.51.100.16',
+      ip: effectiveProxy ? (isDemo ? '203.0.113.42' : '203.0.113.50') : '198.51.100.16',
       country: effectiveProxy ? '新加坡' : '中国',
       countryCode: effectiveProxy ? 'SG' : 'CN',
       region: effectiveProxy ? 'Singapore' : '上海市',
       city: effectiveProxy ? 'Singapore' : '上海市',
-      asn: effectiveProxy ? 'AS142433' : 'AS9808',
-      org: effectiveProxy ? 'Example Cloud LLC' : 'China Mobile',
-      isp: effectiveProxy ? 'Example Cloud LLC' : '移动',
-      riskScore: effectiveProxy ? 51 : 3,
-      purityScore: effectiveProxy ? 49 : 97,
-      riskLevel: effectiveProxy ? 'medium' : 'low',
-      networkType: effectiveProxy ? 'datacenter' : 'residential',
-      isNative: !effectiveProxy,
-      isResidential: !effectiveProxy,
+      asn: effectiveProxy ? (isDemo ? 'AS64500' : 'AS142433') : (isDemo ? 'AS64501' : 'AS9808'),
+      org: effectiveProxy ? (isDemo ? 'Example Edge Network' : 'Example Cloud LLC') : (isDemo ? 'Example Broadband ISP' : 'China Mobile'),
+      isp: effectiveProxy ? (isDemo ? 'Example Edge Network' : 'Example Cloud LLC') : (isDemo ? 'Example ISP' : '移动'),
+      riskScore: effectiveProxy ? (isDemo ? 18 : 51) : 3,
+      purityScore: effectiveProxy ? (isDemo ? 82 : 49) : 97,
+      riskLevel: effectiveProxy && !isDemo ? 'medium' : 'low',
+      networkType: effectiveProxy && !isDemo ? 'datacenter' : 'residential',
+      isNative: isDemo ? true : !effectiveProxy,
+      isResidential: isDemo ? true : !effectiveProxy,
       latitude: effectiveProxy ? 1.3521 : 28.68,
       longitude: effectiveProxy ? 103.8198 : 115.85,
       checkedAtMs: Date.now(),
@@ -1974,25 +2000,46 @@ export const api = {
     if (isTauriEnv()) {
       return tauriInvoke('probe_proxy_node_ippure_cmd', { proxyName, forceRefresh })
     }
-    const info: ExitIpInfo = {
-      ip: '203.0.113.50',
-      country: 'Singapore',
-      countryCode: 'SG',
-      city: 'Singapore',
-      asn: 'AS142433',
-      isp: 'Example Cloud LLC',
-      org: 'Example Cloud LLC',
-      riskScore: 18,
-      purityScore: 82,
-      riskLevel: '低风险',
-      networkType: '原生住宅',
-      isNative: true,
-      isResidential: true,
-      latitude: 1.3521,
-      longitude: 103.8198,
-      viaProxy: true,
-      error: null
-    }
+    const info: ExitIpInfo =
+      import.meta.env.VITE_DEMO_MODE === '1'
+        ? {
+            ip: '203.0.113.42',
+            country: 'Singapore',
+            countryCode: 'SG',
+            city: 'Singapore',
+            asn: 'AS64500',
+            isp: 'Example Edge Network',
+            org: 'Example Edge Network',
+            riskScore: 18,
+            purityScore: 82,
+            riskLevel: '低风险',
+            networkType: '原生住宅',
+            isNative: true,
+            isResidential: true,
+            latitude: 1.3521,
+            longitude: 103.8198,
+            viaProxy: true,
+            error: null
+          }
+        : {
+            ip: '203.0.113.50',
+            country: 'Singapore',
+            countryCode: 'SG',
+            city: 'Singapore',
+            asn: 'AS142433',
+            isp: 'Example Cloud LLC',
+            org: 'Example Cloud LLC',
+            riskScore: 18,
+            purityScore: 82,
+            riskLevel: '低风险',
+            networkType: '原生住宅',
+            isNative: true,
+            isResidential: true,
+            latitude: 1.3521,
+            longitude: 103.8198,
+            viaProxy: true,
+            error: null
+          }
     mockNodeIppureCache[proxyName] = info
     return structuredClone(info)
   },

@@ -116,7 +116,7 @@ export function buildDemoSeed(
         groupType: 'Selector',
         now: '🇸🇬 新加坡专线 01',
         all: [
-          '⚡ 自动选择',
+          '自动选择',
           '🇸🇬 新加坡专线 01',
           '🇸🇬 新加坡 IEPL 02',
           '🇯🇵 东京高速 01',
@@ -127,14 +127,14 @@ export function buildDemoSeed(
           '🇺🇸 西雅图住宅 02',
           '🇬🇧 伦敦专线 01',
           '🇩🇪 法兰克福 01',
-          '⛓ 链式代理',
+          '链式代理',
           'DIRECT'
         ],
         icon: null,
         hidden: false
       },
       {
-        name: '🤖 AI 专用',
+        name: 'AI 专用',
         groupType: 'Selector',
         now: '🇺🇸 西雅图住宅 02',
         all: ['🇺🇸 西雅图住宅 02', '🇺🇸 硅谷优化 01', '🇯🇵 东京高速 01', '🇸🇬 新加坡专线 01', '🇬🇧 伦敦专线 01'],
@@ -142,7 +142,7 @@ export function buildDemoSeed(
         hidden: false
       },
       {
-        name: '🎬 流媒体解锁',
+        name: '流媒体解锁',
         groupType: 'Selector',
         now: '🇭🇰 香港 BGP 01',
         all: ['🇭🇰 香港 BGP 01', '🇹🇼 台北家宽 01', '🇯🇵 东京高速 01', '🇸🇬 新加坡专线 01', '🇺🇸 硅谷优化 01'],
@@ -150,7 +150,7 @@ export function buildDemoSeed(
         hidden: false
       },
       {
-        name: '⚡ 自建节点',
+        name: '自建节点',
         groupType: 'Selector',
         now: '🇸🇬 自建 HY2-SG',
         all: ['🇸🇬 自建 HY2-SG', '🇯🇵 自建 Reality-JP', '🇩🇪 法兰克福 01'],
@@ -158,7 +158,7 @@ export function buildDemoSeed(
         hidden: false
       },
       {
-        name: '⛓ 链式代理',
+        name: '链式代理',
         groupType: 'Selector',
         now: '香港中转 → 新加坡专线',
         all: ['香港中转 → 新加坡专线', '东京中转 → 美国住宅'],
@@ -167,8 +167,8 @@ export function buildDemoSeed(
       }
     ],
     nodes: {
-      '⚡ 自动选择': { name: '⚡ 自动选择', proxyType: 'URLTest', now: '🇭🇰 香港 BGP 01', all: ['🇭🇰 香港 BGP 01', '🇸🇬 新加坡专线 01', '🇯🇵 东京高速 01'], delay: 42, dialerProxy: null, udp: true },
-      '⛓ 链式代理': { name: '⛓ 链式代理', proxyType: 'Selector', now: '香港中转 → 新加坡专线', all: ['香港中转 → 新加坡专线', '东京中转 → 美国住宅'], delay: 94, dialerProxy: null, udp: true },
+      '自动选择': { name: '自动选择', proxyType: 'URLTest', now: '🇭🇰 香港 BGP 01', all: ['🇭🇰 香港 BGP 01', '🇸🇬 新加坡专线 01', '🇯🇵 东京高速 01'], delay: 42, dialerProxy: null, udp: true },
+      '链式代理': { name: '链式代理', proxyType: 'Selector', now: '香港中转 → 新加坡专线', all: ['香港中转 → 新加坡专线', '东京中转 → 美国住宅'], delay: 94, dialerProxy: null, udp: true },
       '🇭🇰 香港 BGP 01': { name: '🇭🇰 香港 BGP 01', proxyType: 'Hysteria2', now: null, all: [], delay: 42, dialerProxy: null, udp: true },
       '🇸🇬 新加坡专线 01': { name: '🇸🇬 新加坡专线 01', proxyType: 'VLESS', now: null, all: [], delay: 68, dialerProxy: null, udp: true },
       '🇸🇬 新加坡 IEPL 02': { name: '🇸🇬 新加坡 IEPL 02', proxyType: 'Trojan', now: null, all: [], delay: 74, dialerProxy: null, udp: true },
@@ -193,8 +193,8 @@ export function buildDemoSeed(
       country: 'Singapore',
       countryCode: 'SG',
       city: 'Singapore',
-      isp: 'Demo Cloud Network Pte.',
-      asn: 'AS64512',
+      isp: 'Example Edge Network',
+      asn: 'AS64500',
       riskScore: 18,
       purityScore: 82,
       riskLevel: 'low',
@@ -292,7 +292,7 @@ export function buildDemoSeed(
       iconDataUrl: null,
       includeChildren: true,
       cmdlinePattern: null,
-      target: { kind: 'proxyGroup', group: '🤖 AI 专用' },
+      target: { kind: 'proxyGroup', group: 'AI 专用' },
       verifiedHits: 42,
       lastExitIp: '198.51.100.88'
     },
@@ -306,7 +306,7 @@ export function buildDemoSeed(
       iconDataUrl: null,
       includeChildren: true,
       cmdlinePattern: null,
-      target: { kind: 'proxyNode', group: '🤖 AI 专用', node: '🇺🇸 西雅图住宅 02' },
+      target: { kind: 'proxyNode', group: 'AI 专用', node: '🇺🇸 西雅图住宅 02' },
       verifiedHits: 28,
       lastExitIp: '198.51.100.88'
     },
@@ -355,10 +355,10 @@ export function buildDemoSeed(
   ]
 
   const userRules: UserRuleOverride[] = [
-    { id: 'demo-ur-1', enabled: true, ruleType: 'DOMAIN-SUFFIX', payload: 'openai.com', target: '🤖 AI 专用', noResolve: false, comment: 'OpenAI 全家桶' },
-    { id: 'demo-ur-2', enabled: true, ruleType: 'DOMAIN-SUFFIX', payload: 'anthropic.com', target: '🤖 AI 专用', noResolve: false, comment: 'Claude 服务' },
+    { id: 'demo-ur-1', enabled: true, ruleType: 'DOMAIN-SUFFIX', payload: 'openai.com', target: 'AI 专用', noResolve: false, comment: 'OpenAI 全家桶' },
+    { id: 'demo-ur-2', enabled: true, ruleType: 'DOMAIN-SUFFIX', payload: 'anthropic.com', target: 'AI 专用', noResolve: false, comment: 'Claude 服务' },
     { id: 'demo-ur-3', enabled: true, ruleType: 'DOMAIN-SUFFIX', payload: 'github.com', target: 'PROXY', noResolve: false, comment: 'GitHub 加速' },
-    { id: 'demo-ur-4', enabled: true, ruleType: 'DOMAIN-SUFFIX', payload: 'netflix.com', target: '🎬 流媒体解锁', noResolve: false, comment: '流媒体专用组' },
+    { id: 'demo-ur-4', enabled: true, ruleType: 'DOMAIN-SUFFIX', payload: 'netflix.com', target: '流媒体解锁', noResolve: false, comment: '流媒体专用组' },
     { id: 'demo-ur-5', enabled: true, ruleType: 'IP-CIDR', payload: '10.126.126.0/24', target: 'DIRECT', noResolve: true, comment: '异地组网直连共存' },
     { id: 'demo-ur-6', enabled: true, ruleType: 'DOMAIN-SUFFIX', payload: 'local', target: 'DIRECT', noResolve: false, comment: '局域网 mDNS' }
   ]
@@ -374,7 +374,7 @@ export function buildDemoSeed(
       processPath: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\cursor\\Cursor.exe',
       rule: 'DOMAIN-SUFFIX',
       rulePayload: 'anthropic.com',
-      chains: ['🇺🇸 西雅图住宅 02', '🤖 AI 专用'],
+      chains: ['🇺🇸 西雅图住宅 02', 'AI 专用'],
       upload: 42_180,
       download: 382_400,
       start: new Date(now - 34_000).toISOString(),
@@ -386,7 +386,7 @@ export function buildDemoSeed(
       connType: 'HTTP',
       dnsMode: 'redir-host',
       sniffHost: 'api.anthropic.com',
-      specialProxy: '🤖 AI 专用',
+      specialProxy: 'AI 专用',
       interfaceName: '以太网'
     },
     {
@@ -424,7 +424,7 @@ export function buildDemoSeed(
       processPath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
       rule: 'DOMAIN-SUFFIX',
       rulePayload: 'netflix.com',
-      chains: ['🇭🇰 香港 BGP 01', '🎬 流媒体解锁'],
+      chains: ['🇭🇰 香港 BGP 01', '流媒体解锁'],
       upload: 64_000,
       download: 18_420_000,
       start: new Date(now - 140_000).toISOString(),
@@ -436,7 +436,7 @@ export function buildDemoSeed(
       connType: 'HTTP',
       dnsMode: 'redir-host',
       sniffHost: 'www.netflix.com',
-      specialProxy: '🎬 流媒体解锁',
+      specialProxy: '流媒体解锁',
       interfaceName: '以太网'
     },
     {
@@ -499,7 +499,7 @@ export function buildDemoSeed(
       processPath: 'C:\\Program Files\\nodejs\\node.exe',
       rule: 'DOMAIN-SUFFIX',
       rulePayload: 'openai.com',
-      chains: ['🇺🇸 西雅图住宅 02', '🤖 AI 专用'],
+      chains: ['🇺🇸 西雅图住宅 02', 'AI 专用'],
       upload: 92_400,
       download: 645_000,
       start: new Date(now - 19_000).toISOString(),
@@ -511,7 +511,7 @@ export function buildDemoSeed(
       connType: 'SOCKS5',
       dnsMode: 'redir-host',
       sniffHost: 'api.openai.com',
-      specialProxy: '🤖 AI 专用',
+      specialProxy: 'AI 专用',
       interfaceName: '以太网'
     }
   ]
@@ -621,7 +621,7 @@ export function buildDemoSeed(
       targets: [
         { id: 'nm-sg', name: '新加坡专线 01', kind: 'node', proxyGroup: 'PROXY', proxyName: '🇸🇬 新加坡专线 01', enabled: true },
         { id: 'nm-jp', name: '东京高速 01', kind: 'node', proxyGroup: 'PROXY', proxyName: '🇯🇵 东京高速 01', enabled: true },
-        { id: 'nm-us', name: '西雅图住宅 02', kind: 'node', proxyGroup: '🤖 AI 专用', proxyName: '🇺🇸 西雅图住宅 02', enabled: true },
+        { id: 'nm-us', name: '西雅图住宅 02', kind: 'node', proxyGroup: 'AI 专用', proxyName: '🇺🇸 西雅图住宅 02', enabled: true },
         { id: 'nm-vps', name: '示例 VPS-01', kind: 'vps', vpsHost: '203.0.113.100', vpsPort: 443, enabled: true }
       ],
       policy: {

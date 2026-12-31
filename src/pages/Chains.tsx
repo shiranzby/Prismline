@@ -527,7 +527,7 @@ export function ChainsPage() {
                 <span>{editingId ? '编辑双跳链式代理' : '可视化双跳链式代理编排'}</span>
               </h2>
               <p className="text-xs text-[var(--muted)] mt-0.5">
-                本地合成 dialer-proxy 节点并注入「⛓ 链式代理」组，流量依次经过前置跳板与落地出口
+                本地合成 dialer-proxy 节点并注入「链式代理」组，流量依次经过前置跳板与落地出口
               </p>
             </div>
             {editingId && (

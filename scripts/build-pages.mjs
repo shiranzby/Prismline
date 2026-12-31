@@ -102,9 +102,10 @@ const requiredPaths = [
   ...Array.from({ length: 10 }, (_, idx) =>
     path.join(distPages, 'assets', 'icons', `cap-${String(idx + 1).padStart(2, '0')}.png`)
   ),
-  ...['dashboard', 'apps', 'chains', 'mesh'].map((name) =>
-    path.join(distPages, 'assets', 'screens', `screen-${name}.webp`)
-  )
+  ...['dashboard', 'apps', 'chains', 'mesh'].flatMap((name) => [
+    path.join(distPages, 'assets', 'screens', `screen-${name}.webp`),
+    path.join(distPages, 'assets', 'screens', `screen-${name}-light.webp`)
+  ])
 ]
 for (const p of requiredPaths) {
   if (!existsSync(p)) {
