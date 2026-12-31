@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Prismline · Windows 应用分流与链式代理</title>
-  <meta name="description" content="Prismline 是一款开源的 Windows 代理控制台。按应用分配出口，搭建双跳代理，查看实时连接，管理 EasyTier 与 Tailscale 组网规则。">
+  <meta name="description" content="Prismline 是一款开源的 Windows 代理控制台。按应用分配出口，搭建链式代理，查看实时连接，管理 EasyTier 与 Tailscale 组网规则。">
   <link rel="canonical" href="https://shyblog.cc.cd/Prismline/">
   <link rel="icon" href="./favicon.png">
   <meta property="og:type" content="website">
@@ -34,8 +34,8 @@
     } catch {}
   </script>
   <link rel="preload" as="font" href="./assets/instrument-sans.woff2" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./styles.css?v=optics">
-  <script src="./main.js?v=optics" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=flux">
+  <script src="./main.js?v=flux" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" class="symbols">
@@ -122,64 +122,80 @@
         </div>
       </div>
       <div class="instrument">
+        <div class="atmosphere" aria-hidden="true">
+          <div class="dust"></div>
+          <div class="horizon"></div>
+        </div>
         <svg class="spectrum" viewBox="0 0 1440 440" fill="none" aria-hidden="true">
           <defs>
             <linearGradient id="edge" x2=".94" y2=".28">
-              <stop stop-color="#77dbff"/><stop offset=".2" stop-color="white"/>
-              <stop offset=".38" stop-color="#6475d6"/><stop offset=".55" stop-color="white"/>
-              <stop offset=".76" stop-color="#7179bc"/><stop offset="1" stop-color="#ffe4ff"/>
+              <stop stop-color="#b9fff1"/><stop offset=".2" stop-color="white"/>
+              <stop offset=".38" stop-color="#638083"/><stop offset=".55" stop-color="white"/>
+              <stop offset=".76" stop-color="#564747"/><stop offset="1" stop-color="#ffb98d"/>
             </linearGradient>
             <linearGradient id="glass" x1="0" x2=".72" y1="0" y2="1">
-              <stop stop-color="#cffaff"/><stop offset=".27" stop-color="#424e86"/>
-              <stop offset=".44" stop-color="#14172d"/><stop offset=".71" stop-color="#050713"/>
-              <stop offset=".91" stop-color="#28375f"/><stop offset=".975" stop-color="#0d0e25"/>
-              <stop offset="1" stop-color="#bebdff"/>
+              <stop stop-color="#ffdec4"/><stop offset=".27" stop-color="#79584e"/>
+              <stop offset=".44" stop-color="#271b1b"/><stop offset=".71" stop-color="#0c0c0f"/>
+              <stop offset=".91" stop-color="#29474e"/><stop offset=".975" stop-color="#121219"/>
+              <stop offset="1" stop-color="#ffd8af"/>
             </linearGradient>
             <linearGradient id="depth" x1="0" x2="1" y1=".6" y2="0">
-              <stop stop-color="#060d20"/><stop offset=".18" stop-color="#666795"/>
-              <stop offset=".22" stop-color="#dddbff"/><stop offset=".24" stop-color="#323050"/>
-              <stop offset=".32" stop-color="#0f1327"/><stop offset=".37" stop-color="#cbd1ff"/>
-              <stop offset=".44" stop-color="#121528"/><stop offset=".58" stop-color="#857fee"/>
-              <stop offset=".69" stop-color="#ffc2c7"/><stop offset=".87" stop-color="#151531"/>
+              <stop stop-color="#100a08"/><stop offset=".18" stop-color="#a75c39"/>
+              <stop offset=".22" stop-color="#ffeec8"/><stop offset=".24" stop-color="#4a2f29"/>
+              <stop offset=".32" stop-color="#1f130e"/><stop offset=".37" stop-color="#ffe9ce"/>
+              <stop offset=".44" stop-color="#261511"/><stop offset=".58" stop-color="#ef7837"/>
+              <stop offset=".69" stop-color="#ffdac4"/><stop offset=".87" stop-color="#391c11"/>
             </linearGradient>
             <linearGradient id="base" x1="0" x2=".05" y1="0" y2="1">
-              <stop stop-color="#060c23" stop-opacity="0"/><stop offset=".75" stop-color="#97aaff" stop-opacity=".45"/>
-              <stop offset=".95" stop-color="#080a18"/><stop offset="1" stop-color="#85caff"/>
+              <stop stop-color="#151011" stop-opacity="0"/><stop offset=".75" stop-color="#f5c3a4" stop-opacity=".45"/>
+              <stop offset=".95" stop-color="#161215"/><stop offset="1" stop-color="#a9f5fb"/>
             </linearGradient>
             <linearGradient id="fleck">
-              <stop stop-color="#839bff" stop-opacity="0"/><stop offset=".65" stop-color="#97bfff" stop-opacity=".16"/>
+              <stop stop-color="#ffb364" stop-opacity="0"/><stop offset=".65" stop-color="#ffdecd" stop-opacity=".16"/>
               <stop offset="1" stop-color="white" stop-opacity=".76"/>
             </linearGradient>
             <radialGradient id="flare">
               <stop stop-color="white"/><stop offset=".09" stop-color="#ffe5df" stop-opacity=".88"/>
-              <stop offset=".28" stop-color="#f59cff" stop-opacity=".34"/><stop offset="1" stop-color="#554aff" stop-opacity="0"/>
+              <stop offset=".28" stop-color="#ffad67" stop-opacity=".34"/><stop offset="1" stop-color="#ff4a10" stop-opacity="0"/>
             </radialGradient>
             <radialGradient id="caustic">
-              <stop stop-color="#d7ddff"/><stop offset=".16" stop-color="#5769ff" stop-opacity=".65"/>
-              <stop offset="1" stop-color="#3440fb" stop-opacity="0"/>
+              <stop stop-color="#fff0e6"/><stop offset=".16" stop-color="#ff6f21" stop-opacity=".65"/>
+              <stop offset="1" stop-color="#ff4911" stop-opacity="0"/>
             </radialGradient>
+            <linearGradient id="reflection">
+              <stop stop-color="#fff6db" stop-opacity="0"/>
+              <stop offset=".41" stop-color="#fff6db" stop-opacity=".08"/>
+              <stop offset=".53" stop-color="#fff6db" stop-opacity=".52"/>
+              <stop offset=".62" stop-color="#ff8357" stop-opacity=".16"/>
+              <stop offset="1" stop-color="#fc612c" stop-opacity="0"/>
+            </linearGradient>
+            <clipPath id="window"><use href="#facet"/></clipPath>
             <path id="facet" d="M700 40 510 354H890Z"/>
           </defs>
           <g class="reference-lines">
-            <circle cx="700" cy="220" r="200" stroke-dasharray="1 6"/>
-            <circle cx="700" cy="220" r="178"/>
-            <path d="M700 0V430M458 354H973M475 40H925M488 209H921" stroke-dasharray="3 6"/>
-            <path d="M693 20h14m-7-7v14m-7 392h14m-7-7v14M493 40h14m-7-7v14m393 0h14m-7-7v14M493 354h14m-7-7v14m393-7h14m-7-7v14"/>
+            <circle class="dial" cx="718" cy="220" r="202" stroke-width="7" stroke-linecap="butt" pathLength="144" stroke-dasharray=".12 .88"/>
+            <circle cx="718" cy="220" r="214"/>
+            <circle class="arc" cx="718" cy="220" r="214" pathLength="100" stroke-dasharray="15 24 2 9"/>
+            <ellipse cx="718" cy="385" rx="322" ry="30"/>
+            <ellipse cx="718" cy="385" rx="404" ry="41" stroke-dasharray="1 9"/>
           </g>
           <g class="crystal">
             <ellipse cx="719" cy="382" rx="248" ry="22" fill="url(#caustic)" opacity=".62"/>
             <ellipse cx="656" cy="379" rx="127" ry="4" fill="url(#caustic)"/>
             <path id="side" d="M700 40 748 51 930 329 890 354Z" fill="url(#depth)" stroke="url(#edge)" stroke-width="2"/>
-            <path d="m705 46 38 10 180 272-32 19Z" stroke="#bdc1ff" opacity=".83"/>
-            <path d="m748 51 137 275 37 1Z" fill="#c9caff" opacity=".16"/>
+            <path d="m705 46 38 10 180 272-32 19Z" stroke="#ffe2cd" opacity=".83"/>
+            <path d="m748 51 137 275 37 1Z" fill="#ffe2ca" opacity=".16"/>
             <use href="#facet" fill="url(#glass)" stroke="url(#edge)" stroke-width="4" stroke-linejoin="round"/>
             <path d="M700 43 562 322 514 351Z" fill="url(#depth)"/>
             <path d="M526 344 702 58 545 335 749 82 618 329Z" fill="url(#fleck)" opacity=".37"/>
             <path d="M524 346 572 308 854 309 885 350Z" fill="url(#base)"/>
             <path d="M520 349 878 348 814 332 572 329Z" fill="url(#depth)" opacity=".52"/>
             <path d="M700 42 869 346 889 353Z" fill="url(#edge)"/>
+            <g clip-path="url(#window)">
+              <path class="glint" fill="url(#reflection)" d="M392 30H658L902 358H636Z"/>
+            </g>
             <path d="M702 52 527 345H877Z" stroke="url(#edge)" stroke-width="1.6"/>
-            <path d="M698 44 517 349H885L704 45" stroke="#878dfa" stroke-width="1.8"/>
+            <path d="M698 44 517 349H885L704 45" stroke="#e7896e" stroke-width="1.8"/>
             <path d="M708 67 543 334H864Z" stroke="url(#edge)" opacity=".37"/>
             <path d="M557 278 696 49M531 352H734" stroke="#b7faff" stroke-width="2"/>
             <path d="M699 39 511 354 890 355 700 40" stroke="white" stroke-width="1.2"/>
@@ -193,14 +209,18 @@
           </g>
           <g id="feeds"></g>
           <g id="ribbons"></g>
+          <foreignObject x="840" y="-140" width="620" height="720">
+            <canvas class="waves"></canvas>
+          </foreignObject>
           <g id="junction" visibility="hidden">
-            <path class="core-glow" stroke="#90beff" stroke-width="14"/>
-            <path stroke="#c6eeff" stroke-width="4"/>
+            <path class="core-glow" stroke="#ffd6a2" stroke-width="14"/>
+            <path stroke="#ffeccc" stroke-width="4"/>
             <path stroke="white" stroke-width="1.8"/>
+            <path class="pulse" pathLength="1"/>
             <path class="packet" pathLength="1"/>
             <ellipse class="entry" rx="42" ry="27" fill="url(#flare)"/>
             <g class="exit">
-              <circle r="78" fill="url(#flare)"/>
+              <circle class="flare" r="84" fill="url(#flare)"/>
               <ellipse rx="57" ry="4" fill="url(#flare)"/>
               <ellipse rx="3" ry="28" fill="url(#flare)"/>
               <circle r="3.8" fill="white"/>
@@ -209,14 +229,21 @@
         </svg>
         <span class="outlet" hidden aria-hidden="true"></span>
         <div class="patch" hidden role="group" aria-label="分流模拟">
-          <div class="patch-head">分流模拟<button hidden id="reset-routes">重置</button></div>
+          <div class="patch-head">
+            分流模拟
+            <button hidden id="reset-routes">重置</button>
+            <button hidden id="motion" aria-label="暂停光路动画">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6v12M16 6v12"/></svg>
+              <svg aria-hidden="true"><use href="#play"/></svg>
+            </button>
+          </div>
           <label class="process" data-route="0">
             <svg aria-hidden="true"><use href="#browser"/></svg>
             <span>Chrome</span>
             <select aria-label="Chrome 模拟出口" disabled>
               <option value="0" selected>代理</option>
               <option value="1">直连</option>
-              <option value="2">双跳</option>
+              <option value="2">链式</option>
             </select>
           </label>
           <label class="process" data-route="1">
@@ -225,7 +252,7 @@
             <select aria-label="微信 模拟出口" disabled>
               <option value="0">代理</option>
               <option value="1" selected>直连</option>
-              <option value="2">双跳</option>
+              <option value="2">链式</option>
             </select>
           </label>
           <label class="process" data-route="2">
@@ -234,7 +261,7 @@
             <select aria-label="VS Code 模拟出口" disabled>
               <option value="0">代理</option>
               <option value="1">直连</option>
-              <option value="2" selected>双跳</option>
+              <option value="2" selected>链式</option>
             </select>
           </label>
         </div>
@@ -282,7 +309,7 @@
       </figure>
       <figure id="view-chains">
         <figcaption>
-          <p>选好第一跳和第二跳，保存前自动检查环路。</p>
+          <p>选择入口和落地节点，保存前自动检查环路。</p>
           <a class="text-link" href="./demo/?page=chains">体验链式代理 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
         </figcaption>
         <a class="screen" href="./assets/screens/screen-chains-light.webp" aria-label="放大链式代理截图">
@@ -333,6 +360,26 @@
       <div>
         <h2 id="more-title">更多工具</h2>
         <p>用示例数据体验各项功能。</p>
+        <svg class="planes" viewBox="0 0 340 204" aria-hidden="true">
+          <defs>
+            <linearGradient id="copper" x2="0" y2="1">
+              <stop stop-color="currentColor" stop-opacity=".04"/>
+              <stop offset="1" stop-color="currentColor" stop-opacity=".26"/>
+            </linearGradient>
+            <g id="layer">
+              <path fill="url(#copper)" d="M10 58 164 4 318 58 164 112Z"/>
+              <path opacity=".52" d="M48 44.5 202 98.5M87 31 241 85M125 17.5 279 71.5M48 71.5 202 17.5M87 85 241 31M125 98.5 279 44.5"/>
+              <path stroke-width="2" d="m10 58 154 54 154-54"/>
+            </g>
+          </defs>
+          <use href="#layer" y="84"/>
+          <use href="#layer" y="42"/>
+          <use href="#layer"/>
+          <path stroke-dasharray="2 4" d="M10 58v84m154-30v84M318 58v84"/>
+          <g fill="currentColor">
+            <circle cx="10" cy="58" r="3"/><circle cx="164" cy="112" r="4"/><circle cx="318" cy="58" r="3"/>
+          </g>
+        </svg>
       </div>
       <div class="directory">
         <a href="./demo/?page=proxy_pool"><strong>多端口代理池</strong>为每个节点分配独立端口 <svg aria-hidden="true" class="i-external"><use href="#external"/></svg></a>
@@ -412,9 +459,9 @@
           </div>
         </details>
         <details itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
-          <summary itemprop="name">双跳代理和多端口代理池有什么区别？</summary>
+          <summary itemprop="name">链式代理和多端口代理池有什么区别？</summary>
           <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-            <p itemprop="text">双跳把两个节点串在同一条连接上。代理池则给不同节点分配各自的本地端口，适合让多个浏览器配置同时使用不同出口。</p>
+            <p itemprop="text">链式代理让同一条连接依次经过入口节点和落地节点。代理池则给不同节点分配各自的本地端口，适合让多个浏览器配置同时使用不同出口。</p>
           </div>
         </details>
         <details itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">

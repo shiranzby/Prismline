@@ -66,7 +66,7 @@ function formatDelayPill(delay?: number | null): { text: string; cls: string } {
 
 const CHAINS_SECTION_DEFS = [
   { id: 'presets_header', label: '代理链视图与搜索栏' },
-  { id: 'builder_card', label: '双跳链式编排器' },
+  { id: 'builder_card', label: '链式编排器' },
   { id: 'chains_list', label: '代理链列表卡片' },
   { id: 'custom_nodes', label: '自建节点管理' }
 ]
@@ -524,7 +524,7 @@ export function ChainsPage() {
             <div>
               <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
                 <Link2 className="w-4 h-4 text-[var(--brand)]" />
-                <span>{editingId ? '编辑双跳链式代理' : '可视化双跳链式代理编排'}</span>
+                <span>{editingId ? '编辑链式代理' : '可视化链式代理编排'}</span>
               </h2>
               <p className="text-xs text-[var(--muted)] mt-0.5">
                 本地合成 dialer-proxy 节点并注入「链式代理」组，流量依次经过前置跳板与落地出口
@@ -773,7 +773,7 @@ export function ChainsPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {filteredCustomChains.length === 0 ? (
             <div className="sx-card p-8 text-center text-xs text-[var(--muted)] md:col-span-2">
-              暂无匹配的自建链式代理，可在上方编排前置入口与落地出口生成双跳节点
+              暂无匹配的自建链式代理，可在上方编排前置入口与落地出口生成链式节点
             </div>
           ) : (
             filteredCustomChains.map((c) => {

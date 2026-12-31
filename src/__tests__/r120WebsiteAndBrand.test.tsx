@@ -114,6 +114,11 @@ describe('Prismline website, product previews and distribution', () => {
       expect(page.querySelector(anchor.getAttribute('href')!)).toBeTruthy()
     }
     expect(html).not.toMatch(/WinDivert|三引擎|六层自愈|而非概念渲染图|无外层伪窗口包装|隔离端口采样/i)
+    expect(html).not.toContain('双跳')
+    expect(page.querySelectorAll('.process option[value="2"]')).toHaveLength(3)
+    for (const option of page.querySelectorAll('.process option[value="2"]')) {
+      expect(option.textContent).toBe('链式')
+    }
     expect(html).toContain('五层六项')
     expect(html).toContain('ghfast.top')
     expect(css).toContain('PingFang SC')
@@ -151,15 +156,16 @@ describe('Prismline website, product previews and distribution', () => {
     expect(existsSync(path.join(repoRoot, 'website', 'sitemap.xml'))).toBe(true)
   })
 
-  function openWebsite() {
+  function openWebsite(overrides = {}, canvas?: object) {
     const page = new DOMParser().parseFromString(readRepoFile('website/index.html'), 'text/html')
     const frame = document.createElement('iframe')
     document.body.append(frame)
     const site = frame.contentDocument!
     const script = readRepoFile('website/main.js')
     const offline = vi.fn().mockRejectedValue(new Error('offline'))
-    const events = { addEventListener: vi.fn(), innerHeight: 800 }
+    const events = { addEventListener: vi.fn(), innerHeight: 800, ...overrides }
     site.body.innerHTML = page.body.innerHTML
+    if (canvas) Object.defineProperty(site.querySelector('canvas')!, 'getContext', { value: () => canvas })
     new Function('fetch', 'window', 'document', script)(offline, events, site)
     return { site, frame }
   }
@@ -196,6 +202,40 @@ describe('Prismline website, product previews and distribution', () => {
       expect(site.activeElement).toBe(source)
       expect(site.querySelector('.bundle.unused')).toBeNull()
       expect(reset).toBeDisabled()
+    } finally {
+      frame.remove()
+    }
+  })
+
+  it('animates the strands without moving the junction and stops on pause', () => {
+    const canvas = {
+      clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
+      bezierCurveTo: vi.fn(), stroke: vi.fn(), setLineDash: vi.fn(), setTransform: vi.fn(), translate: vi.fn()
+    }
+    const schedule = vi.fn((_callback: FrameRequestCallback) => 1)
+    const cancel = vi.fn()
+    const { site, frame } = openWebsite({
+      CanvasRenderingContext2D: true,
+      devicePixelRatio: 1,
+      requestAnimationFrame: schedule,
+      cancelAnimationFrame: cancel
+    }, canvas)
+    try {
+      const motion = site.querySelector<HTMLButtonElement>('#motion')!
+      const spine = site.querySelector('#ribbons .aura')!
+      const initial = spine.getAttribute('d')!
+      const nextFrame = schedule.mock.calls.at(-1)![0]
+      nextFrame(performance.now() + 64)
+      expect(spine.getAttribute('d')).not.toBe(initial)
+      const origin = initial.match(/[\d.]+/g)!.slice(0, 2).map(Number)
+      expect(canvas.moveTo).toHaveBeenCalled()
+      expect(canvas.moveTo.mock.calls.every(([x, y]) => x === origin[0] && y === origin[1])).toBe(true)
+      motion.click()
+      expect(motion).toHaveAttribute('aria-label', '播放光路动画')
+      expect(cancel).toHaveBeenCalled()
+      schedule.mockClear()
+      motion.click()
+      expect(schedule).toHaveBeenCalledOnce()
     } finally {
       frame.remove()
     }

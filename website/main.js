@@ -66,45 +66,130 @@ function setupSpectrum() {
 
   surface.querySelector('#junction').removeAttribute('visibility')
 
-  // A straight fan clears the edge before the ribbons twist. Match the tangent at the join.
+  const compact = matchMedia('(max-width: 760px)')
+  const canvas = stage.querySelector('canvas')
+  const context = window.CanvasRenderingContext2D && canvas.getContext('2d')
+  const viewport = canvas.parentElement
+  const layer = {
+    x: Number(viewport.getAttribute('x')),
+    y: Number(viewport.getAttribute('y')),
+    width: Number(viewport.getAttribute('width')),
+    height: Number(viewport.getAttribute('height'))
+  }
+  const motion = stage.querySelector('#motion')
+  const hero = stage.closest('.hero')
+  let paused = reducedMotion.matches
+  let visible = true
+  let elapsed = 0
+  let lastTime = 0
+  let frame
+  let pointer = 0
+  let target = 0
+
+  // The straight fan and the first Bézier handle share a tangent at the prism edge.
   const bands = [
-    { hue: 327, turn: 60, rise: -44, control: 206, end: 8, spread: -214 },
-    { hue: 157, turn: 49, rise: 1, control: 140, end: 250, spread: 212 },
-    { hue: 218, turn: 63, rise: 46, control: 397, end: 328, spread: -210 }
+    { hue: 354, turn: 48, rise: -46, control: 205, end: -8, spread: -237, speed: 1.45 },
+    { hue: 152, turn: 54, rise: 1, control: 128, end: 248, spread: 205, speed: 1.12 },
+    { hue: 218, turn: 66, rise: 46, control: 397, end: 343, spread: -214, speed: 1.67 }
   ]
-  const bundles = bands.map(({ hue, turn, rise, control, end, spread }, index) => {
+  const bundles = bands.map((_, index) => {
     const group = shape(ribbons, 'g', { class: 'bundle route-' + index })
-    function ray(t) {
-      const bend = t * spread
-      const dy = rise + bend * .16
-      const y = control + bend * .87 + Math.sin(t * Math.PI * 2) * 28
-      const fan = [exit[0] + 92, exit[1] + dy]
-      const tangent = [fan[0] + 115, fan[1] + dy * 1.25]
-      const twist = [fan[0] + 203 + bend, y]
-      const tail = [1480, end - bend * .87]
-      return `M${exit} L${fan} C${tangent} ${twist} ${tail}`
-    }
-    shape(group, 'path', { d: ray(0), class: 'aura' })
-    const count = 64
-    for (let i = 0; i < count; i++) {
-      const t = i / (count - 1) - 0.5
-      const color = hue + (t + 0.5) * turn
-      shape(group, 'path', {
-        d: ray(t),
-        stroke: 'hsl(' + color + ' 100% ' + (i % 8 === 0 ? 83 : 63) + '%)',
-        'stroke-width': i % 9 === 0 ? 1.5 : 0.85,
-        opacity: 0.46 + 0.52 * Math.cos(t * Math.PI)
-      })
-    }
-    shape(group, 'path', { d: ray(0), class: 'packet', pathLength: 1 })
-    return group
+    const aura = shape(group, 'path', { class: 'aura' })
+    const packet = shape(group, 'path', { class: 'packet', pathLength: 1 })
+    if (!context) aura.classList.add('fallback')
+    return { group, aura, packet, intensity: 1, target: 1 }
   })
+
+  // Only the far end of each strand can move. SVG glows and canvas share the same spine.
+  function strand(band, t, phase) {
+    const bend = t * band.spread
+    const dy = band.rise + bend * .16
+    const wave = Math.sin(7 * t - phase)
+    const twist = band.control + bend * .87 + 48 * wave + 21 * Math.sin(phase * .73 + t * 12)
+    const tail = band.end - bend * .87 + 51 * Math.sin(phase - 4 * t) + pointer * 74
+    return [
+      exit[0] + 92, exit[1] + dy,
+      exit[0] + 207, exit[1] + dy * 2.25,
+      exit[0] + 303 + bend + 32 * wave, twist + pointer * 130,
+      1480, tail
+    ]
+  }
+
+  function drawSpectrum() {
+    const light = root.dataset.theme === 'light'
+    const count = compact.matches ? 32 : 64
+    if (context) context.clearRect(layer.x, layer.y, layer.width, layer.height)
+    bands.forEach((band, index) => {
+      const bundle = bundles[index]
+      const phase = elapsed * band.speed + index * 2.09
+      const [x, y, ...curve] = strand(band, 0, phase)
+      const spine = `M${exit} L${x} ${y} C${curve}`
+      bundle.aura.setAttribute('d', spine)
+      bundle.packet.setAttribute('d', spine)
+      if (!context) return
+      bundle.intensity += (bundle.target - bundle.intensity) * .12
+      if (bundle.intensity < .01) return
+      for (let i = 0; i < count; i++) {
+        const t = i / (count - 1) - .5
+        const [fanX, fanY, ...points] = strand(band, t, phase)
+        const shimmer = Math.pow(Math.max(0, Math.sin(7 * t - elapsed * 2.1 + index)), 5)
+        const hue = band.hue + (t + .5) * band.turn
+        const level = light ? 44 - 10 * shimmer : 60 + 26 * shimmer
+        context.beginPath()
+        context.moveTo(...exit)
+        context.lineTo(fanX, fanY)
+        context.bezierCurveTo(...points)
+        context.globalAlpha = Math.min(1, bundle.intensity * (.36 + .54 * Math.cos(t * Math.PI)))
+        context.strokeStyle = `hsl(${hue} 100% ${level}%)`
+        context.lineWidth = (compact.matches ? 1.7 : .92) + shimmer * .65
+        context.stroke()
+        if (i % 9 === 3) {
+          context.lineWidth = 2.2
+          context.strokeStyle = light ? `hsl(${hue} 100% 26%)` : '#fff'
+          // Paired pulses distinguish the two legs of a chain.
+          context.setLineDash(index === 2 ? [8, 8, 8, 706] : [10, 720])
+          context.lineDashOffset = -((elapsed * (188 + i) + i * 47 + index * 169) % 730)
+          context.stroke()
+          context.setLineDash([])
+        }
+      }
+    })
+  }
+
+  function tick(now) {
+    const delta = now - lastTime
+    if (delta >= (compact.matches ? 32 : 16)) {
+      elapsed += Math.min(delta, 64) / 1000
+      lastTime = now
+      pointer += (target - pointer) * .09
+      drawSpectrum()
+    }
+    frame = window.requestAnimationFrame(tick)
+  }
+
+  function updatePlayback() {
+    const running = !paused && visible && !document.hidden
+    hero.classList.toggle('playing', running)
+    motion.setAttribute('aria-label', paused ? '播放光路动画' : '暂停光路动画')
+    motion.classList.toggle('paused', paused)
+    if (frame) window.cancelAnimationFrame(frame)
+    if (!running) {
+      stopPackets()
+      for (const bundle of bundles) bundle.intensity = bundle.target
+      drawSpectrum()
+    }
+    if (running && context) {
+      lastTime = performance.now()
+      frame = window.requestAnimationFrame(tick)
+    }
+  }
 
   const sockets = selectors.map((_, index) => ({ x: 342, y: 218 + (index - 1) * 88, radius: 34 }))
   const inputs = selectors.map((select, index) => {
     select.disabled = false
     const group = shape(feeds, 'g', {})
     shape(group, 'path', { stroke: 'currentColor', 'stroke-width': 2, opacity: .84 })
+    shape(group, 'path', { class: 'pulse', pathLength: 1 })
     shape(group, 'path', { class: 'packet', pathLength: 1 })
     const { x, y, radius } = sockets[index]
     const anchor = shape(group, 'g', {
@@ -119,13 +204,21 @@ function setupSpectrum() {
     return group
   })
 
-  const compact = matchMedia('(max-width: 760px)')
   const patch = stage.querySelector('.patch')
   patch.hidden = false
   surface.querySelector('#static-light').remove()
 
   // Map the actual socket positions back into the SVG, including after a breakpoint change.
   function alignFeeds() {
+    if (context) {
+      const scale = surface.getBoundingClientRect().width / 1440
+      const density = Math.min(2, scale * window.devicePixelRatio)
+      canvas.width = Math.round(layer.width * density)
+      canvas.height = Math.round(layer.height * density)
+      context.setTransform(canvas.width / layer.width, 0, 0, canvas.height / layer.height, 0, 0)
+      context.translate(-layer.x, -layer.y)
+    }
+    drawSpectrum()
     const inverse = surface.getScreenCTM?.()?.inverse()
     const stacked = compact.matches
     inputs.forEach((group, index) => {
@@ -157,11 +250,35 @@ function setupSpectrum() {
       for (const animation of packet.getAnimations?.() || []) animation.cancel()
     }
   }
-  reducedMotion.addEventListener('change', stopPackets)
+  motion.hidden = false
+  motion.addEventListener('click', () => {
+    paused = !paused
+    updatePlayback()
+  })
+  reducedMotion.addEventListener('change', () => {
+    paused = reducedMotion.matches
+    updatePlayback()
+  })
+  document.addEventListener('visibilitychange', updatePlayback)
+  document.querySelector('#theme').addEventListener('click', drawSpectrum)
+  if (window.IntersectionObserver) {
+    new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting
+      updatePlayback()
+    }).observe(surface)
+  }
+  stage.addEventListener('pointermove', event => {
+    if (paused || compact.matches || event.pointerType === 'touch') return
+    const bounds = stage.getBoundingClientRect()
+    const weight = Math.max(0, (event.clientX / bounds.width - .55) / .45)
+    target = weight * ((event.clientY - bounds.top) / bounds.height - .5) * 2
+  })
+  stage.addEventListener('pointerleave', () => { target = 0 })
+  updatePlayback()
 
   function illuminate(active, route) {
     stopPackets()
-    if (reducedMotion.matches || !core.animate) return
+    if (!hero.classList.contains('playing') || !core.animate) return
     function send(path, delay, duration) {
       path.animate([{ strokeDashoffset: .08 }, { strokeDashoffset: -1 }], { duration, delay })
     }
@@ -170,7 +287,7 @@ function setupSpectrum() {
     }
     send(core, 360, 330)
     for (const [i, bundle] of bundles.entries()) {
-      if (route === undefined || route === i) send(bundle.querySelector('.packet'), 660, 750)
+      if (route === undefined || route === i) send(bundle.packet, 660, 750)
     }
   }
 
@@ -183,8 +300,12 @@ function setupSpectrum() {
       selectors[index].parentElement.classList.toggle('lit', active === index)
     })
     bundles.forEach((bundle, route) => {
-      bundle.classList.toggle('unused', !modes.includes(route))
-      bundle.classList.toggle('lit', modes[active] === route)
+      const used = modes.includes(route)
+      const lit = modes[active] === route
+      bundle.group.classList.toggle('unused', !used)
+      bundle.group.classList.toggle('lit', lit)
+      bundle.target = used ? (lit ? 1.32 : 1) : 0
+      if (!hero.classList.contains('playing')) bundle.intensity = bundle.target
     })
     const route = modes[active]
     demo.href = route === 2 ? './demo/?page=chains' : './demo/?page=apps'
@@ -197,8 +318,9 @@ function setupSpectrum() {
       const name = selectors[active].previousElementSibling.textContent
       log.textContent = name + ' → ' + legend[route]
       outlet.dataset.route = route
-      outlet.textContent = route === 2 ? '入口 → 落地' : legend[route]
+      outlet.textContent = route === 2 ? '链式 · 入口 → 落地' : legend[route]
     }
+    drawSpectrum()
     illuminate(active, route)
   }
 
@@ -323,9 +445,9 @@ function setupGallery() {
       select(index)
       if (!reducedMotion.matches && link.animate) {
         link.animate([
-          { opacity: 0.6, transform: 'translateX(' + direction * 14 + 'px)' },
-          { opacity: 1, transform: 'translateX(0)' }
-        ], { duration: 270, easing: 'ease-out' })
+          { opacity: .48, transform: `perspective(1100px) translateX(${direction * 22}px) rotateY(${direction * 5}deg) scale(.975)` },
+          { opacity: 1, transform: 'none' }
+        ], { duration: 420, easing: 'cubic-bezier(.2,.7,.25,1)' })
       }
     })
     tab.addEventListener('keydown', event => {

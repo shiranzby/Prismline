@@ -277,7 +277,7 @@ export function buildDemoSeed(
       landingNode: '🇺🇸 西雅图住宅 02',
       dialerProxy: '🇯🇵 东京高速 01',
       enabled: true,
-      note: 'AI 与流媒体稳定出口双跳链路'
+      note: 'AI 与流媒体专用链式代理'
     }
   ]
 
