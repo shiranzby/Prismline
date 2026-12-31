@@ -34,34 +34,184 @@ function setupTheme() {
   })
 }
 
-// The full stop is the source of the incident ray. Recalculate after font or layout changes.
-function setupBeam() {
-  const hero = document.querySelector('.hero')
-  const dot = hero.querySelector('h1 span')
-  const prism = hero.querySelector('.optics')
-  const beam = hero.querySelector('.beam')
+// Optical diagram in one 1440 × 440 space. The beam crosses the full depth of the crystal.
+function setupSpectrum() {
+  const stage = document.querySelector('.instrument')
+  const surface = stage.querySelector('.spectrum')
+  const feeds = surface.querySelector('#feeds')
+  const ribbons = surface.querySelector('#ribbons')
+  const selectors = Array.from(stage.querySelectorAll('select'))
+  const reset = stage.querySelector('#reset-routes')
+  const log = document.querySelector('#route-log')
+  const legend = ['代理节点', '本地直连', '入口节点 → 落地节点']
+  const demo = document.querySelector('.actions .secondary')
+  const outlet = stage.querySelector('.outlet')
+  // Intersect the left edge of #facet and the outer edge of #side at the beam heights.
+  const entry = [700 - 190 * (218 - 40) / 314, 218]
+  const exit = [748 + 182 * (208 - 51) / 278, 208]
+  const svgNS = 'http://www.w3.org/2000/svg'
 
-  function align() {
-    const bounds = hero.getBoundingClientRect()
-    const start = dot.getBoundingClientRect()
-    const image = prism.getBoundingClientRect()
-    const x = start.left + start.width / 2
-    const y = start.top + start.height / 2
-    const dx = image.left + image.width * 0.16 - x
-    const rayHeight = root.dataset.theme === 'dark' ? 0.498 : 0.492
-    const dy = image.top + image.height * rayHeight - y
-    beam.style.setProperty('--origin-x', x - bounds.left + 'px')
-    beam.style.setProperty('--origin-y', y - bounds.top - 1 + 'px')
-    beam.style.setProperty('--distance', Math.hypot(dx, dy) + 'px')
-    beam.style.setProperty('--angle', Math.atan2(dy, dx) + 'rad')
+  function shape(parent, type, attributes) {
+    const element = document.createElementNS(svgNS, type)
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value)
+    parent.append(element)
+    return element
   }
 
-  const observer = new ResizeObserver(align)
-  observer.observe(hero)
-  observer.observe(hero.querySelector('.intro'))
-  observer.observe(dot)
-  prism.querySelector('img').addEventListener('load', align)
-  document.fonts?.ready?.then(align)
+  for (const path of surface.querySelectorAll('#junction path')) {
+    path.setAttribute('d', 'M' + entry + ' L' + exit)
+  }
+  surface.querySelector('.entry').setAttribute('transform', 'translate(' + entry + ')')
+  surface.querySelector('.exit').setAttribute('transform', 'translate(' + exit + ')')
+
+  surface.querySelector('#junction').removeAttribute('visibility')
+
+  // A straight fan clears the edge before the ribbons twist. Match the tangent at the join.
+  const bands = [
+    { hue: 327, turn: 60, rise: -44, control: 206, end: 8, spread: -214 },
+    { hue: 157, turn: 49, rise: 1, control: 140, end: 250, spread: 212 },
+    { hue: 218, turn: 63, rise: 46, control: 397, end: 328, spread: -210 }
+  ]
+  const bundles = bands.map(({ hue, turn, rise, control, end, spread }, index) => {
+    const group = shape(ribbons, 'g', { class: 'bundle route-' + index })
+    function ray(t) {
+      const bend = t * spread
+      const dy = rise + bend * .16
+      const y = control + bend * .87 + Math.sin(t * Math.PI * 2) * 28
+      const fan = [exit[0] + 92, exit[1] + dy]
+      const tangent = [fan[0] + 115, fan[1] + dy * 1.25]
+      const twist = [fan[0] + 203 + bend, y]
+      const tail = [1480, end - bend * .87]
+      return `M${exit} L${fan} C${tangent} ${twist} ${tail}`
+    }
+    shape(group, 'path', { d: ray(0), class: 'aura' })
+    const count = 64
+    for (let i = 0; i < count; i++) {
+      const t = i / (count - 1) - 0.5
+      const color = hue + (t + 0.5) * turn
+      shape(group, 'path', {
+        d: ray(t),
+        stroke: 'hsl(' + color + ' 100% ' + (i % 8 === 0 ? 83 : 63) + '%)',
+        'stroke-width': i % 9 === 0 ? 1.5 : 0.85,
+        opacity: 0.46 + 0.52 * Math.cos(t * Math.PI)
+      })
+    }
+    shape(group, 'path', { d: ray(0), class: 'packet', pathLength: 1 })
+    return group
+  })
+
+  const sockets = selectors.map((_, index) => ({ x: 342, y: 218 + (index - 1) * 88, radius: 34 }))
+  const inputs = selectors.map((select, index) => {
+    select.disabled = false
+    const group = shape(feeds, 'g', {})
+    shape(group, 'path', { stroke: 'currentColor', 'stroke-width': 2, opacity: .84 })
+    shape(group, 'path', { class: 'packet', pathLength: 1 })
+    const { x, y, radius } = sockets[index]
+    const anchor = shape(group, 'g', {
+      class: 'socket',
+      transform: `translate(${x} ${y})`
+    })
+    shape(anchor, 'circle', { r: radius, stroke: 'currentColor' })
+    shape(anchor, 'use', {
+      href: select.parentElement.querySelector('use').getAttribute('href'),
+      x: -22, y: -22, width: 44, height: 44
+    })
+    return group
+  })
+
+  const compact = matchMedia('(max-width: 760px)')
+  const patch = stage.querySelector('.patch')
+  patch.hidden = false
+  surface.querySelector('#static-light').remove()
+
+  // Map the actual socket positions back into the SVG, including after a breakpoint change.
+  function alignFeeds() {
+    const inverse = surface.getScreenCTM?.()?.inverse()
+    const stacked = compact.matches
+    inputs.forEach((group, index) => {
+      let x = sockets[index].x + sockets[index].radius
+      let y = sockets[index].y
+      if (!stacked && inverse) {
+        const rect = selectors[index].parentElement.getBoundingClientRect()
+        const socket = new DOMPoint(rect.right, rect.top + rect.height / 2).matrixTransform(inverse)
+        x = socket.x
+        y = socket.y
+      }
+      const span = entry[0] - x
+      const line = `M${x} ${y} C${x + span * .48} ${y} ${entry[0] - span * .42} ${entry[1]} ${entry}`
+      for (const path of group.querySelectorAll('path')) path.setAttribute('d', line)
+    })
+  }
+  alignFeeds()
+  if (window.ResizeObserver) {
+    const observer = new ResizeObserver(alignFeeds)
+    observer.observe(surface)
+    observer.observe(patch)
+  } else {
+    window.addEventListener('resize', alignFeeds)
+  }
+
+  const core = surface.querySelector('#junction .packet')
+  function stopPackets() {
+    for (const packet of surface.querySelectorAll('.packet')) {
+      for (const animation of packet.getAnimations?.() || []) animation.cancel()
+    }
+  }
+  reducedMotion.addEventListener('change', stopPackets)
+
+  function illuminate(active, route) {
+    stopPackets()
+    if (reducedMotion.matches || !core.animate) return
+    function send(path, delay, duration) {
+      path.animate([{ strokeDashoffset: .08 }, { strokeDashoffset: -1 }], { duration, delay })
+    }
+    for (const [i, input] of inputs.entries()) {
+      if (active === undefined || active === i) send(input.querySelector('.packet'), 0, 390)
+    }
+    send(core, 360, 330)
+    for (const [i, bundle] of bundles.entries()) {
+      if (route === undefined || route === i) send(bundle.querySelector('.packet'), 660, 750)
+    }
+  }
+
+  function render(active) {
+    const modes = selectors.map(select => Number(select.value))
+    modes.forEach((route, index) => {
+      selectors[index].parentElement.dataset.route = route
+      inputs[index].setAttribute('class', 'route-' + route)
+      inputs[index].classList.toggle('lit', active === index)
+      selectors[index].parentElement.classList.toggle('lit', active === index)
+    })
+    bundles.forEach((bundle, route) => {
+      bundle.classList.toggle('unused', !modes.includes(route))
+      bundle.classList.toggle('lit', modes[active] === route)
+    })
+    const route = modes[active]
+    demo.href = route === 2 ? './demo/?page=chains' : './demo/?page=apps'
+    demo.querySelector('span').textContent = route === 2 ? '体验链式代理' : '体验应用分流'
+    outlet.hidden = active === undefined
+    reset.disabled = modes.every((mode, i) => i === mode)
+    if (active === undefined) {
+      log.textContent = '切换出口，查看模拟路径'
+    } else {
+      const name = selectors[active].previousElementSibling.textContent
+      log.textContent = name + ' → ' + legend[route]
+      outlet.dataset.route = route
+      outlet.textContent = route === 2 ? '入口 → 落地' : legend[route]
+    }
+    illuminate(active, route)
+  }
+
+  selectors.forEach((select, index) => {
+    select.addEventListener('change', () => render(index))
+  })
+  reset.hidden = false
+  reset.addEventListener('click', () => {
+    selectors.forEach((select, i) => { select.selectedIndex = i })
+    selectors[0].focus()
+    render()
+  })
+  render()
 }
 
 function setupNavigation() {
@@ -98,7 +248,7 @@ function setupNavigation() {
 
   let current
   function highlight() {
-    const marker = header.offsetHeight + window.innerHeight * 0.2
+    const marker = Math.round(header.offsetHeight + window.innerHeight * .2) + 1
     const index = sections.findLastIndex(section => section.getBoundingClientRect().top <= marker)
     const target = links[Math.max(0, index)]
     if (current === target) return
@@ -106,9 +256,20 @@ function setupNavigation() {
     target.setAttribute('aria-current', 'location')
     current = target
   }
-  window.addEventListener('scroll', highlight, { passive: true })
-  window.addEventListener('resize', highlight)
-  highlight()
+  let observer
+  function watchSections() {
+    if (window.IntersectionObserver) {
+      observer?.disconnect()
+      const top = Math.round(header.offsetHeight + window.innerHeight * .2)
+      const bottom = Math.max(0, window.innerHeight - top - 2)
+      observer = new IntersectionObserver(highlight, { rootMargin: '-' + top + 'px 0px -' + bottom + 'px 0px' })
+      for (const section of sections) observer.observe(section)
+    }
+    highlight()
+  }
+  if (!window.IntersectionObserver) window.addEventListener('scroll', highlight, { passive: true })
+  window.addEventListener('resize', watchSections)
+  watchSections()
 }
 
 function setupGallery() {
@@ -140,7 +301,14 @@ function setupGallery() {
     if (!viewer.open) viewer.showModal()
   }
 
+  const vertical = matchMedia('(min-width: 1051px)')
+  const compact = matchMedia('(max-width: 760px)')
+  function orientation() {
+    list.setAttribute('aria-orientation', vertical.matches ? 'vertical' : 'horizontal')
+  }
   list.setAttribute('role', 'tablist')
+  vertical.addEventListener('change', orientation)
+  orientation()
   tabs.forEach((tab, index) => {
     const panel = panels[index]
     const link = panel.querySelector('.screen')
@@ -166,7 +334,10 @@ function setupGallery() {
         tab.click()
         return
       }
+      const step = compact.matches ? 2 : 1
       const target = {
+        ArrowUp: (index + tabs.length - step) % tabs.length,
+        ArrowDown: (index + step) % tabs.length,
         ArrowLeft: (index + tabs.length - 1) % tabs.length,
         ArrowRight: (index + 1) % tabs.length,
         Home: 0,
@@ -197,6 +368,7 @@ function setupGallery() {
   viewer.querySelector('#next').addEventListener('click', () => preview(selected + 1))
   viewer.querySelector('#dismiss').addEventListener('click', () => viewer.close())
   viewer.addEventListener('keydown', event => {
+    if (event.target.closest('.zoom')) return
     if (event.key === 'ArrowLeft') preview(selected - 1)
     if (event.key === 'ArrowRight') preview(selected + 1)
     if (event.key === 'Home') preview(0)
@@ -285,4 +457,4 @@ setupTheme()
 setupNavigation()
 setupGallery()
 setupDownloads()
-setupBeam()
+setupSpectrum()

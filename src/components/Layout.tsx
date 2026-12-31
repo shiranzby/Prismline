@@ -1009,9 +1009,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 ← 返回官网
               </a>
               <a
-                href="https://github.com/shiranzby/Prismline/releases/latest"
-                target="_blank"
-                rel="noopener noreferrer"
+                href="../#download"
                 className="px-2 py-0.5 rounded-md bg-[var(--brand)] text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] transition-colors no-underline font-medium"
               >
                 下载 Windows 版

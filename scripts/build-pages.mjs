@@ -17,7 +17,7 @@ console.log(`[build-pages] cleaning ${distPages}`)
 rmSync(distPages, { recursive: true, force: true })
 mkdirSync(distPages, { recursive: true })
 
-// 1. Copy official landing site assets (uses fast native OS font stack; zero 8.3MB landing font payload)
+// 1. Copy official landing site assets
 cpSync(websiteDir, distPages, {
   recursive: true,
   filter: source => source !== path.join(websiteDir, 'assets', 'icons')
@@ -83,8 +83,8 @@ const requiredPaths = [
   path.join(distPages, 'assets', 'og-cover.png'),
   path.join(distPages, '.nojekyll'),
   path.join(demoOutDir, 'index.html'),
-  path.join(distPages, 'assets', 'prism-dark.webp'),
-  path.join(distPages, 'assets', 'prism-light.webp'),
+  path.join(distPages, 'assets', 'instrument-sans.woff2'),
+  path.join(distPages, 'assets', 'instrument-sans-OFL.txt'),
   ...['dashboard', 'apps', 'chains', 'mesh'].flatMap((name) => [
     path.join(distPages, 'assets', 'screens', `screen-${name}.webp`),
     path.join(distPages, 'assets', 'screens', `screen-${name}-light.webp`)

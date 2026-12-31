@@ -69,10 +69,12 @@ describe('Prismline website, product previews and distribution', () => {
     expect(missing).toEqual([])
   })
 
-  it('ships matching light and dark artwork, four console views and an OG cover', () => {
+  it('ships the display font and license, four themed console views and an OG cover', () => {
     const html = readRepoFile('website/index.html')
     const page = new DOMParser().parseFromString(html, 'text/html')
-    const assets = ['prism-light', 'prism-dark']
+    expect(readFileSync(path.join(repoRoot, 'website/assets/instrument-sans.woff2')).toString('ascii', 0, 4)).toBe('wOF2')
+    expect(readRepoFile('website/assets/instrument-sans-OFL.txt')).toContain('SIL OPEN FONT LICENSE')
+    const assets: string[] = []
     for (const name of ['dashboard', 'apps', 'chains', 'mesh']) {
       assets.push('screens/screen-' + name, 'screens/screen-' + name + '-light')
     }
@@ -99,7 +101,8 @@ describe('Prismline website, product previews and distribution', () => {
     const page = new DOMParser().parseFromString(html, 'text/html')
     const app = readRepoFile('src/App.tsx')
     const links = page.querySelectorAll('a[href^="./demo/?page="]')
-    expect(links).toHaveLength(10)
+    expect(links).toHaveLength(11)
+    expect(new Set([...links].map(link => link.getAttribute('href'))).size).toBe(10)
     for (const link of links) {
       const key = link.getAttribute('href')!.split('=')[1]
       expect(app).toContain("page === '" + key + "'")
@@ -148,7 +151,7 @@ describe('Prismline website, product previews and distribution', () => {
     expect(existsSync(path.join(repoRoot, 'website', 'sitemap.xml'))).toBe(true)
   })
 
-  it('switches previews by keyboard and ties each checksum command to the chosen package', async () => {
+  function openWebsite() {
     const page = new DOMParser().parseFromString(readRepoFile('website/index.html'), 'text/html')
     const frame = document.createElement('iframe')
     document.body.append(frame)
@@ -156,9 +159,51 @@ describe('Prismline website, product previews and distribution', () => {
     const script = readRepoFile('website/main.js')
     const offline = vi.fn().mockRejectedValue(new Error('offline'))
     const events = { addEventListener: vi.fn(), innerHeight: 800 }
+    site.body.innerHTML = page.body.innerHTML
+    new Function('fetch', 'window', 'document', script)(offline, events, site)
+    return { site, frame }
+  }
+
+  it('joins every light path at the prism faces and responds to simulated route changes', () => {
+    const { site, frame } = openWebsite()
     try {
-      site.body.innerHTML = page.body.innerHTML
-      new Function('fetch', 'window', 'document', script)(offline, events, site)
+      const coords = (path: Element) => path.getAttribute('d')!.match(/-?[\d.]+/g)!.map(Number)
+      const [top, tip, left, base] = coords(site.querySelector('#facet')!)
+      const [, , backX, backY, rightX, rightY] = coords(site.querySelector('#side')!)
+      const junction = coords(site.querySelector('#junction path')!)
+      const [x1, y1, x2, y2] = junction
+      expect(x1).toBeCloseTo(top + (left - top) * (y1 - tip) / (base - tip))
+      expect(x2).toBeCloseTo(backX + (rightX - backX) * (y2 - backY) / (rightY - backY))
+      const feeds = site.querySelectorAll('#feeds path')
+      expect(feeds.length).toBeGreaterThanOrEqual(3)
+      for (const path of feeds) expect(coords(path).slice(-2)).toEqual([x1, y1])
+      const rays = site.querySelectorAll('#ribbons path')
+      expect(rays.length).toBeGreaterThanOrEqual(3)
+      for (const path of rays) expect(coords(path).slice(0, 2)).toEqual([x2, y2])
+
+      const source = site.querySelector<HTMLSelectElement>('.process select')!
+      source.value = '1'
+      source.dispatchEvent(new Event('change'))
+      expect(site.querySelector('.bundle.route-0')).toHaveClass('unused')
+      expect(site.querySelector('#route-log')).toHaveTextContent('Chrome → 本地直连')
+      source.value = '2'
+      source.dispatchEvent(new Event('change'))
+      expect(site.querySelector('.actions .secondary')).toHaveAttribute('href', './demo/?page=chains')
+      const reset = site.querySelector<HTMLButtonElement>('#reset-routes')!
+      reset.click()
+      expect(source.value).toBe('0')
+      expect(site.querySelector('.actions .secondary')).toHaveAttribute('href', './demo/?page=apps')
+      expect(site.activeElement).toBe(source)
+      expect(site.querySelector('.bundle.unused')).toBeNull()
+      expect(reset).toBeDisabled()
+    } finally {
+      frame.remove()
+    }
+  })
+
+  it('switches previews by keyboard and ties each checksum command to the chosen package', async () => {
+    const { site, frame } = openWebsite()
+    try {
       const tabs = site.querySelectorAll<HTMLAnchorElement>('[role="tab"]')
       expect(tabs).toHaveLength(4)
       tabs[0].focus()
