@@ -161,28 +161,14 @@ svg {
   background: var(--glass-pill-bg);
   border-radius: 999px;
 }
-html.lg-svg-ready .liquid-card::after,
-html.lg-svg-ready .liquid-pill::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  z-index: 0;
-  backdrop-filter: url(#liquid-glass-card) blur(10px) saturate(185%);
-  -webkit-backdrop-filter: url(#liquid-glass-card) blur(10px) saturate(185%);
-  opacity: .55;
-  mask-image: linear-gradient(#000, #000), linear-gradient(#000, #000);
-  mask-size: 100% 100%, calc(100% - 28px) calc(100% - 28px);
-  mask-position: center, center;
-  mask-repeat: no-repeat;
-  mask-composite: exclude;
-  -webkit-mask-composite: xor;
+html.lg-svg-ready header .masthead,
+html.lg-svg-ready #page-rail {
+  backdrop-filter: url(#liquid-glass-pill) blur(10px) saturate(175%);
+  -webkit-backdrop-filter: url(#liquid-glass-pill) blur(10px) saturate(175%);
 }
-html.lg-svg-ready .liquid-pill::after {
-  backdrop-filter: url(#liquid-glass-pill) blur(8px) saturate(180%);
-  -webkit-backdrop-filter: url(#liquid-glass-pill) blur(8px) saturate(180%);
-  mask-size: 100% 100%, calc(100% - 14px) calc(100% - 14px);
+html.lg-svg-ready #tool-optics {
+  backdrop-filter: url(#liquid-glass-card) blur(12px) saturate(165%);
+  -webkit-backdrop-filter: url(#liquid-glass-card) blur(12px) saturate(165%);
 }
 .liquid-card::before,
 .liquid-pill::before {
@@ -438,19 +424,24 @@ h2 {
 .text-link svg, .directory svg { transition: transform .22s var(--ease); }
 .text-link:hover svg, .directory a:hover svg { transform: translate(2px, -2px); }
 
-/* Stage page layout & full-screen paging */
+/* Stage page layout & PPT crossfade slide shell */
 .stage-page {
   position: relative;
   overflow: clip;
-  contain: layout paint;
   border-bottom: 1px solid var(--rule);
+}
+.stage-page:last-of-type { border-bottom: 0; }
+.stage-slide {
+  position: relative;
+  width: 100%;
+  overflow: clip;
   background:
     radial-gradient(ellipse 68% 52% at 18% 28%, rgba(29, 78, 216, .2), transparent 68%),
     radial-gradient(ellipse 56% 48% at 84% 76%, rgba(14, 165, 233, .16), transparent 70%),
     radial-gradient(ellipse 42% 38% at 54% 52%, rgba(45, 212, 191, .08), transparent 68%),
     var(--paper);
 }
-.stage-page:not(.hero)::before {
+.stage-page:not(.hero) .stage-slide::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -463,30 +454,28 @@ h2 {
   background-size: 64px 64px, 64px 64px, 100% 100%;
   mask-image: radial-gradient(ellipse 88% 76% at 52% 54%, #000, transparent 92%);
 }
-:root[data-theme="light"] .stage-page {
+:root[data-theme="light"] .stage-slide {
   background:
     radial-gradient(ellipse 68% 52% at 16% 36%, rgba(56, 189, 248, .24), transparent 68%),
     radial-gradient(ellipse 56% 48% at 84% 78%, rgba(99, 102, 241, .16), transparent 70%),
     radial-gradient(ellipse 44% 38% at 50% 60%, rgba(45, 212, 191, .12), transparent 68%),
     var(--paper);
 }
-:root[data-theme="light"] .stage-page:not(.hero)::before {
+:root[data-theme="light"] .stage-page:not(.hero) .stage-slide::before {
   background-image:
     linear-gradient(rgba(37, 99, 235, .052) 1px, transparent 1px),
     linear-gradient(90deg, rgba(37, 99, 235, .052) 1px, transparent 1px),
     linear-gradient(125deg, transparent 22%, rgba(56, 189, 248, .12) 48%, rgba(99, 102, 241, .09) 58%, transparent 78%);
 }
-.stage-page:last-of-type { border-bottom: 0; }
 .stage-inner {
   position: relative;
   z-index: 1;
   width: min(100% - var(--gutter) * 2, 1340px);
   margin-inline: auto;
-  transition: transform .65s var(--ease), opacity .55s var(--ease);
 }
 
 /* PAGE 01: HERO */
-.hero {
+.hero .stage-slide {
   isolation: isolate;
   padding-top: var(--header-safe);
   display: grid;
@@ -496,7 +485,7 @@ h2 {
     radial-gradient(ellipse 50% 40% at 84% 20%, rgba(14, 165, 233, .16), transparent 66%),
     var(--paper);
 }
-:root[data-theme="light"] .hero {
+:root[data-theme="light"] .hero .stage-slide {
   background:
     radial-gradient(ellipse 72% 58% at 50% 58%, rgba(56, 189, 248, .26), transparent 70%),
     radial-gradient(ellipse 46% 36% at 50% 82%, rgba(99, 102, 241, .12), transparent 66%),
@@ -790,7 +779,7 @@ h1 {
 }
 .process.is-open { z-index: 30; }
 .patch.has-open .process:not(.is-open) { opacity: .62; }
-.process > svg { width: 20px; height: 20px; stroke: none; }
+.process > svg { width: 22px; height: 22px; stroke: none; border-radius: 5px; }
 .process-name { white-space: nowrap; }
 .process-port {
   position: absolute;
@@ -1150,13 +1139,16 @@ html:not(.js-ready) .console-sim { display: none; }
 .app-glyph {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
   display: grid;
   place-items: center;
-  font: 700 11px/1 var(--mono);
-  color: var(--accent);
-  background: var(--accent-soft);
-  border: 1px solid rgba(56, 189, 248, .28);
+  flex: none;
+}
+.app-brand-icon {
+  width: 28px;
+  height: 28px;
+  display: block;
+  stroke: none;
+  border-radius: 6px;
 }
 .sim-app-meta strong { display: block; font-size: 13px; font-weight: 600; }
 .sim-app-meta small { display: block; font: 500 11px/1.3 var(--mono); color: var(--quiet); }
@@ -1785,25 +1777,49 @@ code { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; lin
 .links a { line-height: 30px; transition: color .18s; }
 .links a:hover { color: var(--accent); }
 
-/* DESKTOP FULL-VIEWPORT PAGINATION (100% ZOOM ONE SCREEN PER PAGE) */
+/* DESKTOP PPT / KEYNOTE CROSSFADE PAGING (60/120fps pure GPU opacity + transform) */
 @media (min-width: 1025px) and (min-height: 700px) {
-  html.js-ready {
+  html.ppt-deck {
     scroll-snap-type: y mandatory;
     scroll-padding-top: 0;
   }
-  html.js-ready .stage-page {
-    height: 100dvh;
-    min-height: 100dvh;
+  html.ppt-deck .stage-page {
+    height: 320px;
+    min-height: 320px;
     scroll-snap-align: start;
     scroll-snap-stop: always;
-    padding-top: var(--header-safe);
+    position: relative;
+    background: none;
+    border-bottom: 0;
+    overflow: visible;
+    contain: none;
+    padding: 0;
+    pointer-events: none;
   }
-  html.js-ready .stage-page:not(.hero) {
+  html.ppt-deck .stage-page:last-of-type {
+    height: 100dvh;
+    min-height: 100dvh;
+  }
+  html.ppt-deck .stage-slide {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100dvh;
+    padding-top: var(--header-safe);
+    overflow: clip;
+    contain: layout style paint;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    z-index: 1;
+    will-change: opacity, transform;
+  }
+  html.ppt-deck .stage-page:not(.hero) .stage-slide {
     display: flex;
     flex-direction: column;
     justify-content: center;
   }
-  html.js-ready .stage-page.help {
+  html.ppt-deck .stage-page.help .stage-slide {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
@@ -1812,31 +1828,46 @@ code { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; lin
     padding-bottom: 0;
     gap: 10px;
   }
-  html.js-ready .stage-page.help .faq-layout {
+  html.ppt-deck .stage-page.help .faq-layout {
     min-height: 0;
     align-items: center;
   }
-  html.js-ready .stage-page.help .faq-scroll {
+  html.ppt-deck .stage-page.help .faq-scroll {
     max-height: calc(100dvh - 205px);
   }
-  html.js-ready .stage-page.help .site-footer {
+  html.ppt-deck .stage-page.help .site-footer {
     margin-top: 0;
     padding-block: 14px 16px;
   }
-  html.js-ready .stage-page:not(.hero) .stage-inner {
-    opacity: .68;
-    transform: translateY(16px) scale(.985);
+  html.ppt-deck .stage-page.is-before .stage-slide {
+    transform: translate3d(0, -26px, 0) scale(.968);
   }
-  html.js-ready .stage-page.is-active .stage-inner {
+  html.ppt-deck .stage-page.is-after .stage-slide {
+    transform: translate3d(0, 30px, 0) scale(.984);
+  }
+  html.ppt-deck .stage-page.is-leaving .stage-slide {
+    z-index: 2;
+    visibility: visible;
+    pointer-events: none;
+    transition: opacity .48s cubic-bezier(.22, 1, .36, 1), transform .54s cubic-bezier(.22, 1, .36, 1), visibility 0s linear .5s;
+  }
+  html.ppt-deck .stage-page.is-active .stage-slide {
     opacity: 1;
-    transform: none;
+    visibility: visible;
+    pointer-events: auto;
+    z-index: 3;
+    transform: translate3d(0, 0, 0) scale(1);
+    transition: opacity .54s cubic-bezier(.22, 1, .36, 1), transform .6s cubic-bezier(.16, 1, .3, 1), visibility 0s linear 0s;
   }
 }
 
-html:not(.js-ready) .stage-page {
+html:not(.js-ready) .stage-page,
+html:not(.js-ready) .stage-slide {
   height: auto;
   min-height: auto;
   overflow: visible;
+}
+html:not(.js-ready) .stage-page:not(.hero) .stage-slide {
   padding-block: 64px;
 }
 
@@ -1852,9 +1883,9 @@ html:not(.js-ready) .stage-page {
 /* TABLET & SHORT VIEWPORT RESPONSIVE */
 @media (max-width: 1024px), (max-height: 699px) {
   html.js-ready { scroll-snap-type: none; scroll-padding-top: var(--header-safe); }
-  .stage-page { height: auto; min-height: auto; }
-  .stage-page:not(.hero) { padding-block: 56px; }
-  .hero { padding-top: 86px; }
+  .stage-page, .stage-slide { height: auto; min-height: auto; }
+  .stage-page:not(.hero) .stage-slide { padding-block: 56px; }
+  .hero .stage-slide { padding-top: 86px; }
   .instrument { aspect-ratio: 1440 / 440; min-height: 280px; }
   .optics-ray-group { display: none; }
   .hint-desktop { display: none; }
@@ -1903,7 +1934,7 @@ html:not(.js-ready) .stage-page {
   .masthead:has(#menu:not([hidden])[aria-expanded="false"]) nav { display: none; }
   nav a[aria-current] { background: var(--accent-soft); color: var(--accent); }
 
-  .hero { padding-top: 76px; }
+  .hero .stage-slide { padding-top: 76px; }
   .intro { padding-inline: 12px; }
   h1 { font-size: clamp(44px, 14vw, 68px); }
   .intro p { font-size: 15px; }
@@ -1963,5 +1994,5 @@ html:not(.js-ready) .stage-page {
   .bridge-flow, .mesh-edge.is-on, .sc-flow, .sc-radar-arm { animation: none !important; }
   .page-veil.flashing { animation: none !important; }
   .stage-page .stage-inner { opacity: 1 !important; transform: none !important; }
-  .optics-scene, .nav-pill-slider, .outlet, .cselect-menu, .tool-optics { transition: none !important; }
+  .optics-scene, .nav-pill-slider, .outlet, .cselect-menu, .tool-optics, .stage-slide { transition: none !important; }
 }

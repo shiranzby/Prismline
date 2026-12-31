@@ -585,8 +585,15 @@ function setupSpectrum() {
   document.addEventListener('visibilitychange', updatePlayback)
   document.querySelector('#theme').addEventListener('click', drawSpectrum)
   document.addEventListener('prismline-theme-change', drawSpectrum)
+  document.addEventListener('prismline-page-change', event => {
+    if (root.classList.contains('ppt-deck')) {
+      visible = event.detail?.index === 0
+      updatePlayback()
+    }
+  })
   if (window.IntersectionObserver) {
     new IntersectionObserver(([entryItem]) => {
+      if (root.classList.contains('ppt-deck')) return
       visible = entryItem.isIntersecting
       updatePlayback()
     }).observe(surface)
@@ -681,9 +688,22 @@ function setupPageDeck() {
   const railNext = document.querySelector('#rail-next')
   const veil = document.querySelector('#page-veil')
   const mobile = safeMatch('(max-width: 760px)')
+  const pptMedia = safeMatch('(min-width: 1025px) and (min-height: 700px)')
   let activeIndex = 0
   let scrollLockTimer = null
   let isProgrammaticScroll = false
+  let leaveTimer = null
+  let scrollRaf = false
+
+  function syncPptClass() {
+    root.classList.toggle('ppt-deck', Boolean(pptMedia.matches))
+  }
+  syncPptClass()
+  pptMedia.addEventListener('change', () => {
+    syncPptClass()
+    if (pptMedia.matches) detectActive()
+    syncSlider(links[activeIndex])
+  })
 
   function closeMenu() {
     menu.setAttribute('aria-expanded', 'false')
@@ -728,10 +748,31 @@ function setupPageDeck() {
     veil.classList.add('flashing')
   }
 
+  function getTrackStep() {
+    if (sections.length < 2) return 320
+    const delta = sections[1].offsetTop - sections[0].offsetTop
+    return delta > 0 ? delta : 320
+  }
+
   function setActive(index) {
     const clamped = Math.max(0, Math.min(sections.length - 1, index))
+    const prevIndex = activeIndex
     activeIndex = clamped
-    sections.forEach((sec, i) => sec.classList.toggle('is-active', i === clamped))
+    if (prevIndex !== clamped) {
+      if (leaveTimer) { clearTimeout(leaveTimer); leaveTimer = null }
+      sections.forEach(sec => sec.classList.remove('is-leaving'))
+      const leaving = sections[prevIndex]
+      if (leaving) leaving.classList.add('is-leaving')
+      leaveTimer = setTimeout(() => {
+        sections.forEach(sec => sec.classList.remove('is-leaving'))
+        leaveTimer = null
+      }, 560)
+    }
+    sections.forEach((sec, i) => {
+      sec.classList.toggle('is-active', i === clamped)
+      sec.classList.toggle('is-before', i < clamped)
+      sec.classList.toggle('is-after', i > clamped)
+    })
     links.forEach((link, i) => {
       if (i === clamped) {
         link.setAttribute('aria-current', 'location')
@@ -744,6 +785,7 @@ function setupPageDeck() {
     railCounter.textContent = String(clamped + 1).padStart(2, '0') + ' / ' + String(sections.length).padStart(2, '0')
     railPrev.disabled = clamped === 0
     railNext.disabled = clamped === sections.length - 1
+    document.dispatchEvent(new CustomEvent('prismline-page-change', { detail: { index: clamped } }))
   }
 
   function goToPage(index) {
@@ -756,7 +798,12 @@ function setupPageDeck() {
       scrollLockTimer = null
     }, 680)
     setActive(clamped)
-    sections[clamped].scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'start' })
+    if (root.classList.contains('ppt-deck')) {
+      const targetTop = clamped * getTrackStep()
+      window.scrollTo?.({ top: targetTop, behavior: 'instant' })
+    } else {
+      sections[clamped].scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'start' })
+    }
     closeMenu()
   }
 
@@ -765,10 +812,21 @@ function setupPageDeck() {
     if (scrollLockTimer) { clearTimeout(scrollLockTimer); scrollLockTimer = null }
   })
 
-  links.forEach((link, index) => {
-    link.addEventListener('click', event => {
-      event.preventDefault()
-      goToPage(index)
+  // Route header nav, brand, hero CTAs, and footer anchor jumps smoothly in PPT mode.
+  document.querySelectorAll('a[href^="#"]').forEach(anchor => {
+    const hash = anchor.getAttribute('href')
+    if (!hash || hash === '#') return
+    if (anchor.closest('.switches')) return
+    anchor.addEventListener('click', event => {
+      const target = document.querySelector(hash)
+      if (!target) return
+      const detailsParent = target.closest('details')
+      if (detailsParent) detailsParent.open = true
+      const idx = sections.findIndex(sec => sec === target || sec.contains(target))
+      if (idx >= 0) {
+        event.preventDefault()
+        goToPage(idx)
+      }
     })
   })
   railDots.forEach((dot, index) => {
@@ -794,6 +852,13 @@ function setupPageDeck() {
 
   function detectActive() {
     if (isProgrammaticScroll) return
+    if (root.classList.contains('ppt-deck')) {
+      const step = getTrackStep()
+      const idx = Math.round((window.scrollY || 0) / step)
+      const clamped = Math.max(0, Math.min(sections.length - 1, idx))
+      if (clamped !== activeIndex) setActive(clamped)
+      return
+    }
     const mid = (window.innerHeight || 800) * 0.44
     let best = 0
     let bestDist = Infinity
@@ -805,7 +870,7 @@ function setupPageDeck() {
         best = i
       }
     })
-    setActive(best)
+    if (best !== activeIndex) setActive(best)
   }
 
   function resolveInitialHash() {
@@ -821,14 +886,25 @@ function setupPageDeck() {
     const detailsParent = target.closest('details')
     if (detailsParent) detailsParent.open = true
     const sectionIdx = sections.findIndex(sec => sec === target || sec.contains(target))
-    setActive(sectionIdx >= 0 ? sectionIdx : 0)
+    const idx = sectionIdx >= 0 ? sectionIdx : 0
+    setActive(idx)
+    if (root.classList.contains('ppt-deck') && idx > 0) {
+      window.scrollTo?.({ top: idx * getTrackStep(), behavior: 'instant' })
+    }
   }
 
+  window.addEventListener('scroll', () => {
+    if (scrollRaf) return
+    scrollRaf = true
+    const run = () => { scrollRaf = false; detectActive() }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run)
+    else run()
+  }, { passive: true })
   if (window.IntersectionObserver) {
-    const observer = new IntersectionObserver(detectActive, { threshold: [0.25, 0.5, 0.75] })
+    const observer = new IntersectionObserver(() => {
+      if (!root.classList.contains('ppt-deck')) detectActive()
+    }, { threshold: [0.25, 0.5, 0.75] })
     for (const sec of sections) observer.observe(sec)
-  } else {
-    window.addEventListener('scroll', detectActive, { passive: true })
   }
   window.addEventListener('resize', () => syncSlider(links[activeIndex]))
   mobile.addEventListener('change', () => syncSlider(links[activeIndex]))
@@ -986,11 +1062,11 @@ function setupInteractiveConsole() {
     { key: 'direct', label: 'DIRECT', exit: '本地宽带直连' }
   ]
   const apps = [
-    { code: 'CR', name: 'Cursor', exe: 'Cursor.exe', enabled: true, policyIdx: 0 },
-    { code: 'CL', name: 'Claude Desktop', exe: 'Claude.exe', enabled: true, policyIdx: 0 },
-    { code: 'DC', name: 'Discord', exe: 'Discord.exe', enabled: true, policyIdx: 1 },
-    { code: 'ST', name: 'Steam', exe: 'steam.exe', enabled: true, policyIdx: 3 },
-    { code: 'VL', name: 'VALORANT', exe: 'VALORANT-Win64-Shipping.exe', enabled: true, policyIdx: 3 }
+    { icon: '#app-cursor', name: 'Cursor', exe: 'Cursor.exe', enabled: true, policyIdx: 0 },
+    { icon: '#app-claude', name: 'Claude Desktop', exe: 'Claude.exe', enabled: true, policyIdx: 0 },
+    { icon: '#app-discord', name: 'Discord', exe: 'Discord.exe', enabled: true, policyIdx: 1 },
+    { icon: '#app-steam', name: 'Steam', exe: 'steam.exe', enabled: true, policyIdx: 3 },
+    { icon: '#app-valorant', name: 'VALORANT', exe: 'VALORANT-Win64-Shipping.exe', enabled: true, policyIdx: 3 }
   ]
   const modeHints = {
     auto: '自动模式：命中规则的进程按指定策略走代理或直连，其余遵循全局规则。',
@@ -1006,7 +1082,14 @@ function setupInteractiveConsole() {
 
     const glyph = document.createElement('span')
     glyph.className = 'app-glyph'
-    glyph.textContent = item.code
+    const iconSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    iconSvg.setAttribute('class', 'app-brand-icon')
+    iconSvg.setAttribute('viewBox', '0 0 24 24')
+    iconSvg.setAttribute('aria-hidden', 'true')
+    const iconUse = document.createElementNS('http://www.w3.org/2000/svg', 'use')
+    iconUse.setAttribute('href', item.icon)
+    iconSvg.append(iconUse)
+    glyph.append(iconSvg)
 
     const meta = document.createElement('div')
     meta.className = 'sim-app-meta'

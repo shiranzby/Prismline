@@ -312,6 +312,22 @@ describe('Prismline website, product previews and distribution', () => {
       toolboxLink.dispatchEvent(new Event('focus'))
       expect(site.querySelector('#tool-optics')?.getAttribute('data-active-tool')).toBe('toolbox')
       expect(site.querySelector('#optics-title')?.textContent).toBe('网络工具箱')
+
+      // Official brand icons inside hero and console apps simulator
+      const html = readRepoFile('website/index.html')
+      for (const token of ['#EA4335', '#34A853', '#FBBC05', '#4285F4', '#07C160', 'id="app-cursor"', '#D97757', '#5865F2', 'id="app-steam"', '#FF4655']) {
+        expect(html).toContain(token)
+      }
+      const brandUses = Array.from(site.querySelectorAll('#sim-app-list .app-brand-icon use'))
+      expect(brandUses).toHaveLength(5)
+      expect(brandUses.map(u => u.getAttribute('href'))).toEqual([
+        '#app-cursor',
+        '#app-claude',
+        '#app-discord',
+        '#app-steam',
+        '#app-valorant'
+      ])
+      expect(site.querySelector('#sim-app-list')?.textContent).not.toMatch(/\b(CR|CL|DC|ST|VL)\b/)
     } finally {
       vi.useRealTimers()
       frame.remove()

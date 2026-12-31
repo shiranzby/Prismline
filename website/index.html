@@ -40,8 +40,8 @@
     } catch {}
   </script>
   <link rel="preload" as="font" href="./assets/instrument-sans.woff2" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./styles.css?v=prism-liquid-2">
-  <script src="./main.js?v=prism-liquid-2" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=prism-liquid-3">
+  <script src="./main.js?v=prism-liquid-3" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" class="symbols">
@@ -54,26 +54,73 @@
         <feImage id="lg-map-pill" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="map"/>
         <feDisplacementMap in="SourceGraphic" in2="map" scale="12" xChannelSelector="R" yChannelSelector="G"/>
       </filter>
+      <linearGradient id="chrome-red" x1="3.2173" y1="15" x2="44.7812" y2="15" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#d93025"/><stop offset="1" stop-color="#EA4335"/>
+      </linearGradient>
+      <linearGradient id="chrome-yellow" x1="20.7219" y1="47.6791" x2="41.5039" y2="11.6837" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#fcc934"/><stop offset="1" stop-color="#FBBC05"/>
+      </linearGradient>
+      <linearGradient id="chrome-green" x1="26.5981" y1="46.5015" x2="5.8161" y2="10.506" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#1e8e3e"/><stop offset="1" stop-color="#34A853"/>
+      </linearGradient>
+      <linearGradient id="vscode-main" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#0065A9"/><stop offset="1" stop-color="#007ACC"/>
+      </linearGradient>
+      <clipPath id="vscode-right-bar">
+        <rect x="17.48" y="0" width="7" height="24"/>
+      </clipPath>
+      <linearGradient id="steam-blue" x1="0.5" y1="0" x2="0.5" y2="1">
+        <stop offset="0" stop-color="#111D2E"/><stop offset="0.35" stop-color="#0F3460"/><stop offset="0.7" stop-color="#165B96"/><stop offset="1" stop-color="#1A9FFF"/>
+      </linearGradient>
     </defs>
     <symbol id="mark" viewBox="0 0 42 36">
       <path fill="currentColor" stroke="none" fill-rule="evenodd" d="M21 0 42 36H0ZM21 9 8 31h26Z"/>
       <path stroke="currentColor" stroke-width="3" d="m14 26 7-12 7 12Z"/>
     </symbol>
-    <symbol id="browser" viewBox="0 0 24 24">
-      <circle cx="12" cy="12" r="11" fill="#38bdf8"/>
-      <path fill="#0284c7" d="M2.5 6.4A11 11 0 0 0 12 23l5-9H9Z"/>
-      <path fill="#7dd3fc" d="M11 23a11 11 0 0 0 11-16H12l4 7Z"/>
-      <circle cx="12" cy="12" r="4.65" fill="#1d4ed8" stroke="#f0f9ff" stroke-width="1.6"/>
+    <symbol id="browser" viewBox="0 0 48 48">
+      <circle cx="24" cy="24" r="12" fill="#FFFFFF" stroke="none"/>
+      <path fill="url(#chrome-red)" stroke="none" d="M24,12H44.7812a23.9939,23.9939,0,0,0-41.5639.0029L13.6079,30l.0093-.0024A11.9852,11.9852,0,0,1,24,12Z"/>
+      <path fill="url(#chrome-yellow)" stroke="none" d="M34.3913,30.0029,24.0007,48A23.994,23.994,0,0,0,44.78,12.0031H23.9989l-.0025.0093A11.985,11.985,0,0,1,34.3913,30.0029Z"/>
+      <path fill="url(#chrome-green)" stroke="none" d="M13.6086,30.0031,3.218,12.006A23.994,23.994,0,0,0,24.0025,48L34.3931,30.0029l-.0067-.0068a11.9852,11.9852,0,0,1-20.7778.007Z"/>
+      <circle cx="24" cy="24" r="9.5" fill="#4285F4" stroke="none"/>
     </symbol>
     <symbol id="editor" viewBox="0 0 24 24">
-      <path fill="#2563eb" d="M16 1 1 15v3l2 1L17 8l4-5Z"/>
-      <path fill="#60a5fa" d="M16 23 1 9V6l2-1 14 11V1l6 3v16Z"/>
-      <path fill="#1e40af" d="M17 1v22l6-3V4Z"/>
+      <path fill="url(#vscode-main)" stroke="none" d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.763-4.3-3.44a1.124 1.124 0 0 0-1.517.14L.452 7.07a1.124 1.124 0 0 0 .14 1.516l3.75 3.14-3.75 3.14a1.125 1.125 0 0 0-.14 1.516l1.776 2.217c.39.486 1.09.57 1.517.14l4.3-3.44 9.46 8.763c.45.417 1.12.388 1.705-.29l4.94-2.377c.54-.26.88-.813.88-1.417V4.004c0-.604-.34-1.157-.88-1.417zM17.48 18.59l-7.79-7.14 7.79-7.14v14.28z"/>
+      <path fill="#1F9CF0" stroke="none" clip-path="url(#vscode-right-bar)" d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.763-4.3-3.44a1.124 1.124 0 0 0-1.517.14L.452 7.07a1.124 1.124 0 0 0 .14 1.516l3.75 3.14-3.75 3.14a1.125 1.125 0 0 0-.14 1.516l1.776 2.217c.39.486 1.09.57 1.517.14l4.3-3.44 9.46 8.763c.45.417 1.12.388 1.705-.29l4.94-2.377c.54-.26.88-.813.88-1.417V4.004c0-.604-.34-1.157-.88-1.417zM17.48 18.59l-7.79-7.14 7.79-7.14v14.28z"/>
     </symbol>
     <symbol id="chat" viewBox="0 0 24 24">
-      <path fill="#0d9488" d="M16.8 13a9 9 0 0 0 2-4.6C18.8 4 14.3 1 9.5 1S0 4.3 0 8.5Q0 12 4 15l-.8 3.4 3.7-2.1q6.2 1.4 9.9-3.3"/>
-      <path fill="#5eead4" stroke="#0f4c4c" stroke-width=".8" d="M24 15q0 3-3 5l.6 2.6-3.1-1.6A9 9 0 0 1 16 21.4c-4.5 0-8-3-8-6.4s3.5-6.5 8-6.5 8 3 8 6.5"/>
-      <path stroke="#083333" stroke-width="2.3" d="M6.2 6.8h.01M13 6.8h.01M13 13.6h.01M18.7 13.6h.01"/>
+      <rect width="24" height="24" rx="5.5" fill="#07C160" stroke="none"/>
+      <g transform="translate(3.2 3.2) scale(0.733)">
+        <path fill="#FFFFFF" stroke="none" d="M8.691 2.188C3.891 2.188 0 5.476 0 9.53c0 2.212 1.17 4.203 3.002 5.552a.59.59 0 0 1 .215.662l-.554 2.115c-.06.228.165.433.376.353l2.459-.942a.895.895 0 0 1 .596.033 11.233 11.233 0 0 0 3.1.442c.27 0 .538-.01.805-.03-.456-1.312-.705-2.716-.705-4.168 0-6.19 6.04-11.21 13.486-11.21.378 0 .753.02 1.126.06C22.25 4.545 15.992 2.188 8.691 2.188zM5.995 6.456a1.13 1.13 0 1 1 0 2.26 1.13 1.13 0 0 1 0-2.26zm5.409 0a1.13 1.13 0 1 1 0 2.26 1.13 1.13 0 0 1 0-2.26zm7.2 4.456c-4.484 0-8.118 3.32-8.118 7.418 0 1.942.808 3.714 2.155 5.034a.508.508 0 0 1 .153.378l-.348 1.488c-.04.16.117.304.267.247l1.73-.664a.792.792 0 0 1 .42-.023c1.332.35 2.76.541 4.238.541 4.484 0 8.118-3.32 8.118-7.418s-3.634-7.419-8.115-7.419zm-3.655 5.485a.856.856 0 1 1 0 1.712.856.856 0 0 1 0-1.712zm5.486 0a.856.856 0 1 1 0 1.712.856.856 0 0 1 0-1.712z"/>
+      </g>
+    </symbol>
+    <symbol id="app-cursor" viewBox="0 0 24 24">
+      <rect x="0.4" y="0.4" width="23.2" height="23.2" rx="5.5" fill="#141417" stroke="rgba(255,255,255,0.22)" stroke-width="0.8"/>
+      <g transform="translate(5.42 4.5) scale(0.02819)">
+        <path fill="#FFFFFF" stroke="none" d="M457.43 125.94 244.42 2.96a22.13 22.13 0 0 0-22.12 0L9.3 125.94C3.55 129.26 0 135.4 0 142.05v247.99c0 6.65 3.55 12.79 9.3 16.11l213.01 122.98a22.13 22.13 0 0 0 22.12 0l213.01-122.98c5.75-3.32 9.3-9.46 9.3-16.11V142.05c0-6.65-3.55-12.79-9.3-16.11zm-13.38 26.05L238.42 508.15c-1.39 2.4-5.06 1.42-5.06-1.36V273.58c0-4.66-2.49-8.97-6.53-11.31L24.87 145.67c-2.4-1.39-1.42-5.06 1.36-5.06h411.26c5.84 0 9.49 6.33 6.57 11.39h-.01Z"/>
+      </g>
+    </symbol>
+    <symbol id="app-claude" viewBox="0 0 24 24">
+      <rect width="24" height="24" rx="5.5" fill="#D97757" stroke="none"/>
+      <g transform="translate(3.4 3.4) scale(0.716)">
+        <path fill="#FFFFFF" stroke="none" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.55-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 0 1-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/>
+      </g>
+    </symbol>
+    <symbol id="app-discord" viewBox="0 0 24 24">
+      <rect width="24" height="24" rx="5.5" fill="#5865F2" stroke="none"/>
+      <g transform="translate(3.4 3.4) scale(0.716)">
+        <path fill="#FFFFFF" stroke="none" d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994.021-.041.001-.09-.041-.106a13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.927 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/>
+      </g>
+    </symbol>
+    <symbol id="app-steam" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="11.2" fill="#FFFFFF" stroke="none"/>
+      <path fill="url(#steam-blue)" stroke="none" d="M11.979 0C5.378 0 .012 5.352 0 11.953c0 3.99 1.952 7.525 4.963 9.742l4.174-5.748a4.708 4.708 0 0 1-.582-2.259c0-2.613 2.122-4.735 4.735-4.735 1.01 0 1.942.324 2.702.87l3.805-4.425C17.77 2.235 15.034 0 11.979 0zm8.384 13.064l-3.83 4.453a4.717 4.717 0 0 1 .632 2.378c0 2.613-2.123 4.735-4.736 4.735-1.576 0-2.969-.786-3.82-1.989l-4.223 5.816C3.99 23.636 7.828 24 11.979 24c6.602 0 11.968-5.352 11.968-11.953 0-1.127-.16-2.215-.454-3.245l-3.254 4.262zM13.29 15.39a2.368 2.368 0 1 0-.002 4.735 2.368 2.368 0 0 0 .002-4.735z"/>
+    </symbol>
+    <symbol id="app-valorant" viewBox="0 0 24 24">
+      <rect width="24" height="24" rx="5.5" fill="#FF4655" stroke="none"/>
+      <g transform="translate(3.8 3.8) scale(0.683)">
+        <path fill="#FFFFFF" stroke="none" d="M23.792 2.152a.252.252 0 0 0-.098.083c-3.384 4.23-6.769 8.46-10.15 12.69-.107.093-.025.288.119.265 2.439.003 4.877 0 7.316.001a.66.66 0 0 0 .552-.25c.774-.967 1.55-1.934 2.324-2.903a.72.72 0 0 0 .144-.49c-.002-3.077 0-6.153-.003-9.23.016-.11-.1-.206-.204-.167zM.077 2.166c-.077.038-.074.132-.076.205.002 3.074.001 6.15.001 9.225a.679.679 0 0 0 .158.463l7.64 9.55c.12.152.308.25.505.247 2.455 0 4.91.003 7.365 0 .142.02.222-.174.116-.265C10.661 15.176 5.526 8.766.4 2.35c-.08-.094-.174-.272-.322-.184z"/>
+      </g>
     </symbol>
     <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
     <symbol id="forward" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
@@ -155,6 +202,7 @@
   <main id="page-deck">
     <!-- PAGE 01: HERO & OPTICAL ROUTING -->
     <section id="hero" class="stage-page hero is-active" data-page="1" tabindex="-1" aria-labelledby="headline">
+      <div class="stage-slide">
       <div class="ambient-mesh" aria-hidden="true"></div>
       <div class="intro">
         <a class="release liquid-pill" href="https://github.com/shiranzby/Prismline/releases/tag/v0.8.0">
@@ -321,10 +369,12 @@
         <span id="route-log" role="status"></span>
         <a href="#gallery">探索控制台 <svg aria-hidden="true"><use href="#forward"/></svg></a>
       </div>
+      </div>
     </section>
 
     <!-- PAGE 02: INTERACTIVE DESKTOP CONSOLE + SCREENSHOT TOGGLE -->
     <section class="stage-page showcase" id="gallery" data-page="2" aria-labelledby="gallery-title">
+      <div class="stage-slide">
       <div class="stage-inner wrap showcase-layout">
         <div class="guide">
           <span class="page-kicker">02 / 桌面控制台</span>
@@ -620,6 +670,7 @@ dialer-proxy: "香港 BGP 01"</code></pre>
           </figure>
         </div>
       </div>
+      </div>
     </section>
 
     <dialog id="viewer" aria-labelledby="viewer-title">
@@ -634,6 +685,7 @@ dialer-proxy: "香港 BGP 01"</code></pre>
 
     <!-- PAGE 03: MORE TOOLS WITH CURSOR-TRACKING MORPHING OPTICS -->
     <section class="stage-page more" id="capabilities" data-page="3" aria-labelledby="more-title">
+      <div class="stage-slide">
       <div class="stage-inner wrap split-tools">
         <div class="optics-column">
           <span class="page-kicker">03 / 扩展能力</span>
@@ -782,10 +834,12 @@ dialer-proxy: "香港 BGP 01"</code></pre>
           </a>
         </div>
       </div>
+      </div>
     </section>
 
     <!-- PAGE 04: DOWNLOAD & VERIFY -->
     <section class="stage-page download" id="download" data-page="4" aria-labelledby="download-title">
+      <div class="stage-slide">
       <svg class="traces" viewBox="0 0 520 140" aria-hidden="true">
         <path class="route-0" d="M-5 6C215 6 156 113 492 113"/>
         <path class="route-1" d="M-5 57C168 57 164 113 492 113"/>
@@ -833,10 +887,12 @@ dialer-proxy: "香港 BGP 01"</code></pre>
           </details>
         </div>
       </div>
+      </div>
     </section>
 
     <!-- PAGE 05: FAQ + FOOTER -->
     <section class="stage-page help" id="faq" data-page="5" aria-labelledby="faq-title" itemscope itemtype="https://schema.org/FAQPage">
+      <div class="stage-slide">
       <div class="stage-inner wrap faq-layout">
         <div class="faq-sidebar">
           <span class="page-kicker">05 / 帮助与披露</span>
@@ -937,6 +993,7 @@ dialer-proxy: "香港 BGP 01"</code></pre>
           <a href="https://github.com/shiranzby/Prismline/blob/main/NOTICE">署名条款</a>
         </div>
       </footer>
+      </div>
     </section>
   </main>
 </body>
