@@ -1995,7 +1995,7 @@ export function DashboardPage() {
               <span className="text-[var(--ink-2)] font-medium shrink-0">内核与控制端口</span>
               <span className="font-mono num text-[var(--muted)] truncate">
                 {isCoreRunning
-                  ? `${coreStatus?.version ? `v${coreStatus.version.replace(/^v/i, '')} · ` : ''}${coreStatus?.pid ? `PID ${coreStatus.pid} · ` : ''}:${settings.controllerPort}`
+                  ? `${coreStatus?.version ? `${/^\d/.test(coreStatus.version.trim()) ? `v${coreStatus.version.trim()}` : coreStatus.version.trim()} · ` : ''}${coreStatus?.pid ? `PID ${coreStatus.pid} · ` : ''}:${settings.controllerPort}`
                   : `待命 · Mixed :${settings.mixedPort}`}
               </span>
             </div>

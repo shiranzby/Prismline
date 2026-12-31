@@ -44,10 +44,17 @@ export function buildDemoSeed(
   const now = Date.now()
   const nowIso = new Date(now).toISOString()
 
-  const telemetryHistory: TelemetrySpeedPoint[] = Array.from({ length: 24 }, (_, i) => ({
+  const telemetryHistory: TelemetrySpeedPoint[] = [
+    [14_200, 185_000], [16_800, 240_000], [22_100, 410_000], [18_900, 320_000],
+    [25_400, 590_000], [31_200, 820_000], [24_600, 480_000], [19_400, 290_000],
+    [15_800, 210_000], [28_700, 670_000], [42_500, 1_180_000], [36_200, 940_000],
+    [22_900, 445_000], [17_500, 260_000], [21_300, 385_000], [27_800, 530_000],
+    [19_100, 315_000], [23_600, 420_000], [34_100, 760_000], [26_400, 510_000],
+    [18_200, 280_000], [21_900, 340_000], [20_400, 198_000], [19_763, 94_925]
+  ].map(([upBps, downBps], i) => ({
     tsMs: now - (23 - i) * 1000,
-    upBps: Math.round(48_000 + Math.abs(Math.sin(i * 0.42)) * 185_000),
-    downBps: Math.round(420_000 + Math.abs(Math.cos(i * 0.35)) * 2_840_000)
+    upBps,
+    downBps
   }))
 
   const profiles: ProfileStore = {
@@ -153,15 +160,15 @@ export function buildDemoSeed(
       {
         name: '⛓ 链式代理',
         groupType: 'Selector',
-        now: '香港中转 → 新加坡住宅',
-        all: ['香港中转 → 新加坡住宅', '东京中转 → 美国住宅'],
+        now: '香港中转 → 新加坡专线',
+        all: ['香港中转 → 新加坡专线', '东京中转 → 美国住宅'],
         icon: null,
         hidden: false
       }
     ],
     nodes: {
       '⚡ 自动选择': { name: '⚡ 自动选择', proxyType: 'URLTest', now: '🇭🇰 香港 BGP 01', all: ['🇭🇰 香港 BGP 01', '🇸🇬 新加坡专线 01', '🇯🇵 东京高速 01'], delay: 42, dialerProxy: null, udp: true },
-      '⛓ 链式代理': { name: '⛓ 链式代理', proxyType: 'Selector', now: '香港中转 → 新加坡住宅', all: ['香港中转 → 新加坡住宅', '东京中转 → 美国住宅'], delay: 94, dialerProxy: null, udp: true },
+      '⛓ 链式代理': { name: '⛓ 链式代理', proxyType: 'Selector', now: '香港中转 → 新加坡专线', all: ['香港中转 → 新加坡专线', '东京中转 → 美国住宅'], delay: 94, dialerProxy: null, udp: true },
       '🇭🇰 香港 BGP 01': { name: '🇭🇰 香港 BGP 01', proxyType: 'Hysteria2', now: null, all: [], delay: 42, dialerProxy: null, udp: true },
       '🇸🇬 新加坡专线 01': { name: '🇸🇬 新加坡专线 01', proxyType: 'VLESS', now: null, all: [], delay: 68, dialerProxy: null, udp: true },
       '🇸🇬 新加坡 IEPL 02': { name: '🇸🇬 新加坡 IEPL 02', proxyType: 'Trojan', now: null, all: [], delay: 74, dialerProxy: null, udp: true },
@@ -174,7 +181,7 @@ export function buildDemoSeed(
       '🇺🇸 西雅图住宅 02': { name: '🇺🇸 西雅图住宅 02', proxyType: 'Hysteria2', now: null, all: [], delay: 162, dialerProxy: null, udp: true },
       '🇬🇧 伦敦专线 01': { name: '🇬🇧 伦敦专线 01', proxyType: 'Trojan', now: null, all: [], delay: 196, dialerProxy: null, udp: true },
       '🇩🇪 法兰克福 01': { name: '🇩🇪 法兰克福 01', proxyType: 'VLESS', now: null, all: [], delay: 214, dialerProxy: null, udp: true },
-      '香港中转 → 新加坡住宅': { name: '香港中转 → 新加坡住宅', proxyType: 'Hysteria2', now: null, all: [], delay: 94, dialerProxy: '🇭🇰 香港 BGP 01', udp: true },
+      '香港中转 → 新加坡专线': { name: '香港中转 → 新加坡专线', proxyType: 'Hysteria2', now: null, all: [], delay: 94, dialerProxy: '🇭🇰 香港 BGP 01', udp: true },
       '东京中转 → 美国住宅': { name: '东京中转 → 美国住宅', proxyType: 'VLESS', now: null, all: [], delay: 178, dialerProxy: '🇯🇵 东京高速 01', udp: true },
       DIRECT: { name: 'DIRECT', proxyType: 'Direct', now: null, all: [], delay: 1, dialerProxy: null, udp: true }
     }
@@ -258,7 +265,7 @@ export function buildDemoSeed(
   const chains: ChainedProxyRule[] = [
     {
       id: 'demo-chain-1',
-      name: '香港中转 → 新加坡住宅',
+      name: '香港中转 → 新加坡专线',
       landingNode: '🇸🇬 新加坡专线 01',
       dialerProxy: '🇭🇰 香港 BGP 01',
       enabled: true,

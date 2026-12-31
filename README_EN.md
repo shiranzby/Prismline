@@ -56,7 +56,7 @@ Verify checksums against `SHA256SUMS.txt` attached to each release.
 
 - **Single binary**: The optional privileged helper (`PrismlineService`) is built directly into `Prismline.exe` (`--service`). Default `RuleInject` mode runs as a standard user with no background service required.
 - **Portable mode**: Extract the portable ZIP anywhere; the bundled `portable.flag` keeps all data inside `<app_dir>/data`.
-- **Mihomo core**: Select an existing `mihomo.exe` in **Settings**, place it under `<data_dir>/bin/mihomo.exe`, or use the built-in SHA256-verified updater.
+- **External core updaters**: Select an existing `mihomo.exe` / `easytier-core.exe` in **Settings**, place binaries under `<data_dir>/bin/`, or use the built-in SHA256-verified Mihomo / EasyTier updaters.
 
 ## Security & Isolation
 
@@ -64,7 +64,7 @@ Verify checksums against `SHA256SUMS.txt` attached to each release.
 - **Leased System Proxy & PAC**: Only writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` while explicitly enabled, tracks external takeover via a lease file, and restores cleanly on exit or disable.
 - **Least Privilege & Hardened Service**: Runs at standard user (`Medium Mandatory Level`) by default; the optional Windows service stages itself into `%ProgramData%\PrismlineService\PrismlineService.exe` with a `SYSTEM` + `Administrators` DACL, explicit Named Pipe SDDL, and server-PID verification before sending the auth token.
 - **Strict CSP & Sandboxing**: `script-src 'self'; worker-src blob:;` with zero `'unsafe-eval'`; JS overrides execute in a zero-network Blob Web Worker with a 1.5s hard timeout.
-- **Supply-Chain Verification**: Kernel updates enforce an HTTPS GitHub allowlist, 128 MiB streaming cap, SHA256 verification, ZIP central-directory ZipSlip/zip-bomb checks, PE header validation, and `-v`/`-t` smoke testing with automatic rollback.
+- **Supply-Chain Verification & Mirror Policy**: Core updates validate origin URLs against an HTTPS GitHub allowlist, enforce a 128 MiB streaming cap, mandatory SHA256 verification, ZIP central-directory ZipSlip/zip-bomb checks, and PE header validation (Mihomo additionally runs `-v`/`-t` smoke testing with automatic rollback). Transport defaults to `auto`, which may fall back to built-in third-party HTTPS mirrors (`ghfast.top`, `gh-proxy.com`, `mirror.ghproxy.com`, `ghproxy.net`) when a local proxy is unavailable; users can switch to `direct` or `proxy_only` in **Settings**.
 - **Environment Isolation**: Setting `PRISMLINE_DATA_DIR` isolates all state, disables host proxy/run-key/URL-scheme/service mutations, and disables automatic first-run migrations.
 
 ## Keyboard Shortcuts

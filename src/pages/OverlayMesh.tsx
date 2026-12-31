@@ -18,7 +18,6 @@ import { useAppStore } from '../store/useAppStore'
 import { copyTextWithFallback } from '../utils/clipboard'
 import { filterOverlayRulesByProvider } from '../utils/overlayMesh'
 import {
-  OVERLAY_OUTBOUND_NAME,
   type OverlayMeshConfig,
   type OverlayMeshSnapshot,
   type TailscaleInstallerInfo
@@ -454,7 +453,7 @@ export function OverlayMeshPage() {
                     </span>
                   </div>
                   <p className="text-[11px] text-[var(--muted)] mt-0.5">
-                    双协议解耦独立管控，支持 <code className="text-[10px]">{OVERLAY_OUTBOUND_NAME}</code> 免网卡直通与虚拟网卡驱动自安装。
+                    双协议解耦独立管控，支持 EasyTier 免网卡 SOCKS5 直通与虚拟网卡驱动自安装。
                   </p>
                 </div>
               </div>

@@ -542,7 +542,7 @@ export function ChainsPage() {
             {/* Stage 1: Entry / Dialer */}
             <div className="sx-card-subtle p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--ink)]">1. 前置入口跳板 (dialer-proxy)</span>
+                <span className="text-xs font-semibold text-[var(--ink)]">1. 前置入口跳板（供落地 dialer-proxy 引用）</span>
                 <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium num ${dialerPill.cls}`}>
                   {dialerPill.text}
                 </span>

@@ -167,32 +167,23 @@ function setupMobileDrawer() {
   const drawer = document.getElementById('mobile-drawer')
   const drawerClose = document.getElementById('mobile-drawer-close')
   const backdrop = document.getElementById('mobile-backdrop')
+  const siteHeader = document.getElementById('top')
   const mainEl = document.getElementById('main-content')
   const footerEl = document.getElementById('site-footer')
-  const headerNav = document.getElementById('header-nav')
   const skipLink = document.querySelector('.skip-link')
   const brandLink = document.querySelector('.brand-link')
-  const headerSiblings = Array.from(
-    document.querySelectorAll('.header-actions > :not(#mobile-menu-btn)')
-  )
   if (!btn || !drawer || !backdrop) return
 
-  const getTrapElements = () => {
-    const links = Array.from(
-      drawer.querySelectorAll('a[href], button:not([disabled])')
-    ).filter((el) => !el.hasAttribute('hidden'))
-    return [...links, btn]
-  }
+  const getTrapElements = () =>
+    Array.from(drawer.querySelectorAll('a[href], button:not([disabled])')).filter(
+      (el) => !el.hasAttribute('hidden')
+    )
 
   const setBackgroundInert = (locked) => {
+    if (siteHeader) siteHeader.inert = locked
     if (mainEl) mainEl.inert = locked
     if (footerEl) footerEl.inert = locked
-    if (headerNav) headerNav.inert = locked
     if (skipLink) skipLink.inert = locked
-    if (brandLink) brandLink.inert = locked
-    headerSiblings.forEach((el) => {
-      el.inert = locked
-    })
   }
 
   const setOpen = (open, restoreFocusTarget = null) => {
@@ -463,18 +454,12 @@ function setupStoryTheater() {
   refreshMetrics()
   window.addEventListener('resize', refreshMetrics, { passive: true })
 
-  const GALLERY_INTERRUPT_KEYS = new Set([
-    'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', ' ', 'Spacebar', 'Home', 'End'
-  ])
   if ('onscrollend' in window) {
     window.addEventListener('scrollend', releaseLock, { passive: true })
   }
   window.addEventListener('wheel', releaseLock, { passive: true })
   window.addEventListener('touchstart', releaseLock, { passive: true })
   window.addEventListener('pointerdown', releaseLock, { passive: true })
-  window.addEventListener('keydown', (e) => {
-    if (programmaticLockUntil > 0 && GALLERY_INTERRUPT_KEYS.has(e.key)) releaseLock()
-  })
   window.addEventListener('keydown', (e) => {
     if (programmaticLockUntil <= 0) return
     if (stepsBox && e.target instanceof Node && stepsBox.contains(e.target) && TAB_KEYS.has(e.key)) {
@@ -531,9 +516,7 @@ function setupStoryTheater() {
 
   const activateByUser = (i) => {
     const stickyMode = isStickyViewport()
-    setActiveStep(i, stickyMode ? CLICK_STEP_OFFSET : 1)
     if (stickyMode) {
-      applyDeckTransforms(i + CLICK_STEP_OFFSET)
       const rect = track.getBoundingClientRect()
       const trackTopDoc = rect.top + window.scrollY
       const scrollable = Math.max(1, track.offsetHeight - stickyEl.offsetHeight)
@@ -542,13 +525,15 @@ function setupStoryTheater() {
       const distance = Math.abs(destY - window.scrollY)
       if (distance < 4) {
         releaseLock()
+        setActiveStep(i, CLICK_STEP_OFFSET)
+        applyDeckTransforms(i + CLICK_STEP_OFFSET)
         return
       }
-      const lockDuration = Math.min(1300, Math.max(500, Math.round(distance * 0.62)))
-      scrollTargetY = destY
-      programmaticLockUntil = performance.now() + lockDuration
-      window.scrollTo({ top: destY, behavior: 'smooth' })
+      // Let smooth scroll continuously drive updateFromScroll() without pre-jumping frames
+      releaseLock()
+      window.scrollTo({ top: destY, behavior: REDUCED_MOTION() ? 'auto' : 'smooth' })
     } else {
+      setActiveStep(i, 1)
       clearPanelTransforms()
     }
   }
@@ -598,6 +583,7 @@ function setupCapabilityFilter() {
   let filterLock = false
 
   const clearCardInline = () => {
+    if (grid) grid.classList.remove('is-converging')
     cards.forEach((card) => {
       card.style.transform = ''
       card.style.opacity = ''
@@ -712,6 +698,7 @@ function setupCapabilityFilter() {
         clearCardInline()
         return
       }
+      grid.classList.add('is-converging')
       cards.forEach((card, idx) => {
         if (card.hidden) return
         const row = Math.floor(idx / 2)
@@ -733,7 +720,6 @@ const GALLERY_META = [
     key: 'dashboard',
     title: '概览仪表盘',
     summary: ':17890 代理入口、实时吞吐与双轨出口同屏呈现',
-    highlights: [':17890 入口', '双轨出口探测', '实时吞吐曲线'],
     src: './assets/screens/screen-dashboard.webp',
     alt: 'Prismline 概览仪表盘界面放大预览',
     page: 'dashboard'
@@ -742,7 +728,6 @@ const GALLERY_META = [
     key: 'apps',
     title: '应用分流',
     summary: 'RuleInject 规则置顶与按需 TUN 协同，支持父进程链继承',
-    highlights: ['RuleInject 置顶', '按需 TUN', '父进程链继承'],
     src: './assets/screens/screen-apps.webp',
     alt: 'Prismline 应用分流界面放大预览',
     page: 'apps'
@@ -751,7 +736,6 @@ const GALLERY_META = [
     key: 'chains',
     title: '链式代理',
     summary: '可视化双跳编排与静态防环校验，独立节点库不随订阅覆写',
-    highlights: ['双跳编排', '独立节点库', '延迟探测'],
     src: './assets/screens/screen-chains.webp',
     alt: 'Prismline 链式代理界面放大预览',
     page: 'chains'
@@ -760,7 +744,6 @@ const GALLERY_META = [
     key: 'mesh',
     title: '异地组网',
     summary: 'EasyTier 多实例独立管控与 Tailscale 双协议共存',
-    highlights: ['EasyTier 多实例', 'Tailscale 共存', 'Mode A/B 切换'],
     src: './assets/screens/screen-mesh.webp',
     alt: 'Prismline 异地组网界面放大预览',
     page: 'overlay_mesh'
@@ -830,6 +813,7 @@ function setupGallery() {
       const on = i === clamped
       btn.classList.toggle('is-active', on)
       btn.setAttribute('aria-pressed', on ? 'true' : 'false')
+      btn.tabIndex = on ? 0 : -1
       if (on) activeBtn = btn
     })
 
@@ -917,6 +901,12 @@ function setupGallery() {
       } else if (e.key === 'ArrowRight') {
         e.preventDefault()
         renderLightbox(lbIdx + 1)
+      } else if (e.key === 'Home') {
+        e.preventDefault()
+        renderLightbox(0)
+      } else if (e.key === 'End') {
+        e.preventDefault()
+        renderLightbox(total - 1)
       }
     })
     lightbox.addEventListener('close', () => {
@@ -945,11 +935,9 @@ function setupGallery() {
 
   const goToIndex = (i, isUserAction = true) => {
     const clamped = Math.max(0, Math.min(total - 1, i))
-    updateMeta(clamped, isUserAction)
     if (isStickyViewport() && track && stickyEl) {
       measureStride()
       const progress = clamped === 0 ? 0.18 : 0.18 + (clamped / (total - 1)) * 0.74
-      applyFilmstrip(progress)
       const rect = track.getBoundingClientRect()
       const trackTopDoc = rect.top + window.scrollY
       const scrollable = Math.max(1, track.offsetHeight - stickyEl.offsetHeight)
@@ -957,13 +945,15 @@ function setupGallery() {
       const distance = Math.abs(destY - window.scrollY)
       if (distance < 4) {
         releaseLock()
+        updateMeta(clamped, isUserAction)
+        applyFilmstrip(progress)
         return
       }
-      const lockDuration = Math.min(1300, Math.max(480, Math.round(distance * 0.65)))
-      scrollTargetY = destY
-      programmaticLockUntil = performance.now() + lockDuration
-      window.scrollTo({ top: destY, behavior: 'smooth' })
+      // Let smooth scroll drive applyFilmstrip() continuously without jumping ahead
+      releaseLock()
+      window.scrollTo({ top: destY, behavior: REDUCED_MOTION() ? 'auto' : 'smooth' })
     } else if (panels[clamped]) {
+      updateMeta(clamped, isUserAction)
       // Mobile/tablet native scroll-snap horizontal swipe alignment
       const panel = panels[clamped]
       const targetLeft = panel.offsetLeft - (rail.clientWidth - panel.offsetWidth) / 2
@@ -1145,28 +1135,39 @@ function setupScrollSpy() {
     }
   }
 
-  if (typeof IntersectionObserver !== 'undefined') {
-    const ratios = new Map()
-    const io = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((en) => {
-          const id = en.target?.dataset?.section
-          if (id) ratios.set(id, en.isIntersecting ? en.intersectionRatio : 0)
-        })
-        let bestId = ''
-        let bestRatio = 0
-        ratios.forEach((r, id) => {
-          if (r > bestRatio) {
-            bestRatio = r
-            bestId = id
-          }
-        })
-        if (bestId) setActive(bestId)
-      },
-      { rootMargin: '-28% 0px -46% 0px', threshold: [0.05, 0.25, 0.5] }
-    )
-    sections.forEach((sec) => io.observe(sec))
+  let currentId = ''
+  let spyTicking = false
+  const evaluateSpy = () => {
+    spyTicking = false
+    const anchorY = (window.innerHeight || 900) * 0.34
+    let hit = ''
+    for (let i = 0; i < sections.length; i += 1) {
+      const r = sections[i].getBoundingClientRect()
+      if (r.top <= anchorY && r.bottom >= anchorY) {
+        hit = sections[i].dataset.section || ''
+        break
+      }
+    }
+    if (!hit && sections.length) {
+      if (window.scrollY < 160) hit = sections[0].dataset.section || ''
+      else if (window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 24) {
+        hit = sections[sections.length - 1].dataset.section || ''
+      }
+    }
+    if (hit && hit !== currentId) {
+      currentId = hit
+      setActive(hit)
+    }
   }
+  const scheduleSpy = () => {
+    if (!spyTicking) {
+      spyTicking = true
+      requestAnimationFrame(evaluateSpy)
+    }
+  }
+  window.addEventListener('scroll', scheduleSpy, { passive: true })
+  window.addEventListener('resize', scheduleSpy, { passive: true })
+  evaluateSpy()
 
   sliderRecords.push({
     container: nav,
@@ -1433,7 +1434,11 @@ async function hydrateLatestRelease() {
     bindAsset(findAsset(/arm64-portable\.zip$/i), arm64Portable, sizeArm64Port)
 
     const shaAsset = findAsset(/^SHA256SUMS\.txt$/i)
-    if (shaAsset && shaLink) shaLink.href = shaAsset.browser_download_url
+    const shaTopLink = document.getElementById('dl-sha256-top')
+    if (shaAsset) {
+      if (shaLink) shaLink.href = shaAsset.browser_download_url
+      if (shaTopLink) shaTopLink.href = shaAsset.browser_download_url
+    }
   } catch {
     // Graceful fallback to static v0.8.0 release asset links
   } finally {

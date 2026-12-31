@@ -427,6 +427,7 @@ let mockProxies: ProxiesSnapshot = {
 let mockCustomFonts: CustomFontMeta[] = []
 const mockFontData = new Map<string, string>()
 let mockCoreStartedAtMs: number | null = null
+let mockCoreVersion = 'mihomo-preview'
 let mockUploadTotal = 18_420_000
 let mockDownloadTotal = 142_800_000
 let mockTrafficCleared = false
@@ -1152,7 +1153,7 @@ export const api = {
       running,
       pid: running ? 12345 : null,
       mihomoPath: 'C:\\Users\\Demo\\AppData\\Local\\Prismline\\bin\\mihomo.exe',
-      version: 'mihomo-preview',
+      version: mockCoreVersion,
       mixedPort: mockSettings.mixedPort,
       controllerPort: mockSettings.controllerPort,
       configPath: '%LOCALAPPDATA%\\Prismline\\work\\runtime-config.yaml',
@@ -3029,6 +3030,24 @@ export const api = {
     if (isTauriEnv()) {
       return tauriInvoke('get_live_tray_metrics_cmd')
     }
+    if (import.meta.env.VITE_DEMO_MODE === '1') {
+      const proxyGroup = mockProxies.groups.find((g) => g.name === 'PROXY') ?? mockProxies.groups[0]
+      const activeNode = proxyGroup?.now || 'DIRECT'
+      const activeDelayMs = mockProxies.nodes[activeNode]?.delay ?? null
+      const latest = mockTelemetryHistory[mockTelemetryHistory.length - 1]
+      return {
+        coreRunning: mockProxies.coreRunning,
+        proxyMode: mockSettings.proxyMode,
+        upBps: mockProxies.coreRunning ? (latest?.upBps ?? 0) : 0,
+        downBps: mockProxies.coreRunning ? (latest?.downBps ?? 0) : 0,
+        activeConnections: mockProxies.coreRunning ? mockConnections.length : 0,
+        activeGroup: proxyGroup?.name || 'PROXY',
+        activeNode,
+        activeDelayMs,
+        meshPeersOnline: mockEasytierRunningIds.size * 2 + 2,
+        updatedAtMs: Date.now()
+      }
+    }
     return {
       coreRunning: mockProxies.coreRunning,
       proxyMode: mockSettings.proxyMode,
@@ -4407,6 +4426,7 @@ if (import.meta.env.VITE_DEMO_MODE === '1' && !isTauriEnv()) {
   const seed = buildDemoSeed(mockSettings, createDefaultMockEasytierProfile)
   mockSettings = seed.settingsPatch as AppSettings
   mockCoreStartedAtMs = seed.coreStartedAtMs
+  mockCoreVersion = 'v1.19.35'
   mockUploadTotal = seed.uploadTotal
   mockDownloadTotal = seed.downloadTotal
   mockProfiles = seed.profiles

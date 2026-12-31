@@ -14,12 +14,13 @@
     <meta property="og:title" content="Prismline — Windows 原生代理与组网控制台" />
     <meta
       property="og:description"
-      content="一套原生窗口掌控进程级分流、双跳链式与节点池、EasyTier / Tailscale 异地组网与六层自愈体检。开源 GPL-3.0，支持便携版与 SHA256 校验。"
+      content="一套原生窗口掌控进程级分流、双跳链式与独立节点池、EasyTier / Tailscale 异地组网与六层自愈体检。开源 GPL-3.0-or-later，支持便携版与 SHA256 校验。"
     />
     <meta property="og:url" content="https://shyblog.cc.cd/Prismline/" />
     <meta property="og:image" content="https://shyblog.cc.cd/Prismline/assets/og-cover.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Prismline v0.8.0 Windows 原生代理与组网控制台预览图" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Prismline — Windows 原生代理与组网控制台" />
     <meta
@@ -42,17 +43,22 @@
             "applicationCategory": "UtilitiesApplication",
             "softwareVersion": "0.8.0",
             "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+            "author": { "@type": "Person", "name": "shiranzby" },
             "url": "https://shyblog.cc.cd/Prismline/",
             "downloadUrl": "https://github.com/shiranzby/Prismline/releases/download/v0.8.0/Prismline_0.8.0_x64-setup.exe",
-            "description": "面向 Windows 10/11 的原生开源代理与组网控制台，兼容 Clash / Mihomo 订阅，整合进程级应用分流、双跳链式与节点池、EasyTier / Tailscale 异地组网与六层自愈诊断。",
+            "description": "面向 Windows 10/11 的原生开源代理与组网控制台，兼容 Clash / Mihomo 订阅，整合进程级应用分流、双跳链式与独立节点池、EasyTier / Tailscale 异地组网与六层自愈诊断。",
             "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
           },
           {
             "@type": "FAQPage",
             "mainEntity": [
               { "@type": "Question", "name": "会和电脑里现有的 Clash / Mihomo 客户端端口冲突吗？", "acceptedAnswer": { "@type": "Answer", "text": "默认不会。Prismline 使用独立的 :17890 与 :17897 端口，避开常见的 7890 / 7897。" } },
-              { "@type": "Question", "name": "日常使用必须以管理员权限运行吗？", "acceptedAnswer": { "@type": "Answer", "text": "不需要。默认 RuleInject 模式以普通用户权限即可运行，仅按需 TUN 等场景可选安装提权服务。" } },
-              { "@type": "Question", "name": "软件内置代理节点或捆绑 Mihomo / EasyTier 内核吗？", "acceptedAnswer": { "@type": "Answer", "text": "均不内置。安装包约 13.8 MB 为纯开源控制台，首启可一键校验拉取内核或指定本地二进制。" } }
+              { "@type": "Question", "name": "日常使用必须以管理员权限运行吗？", "acceptedAnswer": { "@type": "Answer", "text": "不需要。默认 RuleInject 模式以普通用户权限即可运行，仅按需 TUN、调整网卡跃点或防火墙规则等场景可选安装 PrismlineService。" } },
+              { "@type": "Question", "name": "软件内置代理节点或捆绑 Mihomo / EasyTier 内核吗？", "acceptedAnswer": { "@type": "Answer", "text": "均不内置。安装包约 13.8 MB 为纯开源控制台，首启可一键校验拉取内核或指定本地二进制。" } },
+              { "@type": "Question", "name": "Windows 安装时弹出 SmartScreen 提示怎么办？", "acceptedAnswer": { "@type": "Answer", "text": "个人开源项目暂未购买商业 EV 签名证书，请对照官方 GitHub Releases 的 SHA256SUMS.txt 核验一致后再点仍要运行。" } },
+              { "@type": "Question", "name": "是否向任何第三方上报遥测或使用统计？", "acceptedAnswer": { "@type": "Answer", "text": "不会。客户端不含广告 SDK 或遥测；默认更新策略仅在本地代理不可用时按需经内置 HTTPS 镜像加速拉取，可随时切换直连或仅代理。" } },
+              { "@type": "Question", "name": "如何从 Clash Verge / CFW / Sparkle 平滑迁入？", "acceptedAnswer": { "@type": "Answer", "text": "直接导入现有 Clash / Mihomo 订阅 URL 即可，可在独立 :17890 端口并行验证稳定后再切换系统代理。" } },
+              { "@type": "Question", "name": "重装系统或换电脑时怎么快速迁移配置？", "acceptedAnswer": { "@type": "Answer", "text": "便携版将全部数据保存在同级 data/ 目录整夹拷走即可；也可启用 HTTPS WebDAV 备份，配置热应用失败时自动回滚快照。" } }
             ]
           }
         ]
@@ -73,7 +79,7 @@
         } catch (_) {}
       })();
     </script>
-    <noscript><style>.reveal{opacity:1!important;transform:none!important}</style></noscript>
+    <noscript><style>.reveal{opacity:1!important;transform:none!important}.stage-panel{position:static!important;opacity:1!important;visibility:visible!important;pointer-events:auto!important;transform:none!important;margin-bottom:1rem}.stage-panel[hidden]{display:block!important}.step-desc-wrap{grid-template-rows:1fr!important}.step-desc{opacity:1!important}</style></noscript>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -160,7 +166,10 @@
     <div class="mobile-backdrop" id="mobile-backdrop" hidden></div>
     <div class="mobile-drawer" id="mobile-drawer" role="dialog" aria-modal="true" aria-label="移动端导航菜单" hidden>
       <div class="mobile-drawer-head">
-        <span>页面导航</span>
+        <span class="mobile-drawer-brand">
+          <img src="./prismline-logo.png" alt="" width="22" height="22" aria-hidden="true" />
+          <span>Prismline</span>
+        </span>
         <button type="button" class="icon-btn mobile-drawer-close" id="mobile-drawer-close" aria-label="关闭导航菜单">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
             <path d="M6 6l12 12M18 6L6 18" />
@@ -210,12 +219,12 @@
               <stop offset="100%" stop-color="currentColor" stop-opacity="0.24" />
             </linearGradient>
           </defs>
-          <path d="M-20 440 L570 392" class="prism-incident" stroke-width="1.35" />
-          <polygon points="658,196 492,516 824,516" class="prism-facet" stroke="url(#prismEdgeGrad)" stroke-width="1.2" />
-          <path d="M658 196 L658 516" class="prism-inner-line" stroke-width="0.9" stroke-dasharray="4 6" />
-          <path d="M570 392 L722 332 L1440 142" stroke="url(#prismBeamCyan)" stroke-width="1.6" />
-          <path d="M570 392 L748 394 L1440 394" stroke="url(#prismBeamBlue)" stroke-width="1.8" />
-          <path d="M570 392 L768 456 L1440 648" stroke="url(#prismBeamIndigo)" stroke-width="1.5" />
+          <path d="M-20 420 L480 356" class="prism-incident" stroke-width="1.4" />
+          <polygon points="566,134 398,476 734,476" class="prism-facet" stroke="url(#prismEdgeGrad)" stroke-width="1.35" />
+          <path d="M566 134 L566 476" class="prism-inner-line" stroke-width="0.95" stroke-dasharray="4 6" />
+          <path d="M480 356 L640 286 L1440 112" stroke="url(#prismBeamCyan)" stroke-width="1.8" />
+          <path d="M480 356 L664 358 L1440 364" stroke="url(#prismBeamBlue)" stroke-width="2" />
+          <path d="M480 356 L682 424 L1440 622" stroke="url(#prismBeamIndigo)" stroke-width="1.7" />
         </svg>
         <div class="hero-beam" id="hero-beam" aria-hidden="true"></div>
 
@@ -223,14 +232,14 @@
           <div class="hero-copy" id="hero-copy">
             <div class="eyebrow">
               <span class="status-dot" aria-hidden="true"></span>
-              <span>开源 GPL-3.0 · 兼容 Clash / Mihomo 订阅</span>
+              <span>开源 GPL-3.0-or-later · Tauri v2 + Rust 原生构建</span>
             </div>
             <h1 class="hero-title">
               <span class="nw">Windows 原生代理与组网控制台</span><br />
               一套界面掌控<span class="accent-text nw">分流、链路与诊断</span>
             </h1>
             <p class="hero-sub">
-              基于 Tauri v2 与 Rust 构建，兼容 Clash / Mihomo 订阅，整合进程分流、<span class="keep-word">双跳</span>链式与节点池、EasyTier / Tailscale 异地组网与六层自愈。
+              兼容 Clash / Mihomo 订阅，原生整合进程分流、<span class="keep-word">双跳</span>链式与独立节点池、EasyTier / Tailscale 异地组网、CLI / IDE 代理同步与六层自愈。
             </p>
             <div class="hero-cta">
               <a
@@ -320,8 +329,10 @@
                               <stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
                             </linearGradient>
                           </defs>
-                          <path d="M0,54 L20,50 L36,42 L52,46 L68,26 L84,33 L98,18 L116,29 L132,38 L148,22 L166,14 L182,26 L198,20 L216,32 L234,19 L248,24 L260,16 L260,66 L0,66 Z" fill="url(#heroWaveGrad)" />
-                          <path d="M0,54 L20,50 L36,42 L52,46 L68,26 L84,33 L98,18 L116,29 L132,38 L148,22 L166,14 L182,26 L198,20 L216,32 L234,19 L248,24 L260,16" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linejoin="round" />
+                          <line x1="0" y1="22" x2="260" y2="22" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 4" />
+                          <line x1="0" y1="44" x2="260" y2="44" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 4" />
+                          <path d="M0,54 C18,52 24,42 42,44 C60,46 66,24 88,28 C108,32 114,16 136,24 C156,31 164,14 184,18 C204,22 214,34 232,26 C244,20 252,18 260,16 L260,66 L0,66 Z" fill="url(#heroWaveGrad)" />
+                          <path d="M0,54 C18,52 24,42 42,44 C60,46 66,24 88,28 C108,32 114,16 136,24 C156,31 164,14 184,18 C204,22 214,34 232,26 C244,20 252,18 260,16" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" />
                         </svg>
                       </div>
                       <div class="mock-kv"><span>运行 3 小时 14 分钟</span><strong class="num">连接 5 · 追踪应用 5</strong></div>
@@ -329,13 +340,13 @@
                   </div>
                   <div class="mock-card mock-wide">
                     <div class="mock-card-head">
-                      <span class="mock-title">出口与 AI 探测（127.0.0.1:17890）</span>
-                      <span class="mock-badge is-amber num">风险 51%（中性）· 纯净度 49%</span>
+                      <span class="mock-title">出口与 AI 探测（示例 · 127.0.0.1:17890）</span>
+                      <span class="mock-badge is-green num">风险 18%（低风险）· 纯净度 82%</span>
                     </div>
                     <div class="mock-chips">
-                      <span class="chip-neutral num">203.0.113.50</span>
-                      <span class="chip-neutral">AS142433 · Example Cloud LLC</span>
-                      <span class="chip-amber">广播 IP / 机房 IP</span>
+                      <span class="chip-neutral num">203.0.113.42</span>
+                      <span class="chip-neutral">AS64512 · Demo Cloud Network</span>
+                      <span class="chip-neutral">原生住宅 · 可用性良好</span>
                     </div>
                   </div>
                 </div>
@@ -371,7 +382,7 @@
                 <div class="preview-panel" id="ppanel-chain" role="tabpanel" aria-labelledby="ptab-chain" data-panel="chain" hidden inert>
                   <div class="mock-card mock-wide chain-preview-card">
                     <div class="mock-card-head">
-                      <span class="mock-title">双跳 dialer-proxy 编排 · 静态防环校验</span>
+                      <span class="mock-title">基于 dialer-proxy 的双跳编排 · 静态防环校验</span>
                       <span class="mock-badge is-green num">自建代理链 2</span>
                     </div>
                     <div class="mini-hop-flow">
@@ -443,7 +454,7 @@
                     <div class="mock-card">
                       <div class="mock-card-head">
                         <span class="mock-title">多级智能托盘</span>
-                        <span class="mock-badge is-brand num">常驻 ~15 MB</span>
+                        <span class="mock-badge is-brand num">轻量常驻</span>
                       </div>
                       <div class="mock-kv"><span>策略组与延迟重测</span><strong>直达</strong></div>
                       <div class="mock-kv"><span>组网 / 聚合 / 代理池</span><strong>一键开关</strong></div>
@@ -452,10 +463,10 @@
                   </div>
                   <div class="mock-card mock-wide">
                     <div class="mock-card-head">
-                      <span class="mock-title">后台常驻说明</span>
-                      <span class="mock-badge is-slate">三层解耦</span>
+                      <span class="mock-title">三层解耦与命令行同步</span>
+                      <span class="mock-badge is-slate">原生控制层</span>
                     </div>
-                    <div class="mock-kv"><span>~15 MB 仅指 Rust 控制层托盘常驻</span><strong>不含独立 Mihomo / EasyTier 内核</strong></div>
+                    <div class="mock-kv"><span>支持 Git / NPM / IDE 代理同步与 Ctrl+K 命令面板</span><strong>退出即释放界面层</strong></div>
                   </div>
                 </div>
               </div>
@@ -482,16 +493,16 @@
                     <span class="step-num num">01</span>
                     <span class="step-title">进程级按应用分流</span>
                   </div>
-                  <p class="step-desc">默认免管理员运行 RuleInject 规则注入，必要时按需启用 Wintun 虚拟网卡接管。</p>
+                  <span class="step-desc-wrap"><p class="step-desc">默认免管理员运行 RuleInject 规则注入，必要时按需启用 Wintun 虚拟网卡接管。</p></span>
                   <div class="step-bar"><i class="step-bar-fill"></i></div>
                 </button>
 
                 <button type="button" class="story-step" id="stab-1" role="tab" aria-selected="false" aria-controls="spanel-1" tabindex="-1" data-step="1">
                   <div class="step-meta">
                     <span class="step-num num">02</span>
-                    <span class="step-title">双跳链式与额外自建节点池</span>
+                    <span class="step-title">双跳链式与独立自建节点池</span>
                   </div>
-                  <p class="step-desc">自建落地节点与原订阅解耦存放，可视化串联前置中转并在保存前静态防环路。</p>
+                  <span class="step-desc-wrap"><p class="step-desc">自建落地节点与原订阅解耦存放，可视化串联前置中转并在保存前静态防环路。</p></span>
                   <div class="step-bar"><i class="step-bar-fill"></i></div>
                 </button>
 
@@ -500,7 +511,7 @@
                     <span class="step-num num">03</span>
                     <span class="step-title">高度自定义工作台</span>
                   </div>
-                  <p class="step-desc">强调色、工程网格毛玻璃、布局密度与 CSS 热注入，右侧可实时点按预览。</p>
+                  <span class="step-desc-wrap"><p class="step-desc">强调色、工程网格毛玻璃、布局密度与 CSS 热注入，右侧可实时点按预览。</p></span>
                   <div class="step-bar"><i class="step-bar-fill"></i></div>
                 </button>
 
@@ -509,7 +520,7 @@
                     <span class="step-num num">04</span>
                     <span class="step-title">EasyTier &amp; Tailscale 双协议组网</span>
                   </div>
-                  <p class="step-desc">统一管理多实例异地组网与原生 ICMP 探测，自动维护防抢流直连共存规则。</p>
+                  <span class="step-desc-wrap"><p class="step-desc">统一管理多实例异地组网与原生 ICMP 探测，自动维护防抢流直连共存规则。</p></span>
                   <div class="step-bar"><i class="step-bar-fill"></i></div>
                 </button>
 
@@ -518,7 +529,7 @@
                     <span class="step-num num">05</span>
                     <span class="step-title">六层自愈体检与轻量常驻</span>
                   </div>
-                  <p class="step-desc">一键排查代理与 DNS 残留并支持快照回滚；关闭窗口释放界面内存且不断网。</p>
+                  <span class="step-desc-wrap"><p class="step-desc">一键排查代理与 DNS 残留并支持快照回滚；关闭窗口释放界面内存且不断网。</p></span>
                   <div class="step-bar"><i class="step-bar-fill"></i></div>
                 </button>
               </div>
@@ -611,7 +622,7 @@
                         <div class="chain-connector" aria-hidden="true"><i></i></div>
                         <div class="chain-box is-end">
                           <span class="chain-k">第二跳 · 落地出口</span>
-                          <strong>额外自建节点池</strong>
+                          <strong>独立自建节点池</strong>
                           <span class="chain-tag">HY2 / VLESS / Trojan / TUIC</span>
                         </div>
                       </div>
@@ -686,6 +697,11 @@
                               <div class="lab-tile"><span>悬浮 HUD</span><strong>置顶透明</strong></div>
                               <div class="lab-tile"><span>工作区预设</span><strong>一键导出</strong></div>
                             </div>
+                            <div class="lab-status-strip">
+                              <span class="lab-status-chip">字体栈 PingFang SC</span>
+                              <span class="lab-status-chip">Ctrl+K 命令面板</span>
+                              <span class="lab-status-chip">双主题对比度 AA+</span>
+                            </div>
                           </div>
 
                           <div class="lab-view-pane" id="lab-pane-cards" role="tabpanel" aria-labelledby="lab-tab-cards" data-lab-pane="cards" hidden inert>
@@ -700,6 +716,11 @@
                               <div class="lab-tile"><span>SG 专线 01</span><strong>68 ms</strong></div>
                               <div class="lab-tile"><span>东京高速 01</span><strong>54 ms</strong></div>
                               <div class="lab-tile"><span>西雅图住宅 02</span><strong>178 ms</strong></div>
+                            </div>
+                            <div class="lab-status-strip">
+                              <span class="lab-status-chip">紧凑 / 舒展双密度</span>
+                              <span class="lab-status-chip">实时筛选与高亮</span>
+                              <span class="lab-status-chip">一键恢复默认</span>
                             </div>
                           </div>
 
@@ -716,6 +737,11 @@
                               <div class="lab-tile"><span>异地组网</span><strong>已启用</strong></div>
                               <div class="lab-tile"><span>外部资源</span><strong>按需折叠</strong></div>
                             </div>
+                            <div class="lab-status-strip">
+                              <span class="lab-status-chip">CLI / IDE 同步开关</span>
+                              <span class="lab-status-chip">URL Scheme 唤起</span>
+                              <span class="lab-status-chip">本地配置即时持久化</span>
+                            </div>
                           </div>
 
                           <div class="lab-view-pane" id="lab-pane-css" role="tabpanel" aria-labelledby="lab-tab-css" data-lab-pane="css" hidden inert>
@@ -728,6 +754,11 @@
                                 <div><span class="tok-k">:root</span> { --brand: <span class="tok-g">var(--lab-accent)</span>; }</div>
                                 <div><span class="tok-k">.node-card</span> { border-radius: <span class="tok-g">10px</span>; }</div>
                               </div>
+                            </div>
+                            <div class="lab-status-strip">
+                              <span class="lab-status-chip">严格 CSP 兼容</span>
+                              <span class="lab-status-chip">支持导入导出 JSON</span>
+                              <span class="lab-status-chip">深浅双态独立覆写</span>
                             </div>
                           </div>
                         </div>
@@ -787,13 +818,14 @@
                           <span class="mock-badge is-green">快照可回滚</span>
                         </div>
                         <div class="audit-rows">
-                          <div class="audit-row"><span>系统代理与租约锁</span><strong class="tone-green">正常</strong></div>
-                          <div class="audit-row"><span>WinHTTP 与 WPAD 残留</span><strong class="tone-green">干净</strong></div>
-                          <div class="audit-row"><span>DNS 劫持与 TTFB 三轮</span><strong class="tone-green">正常</strong></div>
-                          <div class="audit-row"><span>来回程路由追踪</span><strong class="tone-green">可用</strong></div>
-                          <div class="audit-row"><span>网卡跃点与端口冲突</span><strong class="tone-green">无冲突</strong></div>
-                          <div class="audit-row"><span>双通道真实带宽测速</span><strong class="tone-green">就绪</strong></div>
+                          <div class="audit-row"><span>L1 · 网卡 DNS 与 Fake-IP 残留</span><strong class="tone-green">正常</strong></div>
+                          <div class="audit-row"><span>L2 · Windows 系统代理与 PAC 孤儿</span><strong class="tone-green">正常</strong></div>
+                          <div class="audit-row"><span>L2 · WPAD 自动代理探测</span><strong class="tone-green">已关闭</strong></div>
+                          <div class="audit-row"><span>L3 · 本地代理端口与进程占用</span><strong class="tone-green">无冲突</strong></div>
+                          <div class="audit-row"><span>L4 · 开发工具 / Git / WinHTTP 环境</span><strong class="tone-green">干净</strong></div>
+                          <div class="audit-row"><span>L5 · 真实 IP 模式与防覆写基线</span><strong class="tone-green">已保护</strong></div>
                         </div>
+                        <p class="audit-footnote">工具箱另含独立扩展页签：HTTP 首包延迟探测、来回程路由追踪、网卡跃点调节与双通道带宽测速。</p>
                       </div>
                       <div class="lightweight-card">
                         <div class="mock-card-head">
@@ -814,7 +846,7 @@
                             <span class="muted-txt">独立运行</span>
                           </div>
                         </div>
-                        <p class="memory-footnote">注：~15 MB 仅指释放窗口后的 Rust 原生控制层占用，不含<span class="keep-word">后台</span>独立运行的代理与组网内核。</p>
+                        <p class="memory-footnote">注：Windows 11 x64 释放窗口后控制层工作集约 15 MB；主窗口按需驻留 WebView2，独立 Mihomo / EasyTier 内核视规则集另计。</p>
                       </div>
                     </div>
                   </div>
@@ -831,7 +863,7 @@
           <div class="section-head reveal">
             <span class="section-tag">核心能力矩阵</span>
             <h2>为进阶玩家与工程师设计的十大核心能力</h2>
-            <p>将原本分散在多个客户端、脚本和排查工具中的<span class="keep-word">高频</span>能力收束为一套清晰的 Windows 原生控制台。</p>
+            <p>将原本分散在多个客户端、脚本和排查工具中的<span class="keep-word">高频能力</span>收束为一套清晰的 Windows 原生控制台。</p>
           </div>
 
           <div class="cap-filter-wrap reveal">
@@ -873,7 +905,7 @@
                   <h3>双跳链式代理与自建节点池</h3>
                   <span class="cap-num num">02</span>
                 </div>
-                <p>自建落地节点与原订阅解耦存放，串联前置中转并自动静态防环。</p>
+                <p>自建落地节点与原订阅解耦存放，串联前置中转并自动<span class="keep-word">静态防环</span>。</p>
                 <div class="cap-foot">
                   <div class="cap-tags"><span>双跳编排</span><span>独立节点池</span><span>环路检测</span></div>
                   <a href="./demo/?page=chains" class="cap-try">在线演示 →</a>
@@ -975,7 +1007,7 @@
                   <h3>多级托盘、悬浮 HUD 与轻量模式</h3>
                   <span class="cap-num num">08</span>
                 </div>
-                <p>关闭窗口释放 WebView2，后台托盘常驻约 15 MB（不含独立内核），不断网。</p>
+                <p>关闭窗口释放 WebView2，由 Rust 原生控制层托盘轻量驻留不断网，支持悬浮 HUD 与快捷切换。</p>
                 <div class="cap-foot">
                   <div class="cap-tags"><span>多级托盘</span><span>悬浮 HUD</span><span>轻量常驻</span></div>
                   <a href="./demo/?page=dashboard" class="cap-try">在线演示 →</a>
@@ -985,14 +1017,14 @@
 
             <article class="cap-card" data-category="ops">
               <div class="cap-icon-shell">
-                <img src="./assets/icons/cap-09.png" alt="IPPure 出口探测与节点监控图标" width="64" height="64" loading="lazy" decoding="async" />
+                <img src="./assets/icons/cap-09.png" alt="出口纯净度探测与节点监控图标" width="64" height="64" loading="lazy" decoding="async" />
               </div>
               <div class="cap-body">
                 <div class="cap-head">
-                  <h3>IPPure 出口探测与节点监控</h3>
+                  <h3>出口纯净度探测与节点监控</h3>
                   <span class="cap-num num">09</span>
                 </div>
-                <p>同屏对比直连与代理出口纯净度、风险评分及 AI 可用性，持续采样延迟抖动。</p>
+                <p>接入第三方 IPPure 同屏对比直连与代理出口纯净度、风险评分及 AI 可用性，持续采样延迟抖动。</p>
                 <div class="cap-foot">
                   <div class="cap-tags"><span>双轨出口</span><span>AI 可用性</span><span>持续采样</span></div>
                   <a href="./demo/?page=node_monitor" class="cap-try">在线演示 →</a>
@@ -1035,13 +1067,14 @@
                 <div class="gallery-tabs" id="gallery-tabs" role="group" aria-label="切换控制台工作区画幅">
                   <span class="seg-slider" id="gallery-slider" aria-hidden="true"></span>
                   <button type="button" class="gallery-tab is-active" id="gtab-dashboard" aria-pressed="true" data-gallery="dashboard" data-gidx="0">概览仪表盘</button>
-                  <button type="button" class="gallery-tab" id="gtab-apps" aria-pressed="false" data-gallery="apps" data-gidx="1">应用分流</button>
-                  <button type="button" class="gallery-tab" id="gtab-chains" aria-pressed="false" data-gallery="chains" data-gidx="2">链式代理</button>
-                  <button type="button" class="gallery-tab" id="gtab-mesh" aria-pressed="false" data-gallery="mesh" data-gidx="3">异地组网</button>
+                  <button type="button" class="gallery-tab" id="gtab-apps" aria-pressed="false" tabindex="-1" data-gallery="apps" data-gidx="1">应用分流</button>
+                  <button type="button" class="gallery-tab" id="gtab-chains" aria-pressed="false" tabindex="-1" data-gallery="chains" data-gidx="2">链式代理</button>
+                  <button type="button" class="gallery-tab" id="gtab-mesh" aria-pressed="false" tabindex="-1" data-gallery="mesh" data-gidx="3">异地组网</button>
                 </div>
               </div>
             </div>
 
+            <div class="gallery-aperture-mask">
             <div class="gallery-aperture" id="gallery-aperture" role="region" aria-roledescription="carousel" aria-label="控制台核心工作区画幅">
               <div class="gallery-rail" id="gallery-rail">
                 <figure class="gallery-panel is-active" id="gpanel-dashboard" role="group" aria-roledescription="slide" aria-label="1 / 4 概览仪表盘" data-gallery-panel="dashboard" data-gidx="0">
@@ -1051,20 +1084,21 @@
                 </figure>
                 <figure class="gallery-panel" id="gpanel-apps" role="group" aria-roledescription="slide" aria-label="2 / 4 应用分流" data-gallery-panel="apps" data-gidx="1">
                   <button type="button" class="gallery-card-btn" data-gopen="1" tabindex="-1" aria-label="切换至：应用分流">
-                    <img src="./assets/screens/screen-apps.webp" alt="Prismline 应用分流界面：RuleInject 规则置顶注入、按需 TUN 与父进程链继承" width="1280" height="780" decoding="async" />
+                    <img src="./assets/screens/screen-apps.webp" alt="Prismline 应用分流界面：RuleInject 规则置顶注入、按需 TUN 与父进程链继承" width="1280" height="780" loading="lazy" decoding="async" />
                   </button>
                 </figure>
                 <figure class="gallery-panel" id="gpanel-chains" role="group" aria-roledescription="slide" aria-label="3 / 4 链式代理" data-gallery-panel="chains" data-gidx="2">
                   <button type="button" class="gallery-card-btn" data-gopen="2" tabindex="-1" aria-label="切换至：链式代理">
-                    <img src="./assets/screens/screen-chains.webp" alt="Prismline 链式代理界面：可视化双跳编排、静态防环校验与独立节点库" width="1280" height="780" decoding="async" />
+                    <img src="./assets/screens/screen-chains.webp" alt="Prismline 链式代理界面：可视化双跳编排、静态防环校验与独立节点库" width="1280" height="780" loading="lazy" decoding="async" />
                   </button>
                 </figure>
                 <figure class="gallery-panel" id="gpanel-mesh" role="group" aria-roledescription="slide" aria-label="4 / 4 异地组网" data-gallery-panel="mesh" data-gidx="3">
                   <button type="button" class="gallery-card-btn" data-gopen="3" tabindex="-1" aria-label="切换至：异地组网">
-                    <img src="./assets/screens/screen-mesh.webp" alt="Prismline 异地组网界面：EasyTier 多实例管控与 Tailscale 双协议共存" width="1280" height="780" decoding="async" />
+                    <img src="./assets/screens/screen-mesh.webp" alt="Prismline 异地组网界面：EasyTier 多实例管控与 Tailscale 双协议共存" width="1280" height="780" loading="lazy" decoding="async" />
                   </button>
                 </figure>
               </div>
+            </div>
             </div>
 
             <div class="container">
@@ -1098,6 +1132,7 @@
 
       <!-- Accessible Native Lightbox Dialog -->
       <dialog class="gallery-lightbox" id="gallery-lightbox" aria-labelledby="lightbox-title">
+        <div class="lightbox-inner">
         <div class="lightbox-head">
           <div class="lightbox-meta">
             <span class="lightbox-index num" id="lightbox-index">01 / 04</span>
@@ -1127,6 +1162,7 @@
         </div>
         <p class="lightbox-caption" id="lightbox-summary">:17890 代理入口、实时吞吐与双轨出口同屏呈现</p>
         <p class="sr-only" id="lightbox-status" role="status" aria-live="polite" aria-atomic="true"></p>
+        </div>
       </dialog>
 
       <!-- Chapter 5: Security & Zero-Destruction Trust Section -->
@@ -1177,7 +1213,7 @@
                 </div>
                 <h3>日常免管理员，可选加固服务按需启用</h3>
               </div>
-              <p>常规规则注入以普通权限运行；安装可选服务时由主程序自复制至固定目录，直调 Win32 SCM，<span class="keep-word">零脚本</span>调用。</p>
+              <p>常规规则注入以普通权限运行；安装可选服务时自复制至固定目录，直调 Win32 SCM，安装阶段零 PowerShell / <code>sc.exe</code> 脚本调用。</p>
               <div class="trust-spec">PrismlineService.exe --service · ADMIN_ONLY_SDDL · PID Check</div>
             </article>
 
@@ -1192,8 +1228,8 @@
                 </div>
                 <h3>零网络覆写沙箱与供应链强校验</h3>
               </div>
-              <p>JS 覆写在断网 Worker 限时 1.5s 执行；Mihomo / EasyTier 拉取均核验 SHA256 与 ZIP 目录，Mihomo 另做冒烟回滚。</p>
-              <div class="trust-spec">Blob Worker · GitHub HTTPS · SHA256 + PE MZ + -v/-t</div>
+              <p>JS 覆写在断网 Worker 限时 1.5s 执行；内核更新校验源站白名单与 SHA256（默认 <code>auto</code> 可选直连或仅代理镜像策略）。</p>
+              <div class="trust-spec">Blob Worker · SHA256 + ZipSlip + PE MZ · Mirror Toggle</div>
             </article>
           </div>
 
@@ -1222,12 +1258,12 @@
             </article>
 
             <div class="arch-link" aria-hidden="true">
-              <svg viewBox="0 0 64 24" fill="none">
-                <text x="30" y="7" text-anchor="middle" class="arch-link-label">IPC</text>
-                <path d="M2 15h54" stroke="currentColor" stroke-opacity="0.26" stroke-width="2.2" stroke-dasharray="4 4" />
-                <path d="M2 15h54" class="arch-signal-line" pathLength="100" stroke-width="2.4" />
-                <circle cx="2" cy="15" r="3" class="arch-signal-dot" />
-                <path d="M51 10l6 5-6 5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+              <svg viewBox="0 0 64 30" fill="none">
+                <text x="29" y="10" text-anchor="middle" class="arch-link-label">IPC</text>
+                <path d="M2 20h54" stroke="currentColor" stroke-opacity="0.26" stroke-width="2.2" stroke-dasharray="4 4" />
+                <path d="M2 20h54" class="arch-signal-line" pathLength="100" stroke-width="2.4" />
+                <circle cx="2" cy="20" r="3" class="arch-signal-dot" />
+                <path d="M51 15l6 5-6 5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
             </div>
 
@@ -1238,19 +1274,19 @@
             </article>
 
             <div class="arch-link" aria-hidden="true">
-              <svg viewBox="0 0 64 24" fill="none">
-                <text x="30" y="7" text-anchor="middle" class="arch-link-label">托管</text>
-                <path d="M2 15h54" stroke="currentColor" stroke-opacity="0.26" stroke-width="2.2" stroke-dasharray="4 4" />
-                <path d="M2 15h54" class="arch-signal-line" pathLength="100" stroke-width="2.4" />
-                <circle cx="2" cy="15" r="3" class="arch-signal-dot" />
-                <path d="M51 10l6 5-6 5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+              <svg viewBox="0 0 64 30" fill="none">
+                <text x="29" y="10" text-anchor="middle" class="arch-link-label">托管</text>
+                <path d="M2 20h54" stroke="currentColor" stroke-opacity="0.26" stroke-width="2.2" stroke-dasharray="4 4" />
+                <path d="M2 20h54" class="arch-signal-line" pathLength="100" stroke-width="2.4" />
+                <circle cx="2" cy="20" r="3" class="arch-signal-dot" />
+                <path d="M51 15l6 5-6 5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
             </div>
 
             <article class="arch-node" data-arch-node="2">
               <div class="arch-layer">数据层 · Data Plane</div>
               <h3>Mihomo · EasyTier · Wintun</h3>
-              <p>统一托管代理转发、虚拟异地组网与多端口独立出口，支持保留内核平滑退出。</p>
+              <p>统一托管代理转发、虚拟异地组网与多端口<span class="keep-word">独立出口</span>，支持保留内核平滑退出。</p>
             </article>
           </div>
 
@@ -1269,23 +1305,28 @@
 
           <div class="compare-card reveal">
             <table class="compare-table">
+              <colgroup>
+                <col class="col-dim" />
+                <col class="col-prism-w" />
+                <col class="col-other" />
+              </colgroup>
               <thead>
                 <tr>
                   <th>核心维度</th>
                   <th class="col-prism">Prismline（单控制台原生整合）</th>
-                  <th>传统客户端 + 多工具拼凑</th>
+                  <th>同类单功能 GUI / 多工具拼凑</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
                   <td>架构与后台驻留</td>
-                  <td class="col-prism"><strong>Tauri v2 + Rust 三层解耦</strong>；关闭窗口释放 WebView2，后台托盘常驻 ~15 MB（不含独立<span class="keep-word">内核</span>）</td>
-                  <td>常见 Electron 客户端常驻后台开销较高（约 150–300 MB），或缺少多级托盘直控<span class="keep-word">能力</span></td>
+                  <td class="col-prism"><strong>Tauri v2 + Rust 三层解耦</strong>；关闭窗口释放 WebView2，后台控制层常驻 ~15 MB（Win 11 x64，不含<span class="keep-word">独立内核</span>）</td>
+                  <td>Electron 客户端常驻约 150–300 MB；部分 Tauri GUI 仍缺多级托盘<span class="keep-word">直控能力</span></td>
                 </tr>
                 <tr>
-                  <td>进程级按应用分流</td>
-                  <td class="col-prism"><strong>双引擎协同</strong>（默认免管理员 RuleInject / 按需 Wintun TUN）+ 父进程链匹配</td>
-                  <td>常需配合外部代理转发工具或自行维护规则列表</td>
+                  <td>进程分流与 CLI 同步</td>
+                  <td class="col-prism"><strong>双引擎协同</strong>（默认 RuleInject / 按需 Wintun TUN）+ 父进程链 + CLI / IDE 代理同步</td>
+                  <td>常需配合外部代理转发工具，或手工改写 Git / NPM / 终端代理变量</td>
                 </tr>
                 <tr>
                   <td>双跳链式与自建节点池</td>
@@ -1342,7 +1383,7 @@
             <details class="faq-item">
               <summary>日常使用必须以管理员权限运行吗？</summary>
               <div class="faq-body">
-                不需要。默认的 <code>RuleInject</code> 模式以普通用户权限即可运行并完成规则分流与订阅管理。仅在启用按需虚拟网卡（TUN）或绑定低位端口等需要提权的场景下，才可按需安装可选的 <code>PrismlineService</code> 辅助服务。
+                不需要。默认的 <code>RuleInject</code> 模式以普通用户权限即可运行并完成规则分流与订阅管理。仅在启用按需虚拟网卡（TUN）、调整网卡跃点或写入系统防火墙规则等需要提权的场景下，才可按需安装可选的 <code>PrismlineService</code> 辅助服务（受控端口范围 <code>1024–65534</code>）。
               </div>
             </details>
 
@@ -1363,7 +1404,7 @@
             <details class="faq-item">
               <summary>如何离线升级或切换不同版本的 Mihomo / EasyTier 内核？</summary>
               <div class="faq-body">
-                在线更新器强制校验 GitHub HTTPS 白名单、SHA256、ZIP 中央目录安全边界与 PE 文件头（Mihomo 额外执行 <code>-v</code> / <code>-t</code> 冒烟测试并支持失败自动回滚）。如需离线升级，直接在设置页选择本机官方二进制路径即可生效。
+                在线更新器强制校验官方 GitHub 源站白名单、SHA256、ZIP 中央目录安全边界与 PE 文件头（Mihomo 额外执行 <code>-v</code> / <code>-t</code> 冒烟测试并支持失败自动回滚）。传输层默认 <code>auto</code> 模式在本地代理不可用时按需经内置 HTTPS 镜像加速下载，也可在设置切换为 <code>direct</code> 或 <code>proxy_only</code>。如需离线升级，直接选择本机官方二进制路径即可生效。
               </div>
             </details>
 
@@ -1377,7 +1418,7 @@
             <details class="faq-item">
               <summary>是否向任何第三方上报遥测或使用统计？</summary>
               <div class="faq-body">
-                不会。桌面客户端不含任何广告 SDK、埋点或使用统计上报，仅在你主动检查更新、拉取订阅、执行出口探测（如 <code>my.ippure.com</code>）或使用 WebDAV 备份时发起对应网络请求。官网静态页仅在打开时请求 GitHub Releases API 同步最新版本号。
+                不会。桌面客户端不含任何广告 SDK、埋点或使用统计上报，仅在你主动检查更新、拉取订阅、执行出口探测（如 <code>my.ippure.com</code>）或使用 WebDAV 备份时发起对应网络请求。默认 <code>auto</code> 镜像策略下，若本地代理不可用，内核更新下载可能经内置公共 HTTPS 镜像中转（均强制 SHA256 校验，可在设置关闭）。官网静态页仅在打开时请求 GitHub Releases API 同步最新版本号。
               </div>
             </details>
 
@@ -1398,14 +1439,14 @@
             <details class="faq-item">
               <summary>彻底卸载时如何清理可选提权服务与共存规则？</summary>
               <div class="faq-body">
-                若曾安装可选 <code>PrismlineService</code>，先在「设置」中点击卸载服务并关闭系统代理接管，再通过系统设置或卸载程序移除主程序即可；便携版删除同级目录（含 <code>data/</code>）不会残留注册表项。
+                若曾安装可选 <code>PrismlineService</code>，先在「设置」中点击卸载服务并关闭系统代理接管，再通过系统设置或卸载程序移除主程序即可；若曾手动添加防火墙放行或杀软排除项可一并移除。便携版删除同级目录（含 <code>data/</code>）不会残留注册表项。
               </div>
             </details>
 
             <details class="faq-item">
               <summary>重装系统或换电脑时怎么快速迁移配置？</summary>
               <div class="faq-body">
-                推荐两种方式：一是使用便携版 ZIP（内置 <code>portable.flag</code>，所有配置、订阅、自建节点池与数据均保存于同级 <code>data/</code> 目录，整夹拷走即可）；二是在设置中启用 HTTPS WebDAV 备份，支持原子回滚恢复。
+                推荐两种方式：一是使用便携版 ZIP（内置 <code>portable.flag</code>，所有配置、订阅、自建节点池与数据均保存于同级 <code>data/</code> 目录，整夹拷走即可）；二是在设置中启用 HTTPS WebDAV 备份，支持单文件原子写入，且配置热应用或重启失败时自动回滚至恢复前快照。
               </div>
             </details>
           </div>
@@ -1435,7 +1476,7 @@
               <span>开源项目暂未购 EV 证书，若遇 SmartScreen 核验哈希后点「更多信息 → 仍要运行」</span>
             </div>
             <div class="dl-notice-item dl-hash-item">
-              <strong>PowerShell 校验</strong>
+              <strong>PowerShell 校验 · <a class="dl-inline-link" href="https://github.com/shiranzby/Prismline/releases/download/v0.8.0/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer" id="dl-sha256-top">核对 SHA256SUMS.txt</a></strong>
               <div class="hash-copy-row">
                 <code id="hash-cmd-text">Get-FileHash .\Prismline_0.8.0_x64-setup.exe -Algorithm SHA256</code>
                 <button type="button" class="btn-copy-hash" id="copy-hash-btn" aria-label="复制 SHA256 校验命令">复制</button>
@@ -1545,6 +1586,7 @@
           <a href="https://github.com/shiranzby/Prismline/blob/main/NOTICE" target="_blank" rel="noopener noreferrer">NOTICE</a>
           <a href="https://github.com/shiranzby/Prismline/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">Third-Party</a>
           <a href="https://github.com/shiranzby/Prismline/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">更新日志</a>
+          <a href="https://github.com/shiranzby/Prismline/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">参与贡献</a>
           <a href="https://github.com/shiranzby/Prismline/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">安全说明</a>
         </div>
       </div>

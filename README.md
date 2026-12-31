@@ -56,7 +56,7 @@
 
 - **单二进制架构**：可选的提权辅助服务（`PrismlineService`）已直接内置于 `Prismline.exe`（`--service`）。默认的 `RuleInject` 模式以普通用户权限运行，无需后台服务。
 - **便携模式**：将便携版 ZIP 解压至任意目录即可使用；内置的 `portable.flag` 会将所有数据保存在 `<app_dir>/data` 中。
-- **Mihomo 内核**：可在 **设置** 中选择现有 `mihomo.exe`、手动放入 `<data_dir>/bin/mihomo.exe`，或使用内置的 SHA256 校验更新器获取。
+- **外置内核更新器**：可在 **设置** 中选择现有 `mihomo.exe` / `easytier-core.exe`、手动放入 `<data_dir>/bin/`，或使用内置经 SHA256 校验的 Mihomo / EasyTier 更新器获取。
 
 ## 安全与隔离
 
@@ -64,7 +64,7 @@
 - **租约式系统代理与 PAC**：仅在显式启用时写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`，通过租约文件感知外部接管，并在退出或关闭时干净恢复原状。
 - **最小权限与加固服务**：默认以普通用户权限（`Medium Mandatory Level`）运行；可选 Windows 服务会部署至 `%ProgramData%\PrismlineService\PrismlineService.exe`，并配置 `SYSTEM` + `Administrators` DACL、显式命名管道 SDDL，以及在发送鉴权令牌前校验服务端 PID。
 - **严格 CSP 与沙箱**：启用 `script-src 'self'; worker-src blob:;`，完全禁用 `'unsafe-eval'`；JS 覆写在无网络的 Blob Web Worker 中运行，并强制 1.5s 超时终止。
-- **供应链校验**：内核更新强制限制 HTTPS GitHub 白名单、128 MiB 流式上限、SHA256 校验、ZIP 中央目录 ZipSlip / 压缩炸弹检查、PE 头校验，以及带自动回滚的 `-v` / `-t` 冒烟测试。
+- **供应链校验与镜像策略**：内核更新校验官方 GitHub 源站 HTTPS 白名单、128 MiB 流式上限、SHA256 校验、ZIP 中央目录 ZipSlip / 压缩炸弹检查与 PE 头校验（Mihomo 另做带自动回滚的 `-v` / `-t` 冒烟测试）。传输层默认 `auto` 模式在本地代理不可用时按需经内置第三方 HTTPS 镜像（`ghfast.top`、`gh-proxy.com`、`mirror.ghproxy.com`、`ghproxy.net`）加速下载，可在 **设置** 切换为 `direct`（直连）或 `proxy_only`（仅代理）。
 - **环境变量隔离**：设置 `PRISMLINE_DATA_DIR` 后可完全隔离全部状态，禁用宿主机代理 / 开机自启 / URL Scheme / 服务变更，并跳过首次启动自动迁移。
 
 ## 快捷键

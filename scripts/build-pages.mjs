@@ -52,6 +52,41 @@ if (viteRes.status !== 0) {
   throw new Error(`vite demo build failed with status ${viteRes.status}`)
 }
 
+// 3b. Strip 8.3 MB unsubsetted HarmonyOS fonts from demo output (tokens.css falls back cleanly to PingFang SC / system fonts)
+//     and align demo initial theme fallback to 'dark' to match the landing site with zero flash.
+rmSync(path.join(demoOutDir, 'fonts'), { recursive: true, force: true })
+const demoAssetsDir = path.join(demoOutDir, 'assets')
+const cssFiles = readdirSync(demoAssetsDir).filter((f) => f.endsWith('.css'))
+for (const f of cssFiles) {
+  const cssPath = path.join(demoAssetsDir, f)
+  const rawCss = readFileSync(cssPath, 'utf8')
+  const strippedCss = rawCss.replace(
+    /@font-face\s*\{[^}]*HarmonyOS_Sans_SC_(?:Regular|Medium)\.woff2[^}]*\}/g,
+    ''
+  )
+  if (strippedCss !== rawCss) {
+    writeFileSync(cssPath, strippedCss, 'utf8')
+  }
+}
+const demoThemeInitPath = path.join(demoOutDir, 'theme-init.js')
+if (existsSync(demoThemeInitPath)) {
+  const rawThemeInit = readFileSync(demoThemeInitPath, 'utf8')
+  const darkDefaultInit = rawThemeInit.replace(
+    /matchMedia\(['"]\(prefers-color-scheme:dark\)['"]\)\.matches\s*\?\s*['"]dark['"]\s*:\s*['"]light['"]/,
+    "(() => { try { localStorage.setItem('prismline-theme', 'dark') } catch (_) {} return 'dark' })()"
+  )
+  writeFileSync(demoThemeInitPath, darkDefaultInit, 'utf8')
+}
+const demoIndexPath = path.join(demoOutDir, 'index.html')
+if (existsSync(demoIndexPath)) {
+  const rawDemoHtml = readFileSync(demoIndexPath, 'utf8')
+  writeFileSync(
+    demoIndexPath,
+    rawDemoHtml.replace('data-mode="light" data-theme="light"', 'data-mode="dark" data-theme="dark"'),
+    'utf8'
+  )
+}
+
 // 4. Post-build integrity checks
 const requiredPaths = [
   path.join(distPages, 'index.html'),
@@ -77,13 +112,17 @@ for (const p of requiredPaths) {
   }
 }
 
-const demoAssetsDir = path.join(demoOutDir, 'assets')
-const cssFiles = readdirSync(demoAssetsDir).filter((f) => f.endsWith('.css'))
 for (const f of cssFiles) {
   const css = readFileSync(path.join(demoAssetsDir, f), 'utf8')
   if (/url\(\s*['"]?\/fonts\//.test(css)) {
     throw new Error(`[build-pages] root-relative /fonts/ URL leaked into ${f}`)
   }
+  if (/HarmonyOS_Sans_SC_(?:Regular|Medium)\.woff2/.test(css)) {
+    throw new Error(`[build-pages] unsubsetted HarmonyOS font reference leaked into ${f}`)
+  }
+}
+if (existsSync(path.join(demoOutDir, 'fonts'))) {
+  throw new Error('[build-pages] dist-pages/demo/fonts should be removed')
 }
 
 const demoHtml = readFileSync(path.join(demoOutDir, 'index.html'), 'utf8')
