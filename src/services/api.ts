@@ -1646,7 +1646,7 @@ export const api = {
     return {
       viaProxy: effectiveProxy,
       routeMode: effectiveProxy ? 'sysproxy' : 'direct',
-      routeLabel: effectiveProxy ? '系统代理 (127.0.0.1:7890)' : '网卡直连',
+      routeLabel: effectiveProxy ? `系统代理 (127.0.0.1:${mockSettings.mixedPort || 17890})` : '网卡直连',
       provider: effectiveProxy ? 'my.ippure.com' : 'ip-api.com',
       ip: effectiveProxy ? '203.0.113.50' : '198.51.100.16',
       country: effectiveProxy ? '新加坡' : '中国',

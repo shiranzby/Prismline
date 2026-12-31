@@ -25,7 +25,7 @@ function assertValidWebp(filePath: string): void {
   expect(buf.subarray(8, 12).toString('ascii')).toBe('WEBP')
 }
 
-describe('R120/R121 official website & commercial quality gates', () => {
+describe('R120/R121/R122 official website & commercial quality gates', () => {
   const emojiRegex = /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}]/u
 
   it('contains zero emoji across website files and README documents', () => {
@@ -151,5 +151,55 @@ describe('R120/R121 official website & commercial quality gates', () => {
     expect(css).toContain('position: sticky')
     expect(css).toContain('clamp(')
     expect(css).toContain(':focus-visible')
+  })
+
+  it('enforces R122 inert focus isolation, real v0.8.0 direct links, memory tiers and mobile ergonomics', () => {
+    const html = readRepoFile('website/index.html')
+    const css = readRepoFile('website/styles.css')
+    const js = readRepoFile('website/main.js')
+
+    // Static inert attributes on hidden overlapping panels (WCAG 2.4.3 / 4.1.2)
+    for (const id of [
+      'spanel-1', 'spanel-2', 'spanel-3', 'spanel-4',
+      'gpanel-apps', 'gpanel-chains', 'gpanel-mesh',
+      'ppanel-apps', 'ppanel-chain', 'ppanel-mesh', 'ppanel-toolbox'
+    ]) {
+      const m = html.match(new RegExp(`id="${id}"[^>]*\\binert\\b`))
+      expect(m, `Expected static inert attribute on #${id}`).not.toBeNull()
+    }
+
+    // Real v0.8.0 direct asset fallback URLs + tiered CTA classes + honest disclosure
+    expect(html).toContain('releases/download/v0.8.0/Prismline_0.8.0_x64-setup.exe')
+    expect(html).toContain('releases/download/v0.8.0/Prismline_0.8.0_arm64-setup.exe')
+    expect(html).toContain('releases/download/v0.8.0/Prismline_0.8.0_x64-portable.zip')
+    expect(html).toContain('releases/download/v0.8.0/Prismline_0.8.0_arm64-portable.zip')
+    expect(html).toContain('releases/download/v0.8.0/SHA256SUMS.txt')
+    expect(html).toContain('dl-card-primary')
+    expect(html).toContain('btn-secondary-brand')
+    expect(html).toContain('cap-filter-status')
+    expect(html).toContain('gallery-caption-bar')
+    expect(html).toContain('memory-tiers')
+    expect(html).not.toContain('gallery-titlebar')
+    expect(html).not.toContain('ring-compare')
+    expect(html).not.toContain('win-caption-btns')
+    expect(html).toContain('ADMIN_ONLY_SDDL')
+    expect(html).toContain('Prismline.exe --service')
+
+    // CSS gates: visibility: hidden on stacked panels, 28px swatch box, no mobile seg-slider hide
+    expect(css).toContain('visibility: hidden')
+    expect(css).toMatch(/\.swatch-btn\s*\{[^}]*width:\s*28px[^}]*height:\s*28px/s)
+    expect(css).not.toContain('ring-compare')
+    expect(css).toContain('min-height: 720px')
+    expect(css).toContain('--icon-scale: 1.22')
+    expect(css).not.toMatch(/@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*\.seg-slider\s*\{\s*display:\s*none/)
+
+    // JS gates: inert toggling, scrollIntoView, gesture lock release, zero-jump offset, aria-live
+    expect(js).toContain('.inert =')
+    expect(js).toContain('scrollIntoView')
+    expect(js).toContain('wheel')
+    expect(js).toContain('touchstart')
+    expect(js).toContain('CLICK_STEP_OFFSET = 0.45')
+    expect(js).toContain('cap-filter-status')
+    expect(js).toContain('isStickyStoryViewport')
   })
 })
