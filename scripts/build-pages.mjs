@@ -18,7 +18,10 @@ rmSync(distPages, { recursive: true, force: true })
 mkdirSync(distPages, { recursive: true })
 
 // 1. Copy official landing site assets (uses fast native OS font stack; zero 8.3MB landing font payload)
-cpSync(websiteDir, distPages, { recursive: true })
+cpSync(websiteDir, distPages, {
+  recursive: true,
+  filter: source => source !== path.join(websiteDir, 'assets', 'icons')
+})
 for (const file of ['prismline-logo.png', 'favicon.png']) {
   cpSync(path.join(repoRoot, 'public', file), path.join(distPages, file))
 }
@@ -53,7 +56,6 @@ if (viteRes.status !== 0) {
 }
 
 // 3b. Strip 8.3 MB unsubsetted HarmonyOS fonts from demo output (tokens.css falls back cleanly to PingFang SC / system fonts)
-//     and align demo initial theme fallback to 'dark' to match the landing site with zero flash.
 rmSync(path.join(demoOutDir, 'fonts'), { recursive: true, force: true })
 const demoAssetsDir = path.join(demoOutDir, 'assets')
 const cssFiles = readdirSync(demoAssetsDir).filter((f) => f.endsWith('.css'))
@@ -68,24 +70,6 @@ for (const f of cssFiles) {
     writeFileSync(cssPath, strippedCss, 'utf8')
   }
 }
-const demoThemeInitPath = path.join(demoOutDir, 'theme-init.js')
-if (existsSync(demoThemeInitPath)) {
-  const rawThemeInit = readFileSync(demoThemeInitPath, 'utf8')
-  const darkDefaultInit = rawThemeInit.replace(
-    /matchMedia\(['"]\(prefers-color-scheme:dark\)['"]\)\.matches\s*\?\s*['"]dark['"]\s*:\s*['"]light['"]/,
-    "(() => { try { localStorage.setItem('prismline-theme', 'dark') } catch (_) {} return 'dark' })()"
-  )
-  writeFileSync(demoThemeInitPath, darkDefaultInit, 'utf8')
-}
-const demoIndexPath = path.join(demoOutDir, 'index.html')
-if (existsSync(demoIndexPath)) {
-  const rawDemoHtml = readFileSync(demoIndexPath, 'utf8')
-  writeFileSync(
-    demoIndexPath,
-    rawDemoHtml.replace('data-mode="light" data-theme="light"', 'data-mode="dark" data-theme="dark"'),
-    'utf8'
-  )
-}
 
 // 4. Post-build integrity checks
 const requiredPaths = [
@@ -99,9 +83,8 @@ const requiredPaths = [
   path.join(distPages, 'assets', 'og-cover.png'),
   path.join(distPages, '.nojekyll'),
   path.join(demoOutDir, 'index.html'),
-  ...Array.from({ length: 10 }, (_, idx) =>
-    path.join(distPages, 'assets', 'icons', `cap-${String(idx + 1).padStart(2, '0')}.png`)
-  ),
+  path.join(distPages, 'assets', 'prism-dark.webp'),
+  path.join(distPages, 'assets', 'prism-light.webp'),
   ...['dashboard', 'apps', 'chains', 'mesh'].flatMap((name) => [
     path.join(distPages, 'assets', 'screens', `screen-${name}.webp`),
     path.join(distPages, 'assets', 'screens', `screen-${name}-light.webp`)
