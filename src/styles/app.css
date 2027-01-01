@@ -805,6 +805,118 @@
   font-weight: 600;
 }
 
+/* ==================== Official Surface Preset: Prism Liquid Glass ==================== */
+html[data-surface="prism"][data-theme="dark"],
+html[data-surface="prism"][data-mode="dark"],
+html[data-surface="prism"].dark {
+  --bg: #040814;
+  --surface-solid: #0a1836;
+  --surface-2-solid: #0e2048;
+  --sidebar-solid: #061026;
+  --line: rgba(148, 208, 255, 0.2);
+  --line-strong: rgba(125, 211, 252, 0.34);
+  --input-bg: rgba(8, 20, 48, 0.66);
+  --prism-glass-grad: linear-gradient(155deg, rgba(18, 42, 88, 0.62), rgba(7, 17, 42, 0.48));
+  --prism-edge-top: rgba(224, 242, 254, 0.36);
+  --prism-edge-bottom: rgba(56, 189, 248, 0.2);
+  --prism-cursor-glow: radial-gradient(240px circle at var(--mx, 50%) var(--my, 50%), rgba(186, 230, 253, 0.16), rgba(56, 189, 248, 0.06) 42%, transparent 72%);
+  --shadow-sm:
+    0 18px 42px -18px rgba(2, 8, 26, 0.72),
+    inset 0 1px 0 var(--prism-edge-top),
+    inset 0 -1px 0 var(--prism-edge-bottom);
+}
+
+html[data-surface="prism"][data-theme="light"],
+html[data-surface="prism"][data-mode="light"] {
+  --bg: #eff5fe;
+  --surface-solid: #f7fbff;
+  --surface-2-solid: #ebf3ff;
+  --sidebar-solid: #f1f7ff;
+  --line: rgba(37, 99, 235, 0.16);
+  --line-strong: rgba(2, 132, 199, 0.3);
+  --input-bg: rgba(255, 255, 255, 0.78);
+  --prism-glass-grad: linear-gradient(155deg, rgba(255, 255, 255, 0.76), rgba(228, 241, 255, 0.56));
+  --prism-edge-top: rgba(255, 255, 255, 0.96);
+  --prism-edge-bottom: rgba(14, 165, 233, 0.18);
+  --prism-cursor-glow: radial-gradient(240px circle at var(--mx, 50%) var(--my, 50%), rgba(255, 255, 255, 0.68), rgba(56, 189, 248, 0.12) 46%, transparent 74%);
+  --shadow-sm:
+    0 18px 40px -20px rgba(15, 45, 110, 0.18),
+    inset 0 1px 0 var(--prism-edge-top),
+    inset 0 -1px 0 var(--prism-edge-bottom);
+}
+
+html[data-surface="prism"] [data-wallpaper-preset="prism"] {
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(rgba(125, 211, 252, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(125, 211, 252, 0.045) 1px, transparent 1px),
+    radial-gradient(ellipse 68% 52% at 18% 24%, rgba(29, 78, 216, 0.28), transparent 68%),
+    radial-gradient(ellipse 56% 48% at 84% 76%, rgba(14, 165, 233, 0.22), transparent 70%),
+    radial-gradient(ellipse 42% 38% at 54% 52%, rgba(45, 212, 191, 0.1), transparent 68%);
+  background-size: 64px 64px, 64px 64px, 100% 100%, 100% 100%, 100% 100%;
+}
+
+html[data-surface="prism"][data-theme="light"] [data-wallpaper-preset="prism"],
+html[data-surface="prism"][data-mode="light"] [data-wallpaper-preset="prism"] {
+  background-image:
+    linear-gradient(rgba(37, 99, 235, 0.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(37, 99, 235, 0.055) 1px, transparent 1px),
+    radial-gradient(ellipse 68% 52% at 16% 30%, rgba(56, 189, 248, 0.28), transparent 68%),
+    radial-gradient(ellipse 56% 48% at 84% 78%, rgba(99, 102, 241, 0.18), transparent 70%),
+    radial-gradient(ellipse 44% 38% at 50% 60%, rgba(45, 212, 191, 0.12), transparent 68%);
+}
+
+html[data-surface="prism"] .sx-card {
+  position: relative;
+  background-image: var(--prism-glass-grad);
+  border-color: var(--line);
+  box-shadow: var(--shadow-sm);
+}
+
+html[data-surface="prism"] .sx-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: var(--prism-cursor-glow);
+  transition: opacity 220ms ease;
+}
+
+html[data-surface="prism"] .sx-card:hover::after {
+  opacity: 1;
+}
+
+html[data-surface="prism"] .sx-card:hover {
+  border-color: var(--line-strong);
+}
+
+html[data-surface="prism"] .sx-btn,
+html[data-surface="prism"] .sx-btn-sm,
+html[data-surface="prism"] .sx-ctrl-pill,
+html[data-surface="prism"] .cselect-btn,
+html[data-surface="prism"] .sx-nav-item {
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, transform 180ms var(--ease-rail), color 160ms ease;
+}
+
+html[data-surface="prism"] .sx-btn:hover:not(:disabled),
+html[data-surface="prism"] .sx-btn-sm:hover:not(:disabled),
+html[data-surface="prism"] .cselect-btn:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  box-shadow: inset 0 1px 0 var(--prism-edge-top), 0 0 18px -6px rgba(56, 189, 248, 0.35);
+}
+
+html[data-surface="prism"] .sx-btn:active:not(:disabled),
+html[data-surface="prism"] .sx-btn-sm:active:not(:disabled),
+html[data-surface="prism"] .sx-nav-item:active {
+  transform: scale(0.975);
+}
+
+html[data-surface="prism"] .sx-sidebar[data-sidebar-style="soft"] .nav-slider {
+  box-shadow: inset 0 1px 0 var(--prism-edge-top), 0 6px 18px -8px rgba(56, 189, 248, 0.35);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sx-page-enter,
   .sx-proxy-row-in,
@@ -826,7 +938,11 @@
   .seg-tab-btn,
   .sx-accordion-grid,
   [data-search-match="miss"],
-  [data-search-field-hit="true"] {
+  [data-search-field-hit="true"],
+  html[data-surface="prism"] .sx-card::after {
     transition: none;
+  }
+  html[data-surface="prism"] .sx-card:hover::after {
+    opacity: 0;
   }
 }

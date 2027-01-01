@@ -88,6 +88,8 @@ export function applyVisualCustomizationToDocument(settings: AppSettings): void 
   const adv = normalizeAdvancedCustomization(settings.advanced)
   const root = document.documentElement
   root.dataset.skin = 'sparkle'
+  root.dataset.surface =
+    adv.wallpaperMode === 'preset' && adv.wallpaperPreset === 'prism' ? 'prism' : 'default'
   try {
     localStorage.setItem('prismline-skin', 'sparkle')
   } catch {

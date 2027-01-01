@@ -390,7 +390,8 @@ export function Layout({ children }: { children: ReactNode }) {
       aurora: 'radial-gradient(at 15% 20%, rgba(0,111,238,0.45), transparent 55%), radial-gradient(at 85% 15%, rgba(120,40,200,0.38), transparent 50%), radial-gradient(at 55% 85%, rgba(23,201,100,0.32), transparent 55%)',
       mist: 'linear-gradient(135deg, rgba(14,165,233,0.28) 0%, rgba(148,163,184,0.24) 50%, rgba(99,102,241,0.28) 100%)',
       sunset: 'radial-gradient(at 20% 25%, rgba(245,165,36,0.45), transparent 55%), radial-gradient(at 80% 70%, rgba(244,63,94,0.35), transparent 55%), linear-gradient(120deg, rgba(251,191,36,0.18), rgba(168,85,247,0.2))',
-      grid: 'linear-gradient(rgba(0,111,238,0.18) 1px, transparent 1px), linear-gradient(90deg, rgba(0,111,238,0.18) 1px, transparent 1px)'
+      grid: 'linear-gradient(rgba(0,111,238,0.18) 1px, transparent 1px), linear-gradient(90deg, rgba(0,111,238,0.18) 1px, transparent 1px)',
+      prism: 'radial-gradient(ellipse 68% 52% at 18% 28%, rgba(29,78,216,0.26), transparent 68%), radial-gradient(ellipse 56% 48% at 84% 76%, rgba(14,165,233,0.22), transparent 70%)'
     }
     return {
       ...baseStyle,
@@ -398,6 +399,38 @@ export function Layout({ children }: { children: ReactNode }) {
       backgroundSize: adv.wallpaperPreset === 'grid' ? '32px 32px' : 'cover'
     }
   }, [adv.wallpaperMode, adv.wallpaperPreset, adv.wallpaperOpacityPct, adv.wallpaperBlurPx, customWallpaperUrl])
+
+  // Cursor-tracking Fresnel specular highlight (active only under prism-liquid preset)
+  useEffect(() => {
+    if (adv.wallpaperMode !== 'preset' || adv.wallpaperPreset !== 'prism') return
+    if (typeof window === 'undefined' || typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return
+    }
+    let rafId: number | null = null
+    let lastEv: PointerEvent | null = null
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return
+      lastEv = e
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        if (!lastEv) return
+        const el = (lastEv.target as Element | null)?.closest?.(
+          '.sx-card, .sx-btn, .sx-btn-sm, .sx-ctrl-pill, .sx-nav-item'
+        ) as HTMLElement | null
+        if (!el) return
+        const rect = el.getBoundingClientRect()
+        if (!rect.width || !rect.height) return
+        el.style.setProperty('--mx', `${(lastEv.clientX - rect.left).toFixed(1)}px`)
+        el.style.setProperty('--my', `${(lastEv.clientY - rect.top).toFixed(1)}px`)
+      })
+    }
+    document.addEventListener('pointermove', onMove, { passive: true })
+    return () => {
+      document.removeEventListener('pointermove', onMove)
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+    }
+  }, [adv.wallpaperMode, adv.wallpaperPreset])
   const sliderRef = useRef<HTMLDivElement>(null)
   const themeCtrlRef = useRef<ShiranThemeController | null>(null)
 
@@ -633,11 +666,20 @@ export function Layout({ children }: { children: ReactNode }) {
         <div
           aria-hidden="true"
           data-testid="layout-wallpaper-layer"
+          data-wallpaper-preset={adv.wallpaperMode === 'preset' ? adv.wallpaperPreset : undefined}
           className="pointer-events-none fixed -z-10 transition-opacity duration-300"
-          style={{
-            ...wallpaperBgStyle,
-            inset: `-${Math.max(24, (adv.wallpaperBlurPx || 0) * 2)}px`
-          }}
+          style={
+            adv.wallpaperMode === 'preset' && adv.wallpaperPreset === 'prism'
+              ? {
+                  opacity: Math.max(0, Math.min(1, adv.wallpaperOpacityPct / 100)),
+                  filter: adv.wallpaperBlurPx > 0 ? `blur(${adv.wallpaperBlurPx}px)` : undefined,
+                  inset: `-${Math.max(24, (adv.wallpaperBlurPx || 0) * 2)}px`
+                }
+              : {
+                  ...wallpaperBgStyle,
+                  inset: `-${Math.max(24, (adv.wallpaperBlurPx || 0) * 2)}px`
+                }
+          }
         />
       )}
       {/* Left Sidebar */}

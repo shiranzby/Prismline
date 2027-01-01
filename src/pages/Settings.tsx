@@ -81,7 +81,7 @@ const DELAY_URL_PRESETS: CSelectOption[] = [
   { value: '__custom__', label: '自定义 URL' }
 ]
 
-const WALLPAPER_PRESETS: Array<{ id: 'aurora' | 'mist' | 'sunset' | 'grid'; label: string; bg: string }> = [
+const WALLPAPER_PRESETS: Array<{ id: 'aurora' | 'mist' | 'sunset' | 'grid' | 'prism'; label: string; bg: string }> = [
   {
     id: 'aurora',
     label: '极光',
@@ -101,6 +101,11 @@ const WALLPAPER_PRESETS: Array<{ id: 'aurora' | 'mist' | 'sunset' | 'grid'; labe
     id: 'grid',
     label: '微格',
     bg: 'linear-gradient(rgba(0,111,238,0.4) 1px, transparent 1px), linear-gradient(90deg, rgba(0,111,238,0.4) 1px, transparent 1px)'
+  },
+  {
+    id: 'prism',
+    label: '液态蓝晶',
+    bg: 'radial-gradient(at 18% 28%, rgba(56,189,248,0.85), transparent 62%), radial-gradient(at 82% 74%, rgba(99,102,241,0.75), transparent 65%), linear-gradient(135deg, #040814, #0c1f4a)'
   }
 ]
 
@@ -1702,25 +1707,39 @@ export function SettingsPage() {
                   </button>
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {WORKSPACE_PRESETS.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-testid={`workspace-preset-${item.id}`}
-                    className="text-left p-2.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] hover:border-[var(--brand)] transition-colors cursor-pointer"
-                    onClick={() => {
-                      void patchAdvanced(item.preset)
-                        .then(() => notify('ok', `已应用预设「${item.name}」`))
-                        .catch((e) => notify('err', String(e)))
-                    }}
-                  >
-                    <div className="text-xs font-semibold text-[var(--ink)]">{item.name}</div>
-                    <div className="text-[11px] text-[var(--ink-2)] mt-0.5 leading-snug">
-                      {item.description}
-                    </div>
-                  </button>
-                ))}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                {WORKSPACE_PRESETS.map((item) => {
+                  const isActive =
+                    item.id === 'prism-liquid'
+                      ? adv.wallpaperMode === 'preset' && adv.wallpaperPreset === 'prism'
+                      : adv.sidebarStyle === item.preset.sidebarStyle &&
+                        adv.wallpaperMode === item.preset.wallpaperMode &&
+                        (!item.preset.wallpaperPreset || adv.wallpaperPreset === item.preset.wallpaperPreset) &&
+                        adv.proxyCardDensity === item.preset.proxyCardDensity
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`workspace-preset-${item.id}`}
+                      aria-pressed={isActive}
+                      className={`text-left p-2.5 rounded-lg border transition-all cursor-pointer active:scale-[0.98] ${
+                        isActive
+                          ? 'border-[var(--brand)] ring-1 ring-[var(--brand)]/25 bg-[var(--brand-soft)]/50'
+                          : 'border-[var(--line)] bg-[var(--surface-2)] hover:border-[var(--brand)]'
+                      }`}
+                      onClick={() => {
+                        void patchAdvanced(item.preset)
+                          .then(() => notify('ok', `已应用预设「${item.name}」`))
+                          .catch((e) => notify('err', String(e)))
+                      }}
+                    >
+                      <div className="text-xs font-semibold text-[var(--ink)]">{item.name}</div>
+                      <div className="text-[11px] text-[var(--ink-2)] mt-0.5 leading-snug">
+                        {item.description}
+                      </div>
+                    </button>
+                  )
+                })}
               </div>
               <Modal
                 open={presetImportOpen}
@@ -2317,7 +2336,7 @@ export function SettingsPage() {
               </div>
 
               {adv.wallpaperMode === 'preset' && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   {WALLPAPER_PRESETS.map((wp) => (
                     <button
                       key={wp.id}

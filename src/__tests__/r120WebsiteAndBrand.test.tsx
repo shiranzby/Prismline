@@ -347,12 +347,15 @@ describe('Prismline website, product previews and distribution', () => {
         '#flag-hk', '#flag-jp', '#flag-sg', '#flag-hk', '#flag-us', '#flag-sg'
       ])
 
-      // 9-page deck structure and new feature pages
-      expect(site.querySelectorAll('.stage-page')).toHaveLength(9)
-      expect(site.querySelectorAll('#navigation a')).toHaveLength(9)
-      expect(site.querySelectorAll('.rail-dot')).toHaveLength(9)
-      expect(site.querySelector('#rail-counter')?.textContent).toBe('01 / 09')
-      for (const token of ['id="diagnostics"', 'id="sandbox"', 'id="desktop"', 'id="security-arch"', 'id="app-gemini"', 'id="app-github-card"', 'id="app-cf"']) {
+      // 10-page deck structure, polish fixes and deep customization playground
+      expect(site.querySelectorAll('.stage-page')).toHaveLength(10)
+      expect(site.querySelectorAll('#navigation a')).toHaveLength(10)
+      expect(site.querySelectorAll('.rail-dot')).toHaveLength(10)
+      expect(site.querySelector('#rail-counter')?.textContent).toBe('01 / 10')
+      expect(site.querySelector('#security-arch .sec-core-hub')).toBeNull()
+      expect(site.querySelector('[data-diag-node="hk"]')?.textContent?.trim()).toBe('HK')
+      expect(site.querySelector('.actions .secondary span')?.textContent).toBe('在线体验')
+      for (const token of ['id="diagnostics"', 'id="sandbox"', 'id="desktop"', 'id="customization"', 'id="security-arch"', 'id="app-gemini"', 'id="app-github-card"', 'id="app-cf"']) {
         expect(html).toContain(token)
       }
 
@@ -371,6 +374,20 @@ describe('Prismline website, product previews and distribution', () => {
       // Desktop lite mode switch
       site.querySelector<HTMLButtonElement>('[data-desktop-mode="lite"]')!.click()
       expect(site.querySelector('#desktop-mode-pill')?.textContent).toContain('轻量常驻')
+
+      // Deep customization playground: preset, hide/restore, field toggles, reorder, reset
+      site.querySelector<HTMLButtonElement>('[data-cust-preset="compact"]')!.click()
+      expect(site.querySelector('#cust-canvas')?.getAttribute('data-cust-theme')).toBe('compact')
+      expect(site.querySelector('#cust-preset-label')?.textContent).toBe('极简紧凑')
+      site.querySelector<HTMLButtonElement>('[data-hide-widget="purity"]')!.click()
+      expect(site.querySelector('#cust-visible-count')?.textContent).toBe('显示 3 / 4 模块')
+      site.querySelector<HTMLButtonElement>('[data-restore-widget="purity"]')!.click()
+      expect(site.querySelector('#cust-visible-count')?.textContent).toBe('显示 4 / 4 模块')
+      site.querySelector<HTMLButtonElement>('[data-cust-field="latency"]')!.click()
+      expect(site.querySelector('#cust-canvas')?.getAttribute('data-show-latency')).toBe('false')
+      site.querySelector<HTMLButtonElement>('#cust-reset')!.click()
+      expect(site.querySelector('#cust-canvas')?.getAttribute('data-cust-theme')).toBe('prism')
+      expect(site.querySelector('#cust-canvas')?.getAttribute('data-show-latency')).toBe('true')
 
       // Security mirror policy switcher
       site.querySelector<HTMLButtonElement>('[data-mirror-policy="proxy_only"]')!.click()

@@ -13,7 +13,7 @@ export interface WorkspacePresetPatch {
   uiScalePct?: number
   fontScalePct?: number
   wallpaperMode?: 'none' | 'preset'
-  wallpaperPreset?: 'aurora' | 'mist' | 'sunset' | 'grid'
+  wallpaperPreset?: 'aurora' | 'mist' | 'sunset' | 'grid' | 'prism'
   wallpaperOpacityPct?: number
   wallpaperBlurPx?: number
   cardOpacityPct?: number
@@ -29,7 +29,7 @@ export interface WorkspacePresetExport {
 }
 
 export interface NamedWorkspacePreset {
-  id: 'classic-clean' | 'glass-acrylic' | 'minimal-compact'
+  id: 'classic-clean' | 'glass-acrylic' | 'minimal-compact' | 'prism-liquid'
   name: string
   description: string
   preset: WorkspacePresetPatch
@@ -98,6 +98,28 @@ export const WORKSPACE_PRESETS: ReadonlyArray<NamedWorkspacePreset> = [
       cardOpacityPct: 100,
       cardBlurPx: 0,
       shellOpacityPct: 100
+    }
+  },
+  {
+    id: 'prism-liquid',
+    name: '液态蓝晶',
+    description: '棱镜光网背景 · 镜面高光液态卡片 · 光标追光动效',
+    preset: {
+      accentColor: '#38BDF8',
+      sidebarStyle: 'soft',
+      sidebarWidth: 228,
+      showSidebarStatusCard: true,
+      proxyCardDensity: 'comfortable',
+      connectionLayout: 'card',
+      uiScalePct: 100,
+      fontScalePct: 100,
+      wallpaperMode: 'preset',
+      wallpaperPreset: 'prism',
+      wallpaperOpacityPct: 92,
+      wallpaperBlurPx: 0,
+      cardOpacityPct: 68,
+      cardBlurPx: 14,
+      shellOpacityPct: 76
     }
   }
 ]
@@ -255,7 +277,8 @@ export function parseWorkspacePresetJson(rawJson: string): WorkspacePresetExport
       rawPreset.wallpaperPreset !== 'aurora' &&
       rawPreset.wallpaperPreset !== 'mist' &&
       rawPreset.wallpaperPreset !== 'sunset' &&
-      rawPreset.wallpaperPreset !== 'grid'
+      rawPreset.wallpaperPreset !== 'grid' &&
+      rawPreset.wallpaperPreset !== 'prism'
     ) {
       throw new Error('wallpaperPreset 值无效')
     }

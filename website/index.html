@@ -40,8 +40,8 @@
     } catch {}
   </script>
   <link rel="preload" as="font" href="./assets/instrument-sans.woff2" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./styles.css?v=prism-liquid-5">
-  <script src="./main.js?v=prism-liquid-5" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=prism-liquid-6">
+  <script src="./main.js?v=prism-liquid-6" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" class="symbols">
@@ -215,8 +215,28 @@
       <rect width="24" height="24" rx="5.5" fill="#F38020" stroke="none"/>
       <path fill="#FFFFFF" stroke="none" d="M7.5 16h9.6a2.3 2.3 0 0 0 .2-4.58 3.6 3.6 0 0 0-6.85-1.08A2.8 2.8 0 0 0 7.5 16Z"/>
     </symbol>
+    <symbol id="sliders" viewBox="0 0 24 24">
+      <path d="M4 7h9m4 0h3M4 17h3m4 0h9M4 12h12m4 0h0"/>
+      <circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/><circle cx="18" cy="12" r="2"/>
+    </symbol>
+    <symbol id="grip" viewBox="0 0 24 24">
+      <circle cx="9" cy="6" r="1.4" fill="currentColor" stroke="none"/>
+      <circle cx="15" cy="6" r="1.4" fill="currentColor" stroke="none"/>
+      <circle cx="9" cy="12" r="1.4" fill="currentColor" stroke="none"/>
+      <circle cx="15" cy="12" r="1.4" fill="currentColor" stroke="none"/>
+      <circle cx="9" cy="18" r="1.4" fill="currentColor" stroke="none"/>
+      <circle cx="15" cy="18" r="1.4" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="eye" viewBox="0 0 24 24">
+      <path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/>
+      <circle cx="12" cy="12" r="2.8"/>
+    </symbol>
+    <symbol id="eye-off" viewBox="0 0 24 24">
+      <path d="M3 3l18 18M10.6 10.6a2.5 2.5 0 0 0 3.5 3.5M6.3 6.3C3.7 8 2 12 2 12s3.5 6.5 10 6.5c2 0 3.7-.6 5.1-1.5M9.9 5.7A10.2 10.2 0 0 1 12 5.5c6.5 0 10 6.5 10 6.5a17 17 0 0 1-3 3.9"/>
+    </symbol>
   </svg>
 
+  <div class="deck-backdrop" aria-hidden="true"></div>
   <div class="page-veil" id="page-veil" aria-hidden="true"></div>
   <a class="skip" href="#hero">跳至正文</a>
 
@@ -230,6 +250,7 @@
         <a href="#diagnostics">链路诊断</a>
         <a href="#sandbox">覆写沙箱</a>
         <a href="#desktop">桌面集成</a>
+        <a href="#customization">深度定制</a>
         <a href="#capabilities">更多工具</a>
         <a href="#security-arch">安全架构</a>
         <a href="#download">下载</a>
@@ -257,12 +278,13 @@
       <button type="button" class="rail-dot" data-target="diagnostics" aria-label="第 3 页：链路诊断" title="链路诊断"></button>
       <button type="button" class="rail-dot" data-target="sandbox" aria-label="第 4 页：覆写沙箱" title="覆写沙箱"></button>
       <button type="button" class="rail-dot" data-target="desktop" aria-label="第 5 页：桌面集成" title="桌面集成"></button>
-      <button type="button" class="rail-dot" data-target="capabilities" aria-label="第 6 页：更多工具" title="更多工具"></button>
-      <button type="button" class="rail-dot" data-target="security-arch" aria-label="第 7 页：安全架构" title="安全架构"></button>
-      <button type="button" class="rail-dot" data-target="download" aria-label="第 8 页：下载" title="下载安装"></button>
-      <button type="button" class="rail-dot" data-target="faq" aria-label="第 9 页：常见问题" title="常见问题"></button>
+      <button type="button" class="rail-dot" data-target="customization" aria-label="第 6 页：深度定制" title="深度定制"></button>
+      <button type="button" class="rail-dot" data-target="capabilities" aria-label="第 7 页：更多工具" title="更多工具"></button>
+      <button type="button" class="rail-dot" data-target="security-arch" aria-label="第 8 页：安全架构" title="安全架构"></button>
+      <button type="button" class="rail-dot" data-target="download" aria-label="第 9 页：下载" title="下载安装"></button>
+      <button type="button" class="rail-dot" data-target="faq" aria-label="第 10 页：常见问题" title="常见问题"></button>
     </div>
-    <span class="rail-counter" id="rail-counter">01 / 09</span>
+    <span class="rail-counter" id="rail-counter">01 / 10</span>
     <button type="button" class="rail-arrow" id="rail-next" aria-label="下一页">
       <svg aria-hidden="true"><use href="#chevron-down"/></svg>
     </button>
@@ -281,7 +303,7 @@
         <p><span>Windows 开源代理控制台</span><span>为每个应用单独选路。</span></p>
         <div class="actions">
           <a class="button primary" href="#download"><svg aria-hidden="true" class="i-windows"><use href="#windows"/></svg>下载 Windows 版</a>
-          <a class="button secondary liquid-pill" href="./demo/?page=apps"><svg aria-hidden="true" class="i-play"><use href="#play"/></svg><span>体验应用分流</span></a>
+          <a class="button secondary liquid-pill" href="./demo/?page=apps"><svg aria-hidden="true" class="i-play"><use href="#play"/></svg><span>在线体验</span></a>
         </div>
       </div>
 
@@ -776,7 +798,7 @@ dialer-proxy: "中国香港 BGP 01"</code></pre>
                 <div class="sim-seg" role="group" aria-label="切换演示出口">
                   <button type="button" class="sim-chip is-active" aria-pressed="true" data-diag-node="sg">SG</button>
                   <button type="button" class="sim-chip" aria-pressed="false" data-diag-node="us">US</button>
-                  <button type="button" class="sim-chip" aria-pressed="false" data-diag-node="hk">中国香港</button>
+                  <button type="button" class="sim-chip" aria-pressed="false" data-diag-node="hk">HK</button>
                 </div>
               </div>
               <div class="dual-exit">
@@ -1036,12 +1058,140 @@ dialer-proxy: "中国香港 BGP 01"</code></pre>
       </div>
     </section>
 
-    <!-- PAGE 06: MORE TOOLS WITH CURSOR-TRACKING MORPHING OPTICS -->
-    <section class="stage-page more" id="capabilities" data-page="6" aria-labelledby="more-title">
+    <!-- PAGE 06: DEEP CUSTOMIZATION PLAYGROUND -->
+    <section class="stage-page feature-page customization-page" id="customization" data-page="6" aria-labelledby="cust-title">
+      <div class="stage-slide">
+        <div class="stage-inner wrap feature-inner">
+          <div class="sec-head">
+            <div>
+              <span class="page-kicker">06 / 深度定制</span>
+              <h2 id="cust-title">自由编排你的工作台</h2>
+              <p class="section-lead">拖拽重排任意卡片、按需隐藏信息与子字段，并内置「液态蓝晶」等 4 套视觉预设，打造趁手控制台。</p>
+            </div>
+            <div class="head-tags">
+              <span class="pill-tag">4 套视觉预设</span>
+              <span class="pill-tag teal">拖拽排序 · 显隐控制</span>
+              <span class="pill-tag indigo">字段级微调</span>
+            </div>
+          </div>
+
+          <div class="cust-layout">
+            <div class="liquid-card p-card cust-controls">
+              <div class="p-card-head">
+                <span class="p-card-title"><svg aria-hidden="true"><use href="#sliders"/></svg>实时外观预设</span>
+                <button type="button" class="sim-chip sim-action-btn" id="cust-reset">恢复默认</button>
+              </div>
+              <div class="cust-preset-grid" role="group" aria-label="选择外观预设">
+                <button type="button" class="cust-preset-btn is-active" aria-pressed="true" data-cust-preset="prism"><strong>液态蓝晶</strong><small>光网背景 · 镜面追光</small></button>
+                <button type="button" class="cust-preset-btn" aria-pressed="false" data-cust-preset="glass"><strong>通透毛玻璃</strong><small>极光壁纸 · 模糊卡片</small></button>
+                <button type="button" class="cust-preset-btn" aria-pressed="false" data-cust-preset="classic"><strong>经典纯净</strong><small>实心侧栏 · 高对比</small></button>
+                <button type="button" class="cust-preset-btn" aria-pressed="false" data-cust-preset="compact"><strong>极简紧凑</strong><small>窄侧栏 · 95% 高密</small></button>
+              </div>
+
+              <div class="p-card-head cust-subhead">
+                <span class="p-card-title"><svg aria-hidden="true"><use href="#eye"/></svg>模块显隐与列数</span>
+                <div class="sim-seg" role="group" aria-label="画布列数">
+                  <button type="button" class="sim-chip is-active" aria-pressed="true" data-cust-cols="2">双列</button>
+                  <button type="button" class="sim-chip" aria-pressed="false" data-cust-cols="1">单列</button>
+                </div>
+              </div>
+              <div class="cust-toggle-list" role="group" aria-label="模块开关">
+                <button type="button" class="cust-toggle is-on" aria-pressed="true" data-cust-toggle="traffic"><span>吞吐波形</span><i class="switch-pill" aria-hidden="true"></i></button>
+                <button type="button" class="cust-toggle is-on" aria-pressed="true" data-cust-toggle="purity"><span>出口纯净度</span><i class="switch-pill" aria-hidden="true"></i></button>
+                <button type="button" class="cust-toggle is-on" aria-pressed="true" data-cust-toggle="nodes"><span>快速节点</span><i class="switch-pill" aria-hidden="true"></i></button>
+                <button type="button" class="cust-toggle is-on" aria-pressed="true" data-cust-toggle="ai"><span>AI 可达性</span><i class="switch-pill" aria-hidden="true"></i></button>
+              </div>
+
+              <div class="cust-field-row" role="group" aria-label="字段级显示开关">
+                <button type="button" class="sim-chip is-active" aria-pressed="true" data-cust-field="latency">显示延迟毫秒</button>
+                <button type="button" class="sim-chip is-active" aria-pressed="true" data-cust-field="asn">显示 ASN 与 IP</button>
+              </div>
+            </div>
+
+            <div class="liquid-card cust-canvas" id="cust-canvas" data-cust-theme="prism" data-cols="2" data-show-latency="true" data-show-asn="true">
+              <div class="cust-canvas-bar">
+                <span class="cust-canvas-status">当前预设：<b id="cust-preset-label">液态蓝晶</b> · 可拖拽卡片排序</span>
+                <span class="p-mono" id="cust-visible-count">显示 4 / 4 模块</span>
+              </div>
+              <div class="cust-hidden-bar" id="cust-hidden-bar" hidden aria-live="polite"></div>
+              <div class="cust-grid" id="cust-grid">
+                <article class="cust-widget" draggable="true" data-widget-id="traffic">
+                  <div class="cw-head">
+                    <span class="cw-title"><svg class="cw-grip" aria-hidden="true"><use href="#grip"/></svg>吞吐波形</span>
+                    <div class="cw-actions">
+                      <button type="button" class="cw-btn" data-move="prev" aria-label="前移吞吐波形">&lt;</button>
+                      <button type="button" class="cw-btn" data-move="next" aria-label="后移吞吐波形">&gt;</button>
+                      <button type="button" class="cw-btn cw-hide" data-hide-widget="traffic" aria-label="隐藏吞吐波形"><svg aria-hidden="true"><use href="#close"/></svg></button>
+                    </div>
+                  </div>
+                  <svg class="cw-spark" viewBox="0 0 220 54" preserveAspectRatio="none" aria-hidden="true">
+                    <path class="cw-spark-nic" d="M0 36 L34 28 L68 32 L102 18 L136 22 L170 10 L220 14"/>
+                    <path class="cw-spark-proxy" d="M0 44 L34 38 L68 40 L102 26 L136 30 L170 18 L220 20"/>
+                  </svg>
+                  <div class="cw-foot"><span class="p-mono">代理 5.1 MB/s</span><span class="p-mono diag-summary">网卡 6.0 MB/s</span></div>
+                </article>
+
+                <article class="cust-widget" draggable="true" data-widget-id="purity">
+                  <div class="cw-head">
+                    <span class="cw-title"><svg class="cw-grip" aria-hidden="true"><use href="#grip"/></svg>出口纯净度</span>
+                    <div class="cw-actions">
+                      <button type="button" class="cw-btn" data-move="prev" aria-label="前移出口纯净度">&lt;</button>
+                      <button type="button" class="cw-btn" data-move="next" aria-label="后移出口纯净度">&gt;</button>
+                      <button type="button" class="cw-btn cw-hide" data-hide-widget="purity" aria-label="隐藏出口纯净度"><svg aria-hidden="true"><use href="#close"/></svg></button>
+                    </div>
+                  </div>
+                  <div class="cw-purity-main">
+                    <strong class="cw-big-num">86</strong><span class="p-mono">/ 100 · SG</span>
+                    <div class="purity-bar"><i style="width:86%"></i></div>
+                  </div>
+                  <div class="cw-foot cw-field-asn"><span class="p-mono">203.0.113.42</span><span class="p-mono">AS64500</span></div>
+                </article>
+
+                <article class="cust-widget" draggable="true" data-widget-id="nodes">
+                  <div class="cw-head">
+                    <span class="cw-title"><svg class="cw-grip" aria-hidden="true"><use href="#grip"/></svg>快速节点</span>
+                    <div class="cw-actions">
+                      <button type="button" class="cw-btn" data-move="prev" aria-label="前移快速节点">&lt;</button>
+                      <button type="button" class="cw-btn" data-move="next" aria-label="后移快速节点">&gt;</button>
+                      <button type="button" class="cw-btn cw-hide" data-hide-widget="nodes" aria-label="隐藏快速节点"><svg aria-hidden="true"><use href="#close"/></svg></button>
+                    </div>
+                  </div>
+                  <div class="cw-mini-list">
+                    <div class="cw-mini-row is-on"><span class="cw-mini-left"><svg class="flag-icon flag-sm" viewBox="0 0 640 480" aria-hidden="true"><use href="#flag-sg"/></svg>新加坡专线 01</span><span class="p-mono diag-summary cw-field-lat">68 ms</span></div>
+                    <div class="cw-mini-row"><span class="cw-mini-left"><svg class="flag-icon flag-sm" viewBox="0 0 640 480" aria-hidden="true"><use href="#flag-hk"/></svg>中国香港 BGP 01</span><span class="p-mono diag-summary cw-field-lat">42 ms</span></div>
+                    <div class="cw-mini-row"><span class="cw-mini-left"><svg class="flag-icon flag-sm" viewBox="0 0 640 480" aria-hidden="true"><use href="#flag-us"/></svg>西雅图住宅 02</span><span class="p-mono cw-field-lat">162 ms</span></div>
+                  </div>
+                </article>
+
+                <article class="cust-widget" draggable="true" data-widget-id="ai">
+                  <div class="cw-head">
+                    <span class="cw-title"><svg class="cw-grip" aria-hidden="true"><use href="#grip"/></svg>AI 可达性</span>
+                    <div class="cw-actions">
+                      <button type="button" class="cw-btn" data-move="prev" aria-label="前移 AI 可达性">&lt;</button>
+                      <button type="button" class="cw-btn" data-move="next" aria-label="后移 AI 可达性">&gt;</button>
+                      <button type="button" class="cw-btn cw-hide" data-hide-widget="ai" aria-label="隐藏 AI 可达性"><svg aria-hidden="true"><use href="#close"/></svg></button>
+                    </div>
+                  </div>
+                  <div class="cw-ai-pills">
+                    <span><svg class="cw-svc" viewBox="0 0 24 24" aria-hidden="true"><use href="#app-chatgpt"/></svg>ChatGPT<em class="cw-ok cw-field-lat">82ms</em></span>
+                    <span><svg class="cw-svc" viewBox="0 0 24 24" aria-hidden="true"><use href="#app-claude"/></svg>Claude<em class="cw-ok cw-field-lat">91ms</em></span>
+                    <span><svg class="cw-svc" viewBox="0 0 24 24" aria-hidden="true"><use href="#app-gemini"/></svg>Gemini<em class="cw-ok cw-field-lat">72ms</em></span>
+                  </div>
+                </article>
+              </div>
+              <div class="cust-empty" id="cust-empty" hidden>已隐藏全部演示模块，可从左侧开关或上方恢复胶囊重新显示。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 07: MORE TOOLS WITH CURSOR-TRACKING MORPHING OPTICS -->
+    <section class="stage-page more" id="capabilities" data-page="7" aria-labelledby="more-title">
       <div class="stage-slide">
       <div class="stage-inner wrap split-tools">
         <div class="optics-column">
-          <span class="page-kicker">06 / 扩展能力</span>
+          <span class="page-kicker">07 / 扩展能力</span>
           <h2 id="more-title">更多工具</h2>
           <p class="section-lead"><span class="hint-desktop">移动光标或聚焦右侧模块，左侧光学仪</span><span class="hint-mobile">点击或轻触下方模块，上方光学仪</span>将实时重构对应工程原理图。</p>
           <div class="tool-optics liquid-card" id="tool-optics" data-active-tool="proxy_pool">
@@ -1190,13 +1340,13 @@ dialer-proxy: "中国香港 BGP 01"</code></pre>
       </div>
     </section>
 
-    <!-- PAGE 07: SECURITY ARCHITECTURE -->
-    <section class="stage-page feature-page security-arch" id="security-arch" data-page="7" aria-labelledby="sec-title">
+    <!-- PAGE 08: SECURITY ARCHITECTURE -->
+    <section class="stage-page feature-page security-arch" id="security-arch" data-page="8" aria-labelledby="sec-title">
       <div class="stage-slide">
         <div class="stage-inner wrap feature-inner">
           <div class="sec-head">
             <div>
-              <span class="page-kicker">07 / 安全与透明</span>
+              <span class="page-kicker">08 / 安全与透明</span>
               <h2 id="sec-title">隔离边界与供应链校验</h2>
               <p class="section-lead">默认普通用户权限运行、租约式系统代理与严格内核校验，每项权限边界与更新链路均公开可审计。</p>
             </div>
@@ -1207,8 +1357,6 @@ dialer-proxy: "中国香港 BGP 01"</code></pre>
           </div>
 
           <div class="sec-grid">
-            <div class="sec-core-hub" aria-hidden="true"><svg viewBox="0 0 42 36"><use href="#mark"/></svg></div>
-
             <div class="liquid-card sec-card">
               <div class="sec-card-top">
                 <div>
@@ -1276,8 +1424,8 @@ dialer-proxy: "中国香港 BGP 01"</code></pre>
       </div>
     </section>
 
-    <!-- PAGE 08: DOWNLOAD & VERIFY -->
-    <section class="stage-page download" id="download" data-page="8" aria-labelledby="download-title">
+    <!-- PAGE 09: DOWNLOAD & VERIFY -->
+    <section class="stage-page download" id="download" data-page="9" aria-labelledby="download-title">
       <div class="stage-slide">
       <svg class="traces" viewBox="0 0 520 140" aria-hidden="true">
         <path class="route-0" d="M-5 6C215 6 156 113 492 113"/>
@@ -1287,7 +1435,7 @@ dialer-proxy: "中国香港 BGP 01"</code></pre>
       </svg>
       <div class="stage-inner wrap download-layout">
         <div class="download-intro">
-          <span class="page-kicker">08 / 获取发行版</span>
+          <span class="page-kicker">09 / 获取发行版</span>
           <h2 id="download-title">下载 Prismline</h2>
           <p class="section-lead">Windows 10 / 11 · <span data-version>v0.8.0</span><br>GPL-3.0 开源免费，当前构建未签名，建议下载后核对 SHA256 摘要。</p>
           <div class="download-badges">
@@ -1329,12 +1477,12 @@ dialer-proxy: "中国香港 BGP 01"</code></pre>
       </div>
     </section>
 
-    <!-- PAGE 09: FAQ + FOOTER -->
-    <section class="stage-page help" id="faq" data-page="9" aria-labelledby="faq-title" itemscope itemtype="https://schema.org/FAQPage">
+    <!-- PAGE 10: FAQ + FOOTER -->
+    <section class="stage-page help" id="faq" data-page="10" aria-labelledby="faq-title" itemscope itemtype="https://schema.org/FAQPage">
       <div class="stage-slide">
       <div class="stage-inner wrap faq-layout">
         <div class="faq-sidebar">
-          <span class="page-kicker">09 / 帮助与披露</span>
+          <span class="page-kicker">10 / 帮助与披露</span>
           <h2 id="faq-title">常见问题</h2>
           <p class="section-lead">涵盖分流机制、内核更新来源、未签名校验与卸载步骤。</p>
           <div class="faq-filters" hidden role="group" aria-label="问题分类">

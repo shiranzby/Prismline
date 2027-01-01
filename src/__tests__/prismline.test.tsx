@@ -6931,6 +6931,15 @@ describe('Prismline core UI & interactions', () => {
       await waitFor(() =>
         expect(useAppStore.getState().settings?.advanced?.wallpaperPreset).toBe('aurora')
       )
+      fireEvent.click(sv.getByTestId('workspace-preset-prism-liquid'))
+      await waitFor(() => {
+        expect(useAppStore.getState().settings?.advanced?.wallpaperPreset).toBe('prism')
+        expect(document.documentElement.dataset.surface).toBe('prism')
+      })
+      const prismRoundtrip = parseWorkspacePresetJson(
+        exportWorkspacePresetJson(useAppStore.getState().settings!.advanced!, 'dark')
+      )
+      expect(prismRoundtrip.preset.wallpaperPreset).toBe('prism')
       fireEvent.click(sv.getByTestId('workspace-preset-import-btn'))
       const badTa = await screen.findByTestId('workspace-preset-import-textarea')
       fireEvent.change(badTa, { target: { value: '{"schema":"bad"}' } })

@@ -392,7 +392,7 @@ export interface AdvancedCustomization {
   hiddenProxyGroups: string[]
   hiddenProxyNodes: Record<string, string[]>
   wallpaperMode: 'none' | 'preset' | 'custom'
-  wallpaperPreset: 'aurora' | 'mist' | 'sunset' | 'grid'
+  wallpaperPreset: 'aurora' | 'mist' | 'sunset' | 'grid' | 'prism'
   wallpaperDataPath: string | null
   wallpaperOpacityPct: number
   wallpaperBlurPx: number
@@ -867,7 +867,8 @@ export function normalizeAdvancedCustomization(
     wallpaperPreset:
       merged.wallpaperPreset === 'mist' ||
       merged.wallpaperPreset === 'sunset' ||
-      merged.wallpaperPreset === 'grid'
+      merged.wallpaperPreset === 'grid' ||
+      merged.wallpaperPreset === 'prism'
         ? merged.wallpaperPreset
         : 'aurora',
     wallpaperDataPath:

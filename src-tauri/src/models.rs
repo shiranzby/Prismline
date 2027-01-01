@@ -1199,7 +1199,7 @@ impl AdvancedCustomization {
         if !matches!(self.wallpaper_mode.as_str(), "none" | "preset" | "custom") {
             self.wallpaper_mode = default_wallpaper_mode();
         }
-        if !matches!(self.wallpaper_preset.as_str(), "aurora" | "mist" | "sunset" | "grid") {
+        if !matches!(self.wallpaper_preset.as_str(), "aurora" | "mist" | "sunset" | "grid" | "prism") {
             self.wallpaper_preset = default_wallpaper_preset();
         }
         self.wallpaper_opacity_pct = self.wallpaper_opacity_pct.min(100);

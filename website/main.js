@@ -642,7 +642,7 @@ function setupSpectrum() {
     })
     const route = modes[active]
     demo.href = route === 2 ? './demo/?page=chains' : './demo/?page=apps'
-    demo.querySelector('span').textContent = route === 2 ? '体验链式代理' : '体验应用分流'
+    demo.querySelector('span').textContent = '在线体验'
     reset.disabled = modes.every((mode, i) => i === mode)
     if (active === undefined) {
       log.textContent = '切换出口，查看模拟路径'
@@ -1671,6 +1671,60 @@ function setupFaq() {
       })
     })
   })
+
+  // Smooth FAQ accordion expand / collapse animation
+  items.forEach(detail => {
+    const summary = detail.querySelector('summary')
+    const body = detail.querySelector(':scope > div')
+    if (!summary || !body) return
+    let activeAnim = null
+    summary.addEventListener('click', event => {
+      if (reducedMotion.matches || typeof body.animate !== 'function') return
+      event.preventDefault()
+      if (activeAnim) { activeAnim.cancel(); activeAnim = null }
+      if (detail.open && !detail.classList.contains('is-closing')) {
+        detail.classList.add('is-closing')
+        const startH = body.scrollHeight
+        body.style.overflow = 'hidden'
+        activeAnim = body.animate(
+          [
+            { height: startH + 'px', opacity: 1 },
+            { height: '0px', opacity: 0 }
+          ],
+          { duration: 220, easing: 'cubic-bezier(.32, .72, 0, 1)' }
+        )
+        activeAnim.onfinish = () => {
+          detail.open = false
+          detail.classList.remove('is-closing')
+          body.style.overflow = ''
+          activeAnim = null
+        }
+        activeAnim.oncancel = () => {
+          detail.classList.remove('is-closing')
+          body.style.overflow = ''
+        }
+      } else {
+        detail.classList.remove('is-closing')
+        detail.open = true
+        const targetH = body.scrollHeight
+        body.style.overflow = 'hidden'
+        activeAnim = body.animate(
+          [
+            { height: '0px', opacity: 0 },
+            { height: targetH + 'px', opacity: 1 }
+          ],
+          { duration: 260, easing: 'cubic-bezier(.22, 1, .36, 1)' }
+        )
+        activeAnim.onfinish = () => {
+          body.style.overflow = ''
+          activeAnim = null
+        }
+        activeAnim.oncancel = () => {
+          body.style.overflow = ''
+        }
+      }
+    })
+  })
 }
 
 function setupNewPages() {
@@ -1947,12 +2001,199 @@ function setupNewPages() {
   })
 }
 
+function setupCustomizationPage() {
+  const canvas = document.querySelector('#cust-canvas')
+  const grid = document.querySelector('#cust-grid')
+  const presetLabel = document.querySelector('#cust-preset-label')
+  const visibleCount = document.querySelector('#cust-visible-count')
+  const hiddenBar = document.querySelector('#cust-hidden-bar')
+  const emptyMsg = document.querySelector('#cust-empty')
+  const resetBtn = document.querySelector('#cust-reset')
+  if (!canvas || !grid) return
+
+  const presetNames = {
+    prism: '液态蓝晶',
+    glass: '通透毛玻璃',
+    classic: '经典纯净',
+    compact: '极简紧凑'
+  }
+  const widgetNames = {
+    traffic: '吞吐波形',
+    purity: '出口纯净度',
+    nodes: '快速节点',
+    ai: 'AI 可达性'
+  }
+  const defaultOrder = ['traffic', 'purity', 'nodes', 'ai']
+  const widgetMap = new Map(
+    Array.from(grid.querySelectorAll('.cust-widget')).map(el => [el.dataset.widgetId, el])
+  )
+  let order = [...defaultOrder]
+  let hidden = new Set()
+  let draggingId = null
+
+  function syncCanvas() {
+    order.forEach(id => {
+      const el = widgetMap.get(id)
+      if (!el) return
+      el.hidden = hidden.has(id)
+      grid.append(el)
+    })
+    document.querySelectorAll('[data-cust-toggle]').forEach(btn => {
+      const on = !hidden.has(btn.dataset.custToggle)
+      btn.classList.toggle('is-on', on)
+      btn.setAttribute('aria-pressed', String(on))
+    })
+    const shown = order.length - hidden.size
+    visibleCount.textContent = `显示 ${shown} / ${order.length} 模块`
+    emptyMsg.hidden = shown > 0
+    if (hidden.size === 0) {
+      hiddenBar.hidden = true
+      hiddenBar.replaceChildren()
+    } else {
+      hiddenBar.hidden = false
+      const label = document.createElement('span')
+      label.textContent = '已隐藏（点击恢复）：'
+      const pills = Array.from(hidden).map(id => {
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.className = 'cust-restore-btn'
+        b.dataset.restoreWidget = id
+        b.textContent = '+ ' + widgetNames[id]
+        b.addEventListener('click', () => {
+          hidden.delete(id)
+          syncCanvas()
+        })
+        return b
+      })
+      hiddenBar.replaceChildren(label, ...pills)
+    }
+  }
+
+  function moveWidget(id, delta) {
+    const idx = order.indexOf(id)
+    const next = idx + delta
+    if (idx < 0 || next < 0 || next >= order.length) return
+    const copy = [...order]
+    const [item] = copy.splice(idx, 1)
+    copy.splice(next, 0, item)
+    order = copy
+    syncCanvas()
+  }
+
+  document.querySelectorAll('[data-cust-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.custPreset
+      canvas.dataset.custTheme = key
+      presetLabel.textContent = presetNames[key] || key
+      document.querySelectorAll('[data-cust-preset]').forEach(b => {
+        const active = b === btn
+        b.classList.toggle('is-active', active)
+        b.setAttribute('aria-pressed', String(active))
+      })
+    })
+  })
+  document.querySelectorAll('[data-cust-cols]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      canvas.dataset.cols = btn.dataset.custCols
+      document.querySelectorAll('[data-cust-cols]').forEach(b => {
+        const active = b === btn
+        b.classList.toggle('is-active', active)
+        b.setAttribute('aria-pressed', String(active))
+      })
+    })
+  })
+  document.querySelectorAll('[data-cust-toggle]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.custToggle
+      if (hidden.has(id)) hidden.delete(id)
+      else hidden.add(id)
+      syncCanvas()
+    })
+  })
+  document.querySelectorAll('[data-cust-field]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const field = btn.dataset.custField
+      const attr = field === 'latency' ? 'showLatency' : 'showAsn'
+      const next = canvas.dataset[attr] !== 'true'
+      canvas.dataset[attr] = String(next)
+      btn.classList.toggle('is-active', next)
+      btn.setAttribute('aria-pressed', String(next))
+    })
+  })
+  grid.querySelectorAll('[data-hide-widget]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      hidden.add(btn.dataset.hideWidget)
+      syncCanvas()
+    })
+  })
+  grid.querySelectorAll('.cust-widget').forEach(el => {
+    const id = el.dataset.widgetId
+    el.querySelector('[data-move="prev"]')?.addEventListener('click', () => moveWidget(id, -1))
+    el.querySelector('[data-move="next"]')?.addEventListener('click', () => moveWidget(id, 1))
+    el.addEventListener('dragstart', event => {
+      draggingId = id
+      el.classList.add('is-dragging')
+      event.dataTransfer?.setData('text/plain', id)
+    })
+    el.addEventListener('dragend', () => {
+      draggingId = null
+      el.classList.remove('is-dragging')
+      grid.querySelectorAll('.is-drop-target').forEach(n => n.classList.remove('is-drop-target'))
+    })
+    el.addEventListener('dragover', event => {
+      event.preventDefault()
+      if (draggingId && draggingId !== id) el.classList.add('is-drop-target')
+    })
+    el.addEventListener('dragleave', () => el.classList.remove('is-drop-target'))
+    el.addEventListener('drop', event => {
+      event.preventDefault()
+      el.classList.remove('is-drop-target')
+      const sourceId = draggingId || event.dataTransfer?.getData('text/plain')
+      if (!sourceId || sourceId === id) return
+      const fromIdx = order.indexOf(sourceId)
+      const toIdx = order.indexOf(id)
+      if (fromIdx < 0 || toIdx < 0) return
+      const copy = [...order]
+      const [moved] = copy.splice(fromIdx, 1)
+      copy.splice(toIdx, 0, moved)
+      order = copy
+      syncCanvas()
+    })
+  })
+  resetBtn?.addEventListener('click', () => {
+    order = [...defaultOrder]
+    hidden.clear()
+    canvas.dataset.custTheme = 'prism'
+    canvas.dataset.cols = '2'
+    canvas.dataset.showLatency = 'true'
+    canvas.dataset.showAsn = 'true'
+    presetLabel.textContent = presetNames.prism
+    document.querySelectorAll('[data-cust-preset]').forEach(b => {
+      const active = b.dataset.custPreset === 'prism'
+      b.classList.toggle('is-active', active)
+      b.setAttribute('aria-pressed', String(active))
+    })
+    document.querySelectorAll('[data-cust-cols]').forEach(b => {
+      const active = b.dataset.custCols === '2'
+      b.classList.toggle('is-active', active)
+      b.setAttribute('aria-pressed', String(active))
+    })
+    document.querySelectorAll('[data-cust-field]').forEach(b => {
+      b.classList.add('is-active')
+      b.setAttribute('aria-pressed', 'true')
+    })
+    syncCanvas()
+  })
+  syncCanvas()
+}
+
 setupTheme()
 setupLiquidGlass()
 setupPageDeck()
 setupGallery()
 setupInteractiveConsole()
 setupNewPages()
+setupCustomizationPage()
 setupToolOptics()
 setupDownloads()
 setupFaq()
