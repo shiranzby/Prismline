@@ -696,7 +696,12 @@ function setupPageDeck() {
   let scrollRaf = false
 
   function syncPptClass() {
-    root.classList.toggle('ppt-deck', Boolean(pptMedia.matches))
+    const isPpt = Boolean(pptMedia.matches)
+    root.classList.toggle('ppt-deck', isPpt)
+    sections.forEach((sec, i) => {
+      sec.inert = isPpt ? i !== activeIndex : false
+      if (!isPpt) sec.style.setProperty('--slide-drag', '0')
+    })
   }
   syncPptClass()
   pptMedia.addEventListener('change', () => {
@@ -741,23 +746,26 @@ function setupPageDeck() {
     slider.style.transform = `translateX(${link.offsetLeft}px)`
   }
 
-  function flashVeil() {
+  function flashVeil(dir) {
     if (!veil || reducedMotion.matches) return
-    veil.classList.remove('flashing')
+    veil.classList.remove('flashing-down', 'flashing-up')
     void veil.offsetWidth
-    veil.classList.add('flashing')
+    veil.classList.add(dir === 'up' ? 'flashing-up' : 'flashing-down')
   }
 
   function getTrackStep() {
-    if (sections.length < 2) return 320
+    if (sections.length < 2) return 160
     const delta = sections[1].offsetTop - sections[0].offsetTop
-    return delta > 0 ? delta : 320
+    return delta > 0 ? delta : 160
   }
 
   function setActive(index) {
     const clamped = Math.max(0, Math.min(sections.length - 1, index))
     const prevIndex = activeIndex
+    const dir = clamped >= prevIndex ? 'down' : 'up'
     activeIndex = clamped
+    root.dataset.pageDir = dir
+    const isPpt = root.classList.contains('ppt-deck')
     if (prevIndex !== clamped) {
       if (leaveTimer) { clearTimeout(leaveTimer); leaveTimer = null }
       sections.forEach(sec => sec.classList.remove('is-leaving'))
@@ -772,6 +780,9 @@ function setupPageDeck() {
       sec.classList.toggle('is-active', i === clamped)
       sec.classList.toggle('is-before', i < clamped)
       sec.classList.toggle('is-after', i > clamped)
+      sec.classList.toggle('is-adjacent', Math.abs(i - clamped) === 1)
+      sec.inert = isPpt ? i !== clamped : false
+      sec.style.setProperty('--slide-drag', '0')
     })
     links.forEach((link, i) => {
       if (i === clamped) {
@@ -790,18 +801,31 @@ function setupPageDeck() {
 
   function goToPage(index) {
     const clamped = Math.max(0, Math.min(sections.length - 1, index))
-    if (clamped !== activeIndex) flashVeil()
+    const dir = clamped >= activeIndex ? 'down' : 'up'
+    if (clamped !== activeIndex) flashVeil(dir)
     isProgrammaticScroll = true
-    if (scrollLockTimer) clearTimeout(scrollLockTimer)
-    scrollLockTimer = setTimeout(() => {
-      isProgrammaticScroll = false
-      scrollLockTimer = null
-    }, 680)
+    if (scrollLockTimer) { clearTimeout(scrollLockTimer); scrollLockTimer = null }
     setActive(clamped)
     if (root.classList.contains('ppt-deck')) {
       const targetTop = clamped * getTrackStep()
       window.scrollTo?.({ top: targetTop, behavior: 'instant' })
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            isProgrammaticScroll = false
+          })
+        })
+      } else {
+        scrollLockTimer = setTimeout(() => {
+          isProgrammaticScroll = false
+          scrollLockTimer = null
+        }, 32)
+      }
     } else {
+      scrollLockTimer = setTimeout(() => {
+        isProgrammaticScroll = false
+        scrollLockTimer = null
+      }, 680)
       sections[clamped].scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'start' })
     }
     closeMenu()
@@ -854,9 +878,16 @@ function setupPageDeck() {
     if (isProgrammaticScroll) return
     if (root.classList.contains('ppt-deck')) {
       const step = getTrackStep()
-      const idx = Math.round((window.scrollY || 0) / step)
+      const rawY = window.scrollY || 0
+      const idx = Math.round(rawY / step)
       const clamped = Math.max(0, Math.min(sections.length - 1, idx))
-      if (clamped !== activeIndex) setActive(clamped)
+      if (clamped !== activeIndex) {
+        flashVeil(clamped >= activeIndex ? 'down' : 'up')
+        setActive(clamped)
+      } else if (!reducedMotion.matches) {
+        const drag = Math.max(-0.5, Math.min(0.5, (rawY - activeIndex * step) / step))
+        sections[activeIndex].style.setProperty('--slide-drag', drag.toFixed(3))
+      }
       return
     }
     const mid = (window.innerHeight || 800) * 0.44
@@ -1062,7 +1093,7 @@ function setupInteractiveConsole() {
     { key: 'direct', label: 'DIRECT', exit: '本地宽带直连' }
   ]
   const apps = [
-    { icon: '#app-cursor', name: 'Cursor', exe: 'Cursor.exe', enabled: true, policyIdx: 0 },
+    { icon: '#app-chatgpt', name: 'ChatGPT', exe: 'ChatGPT.exe', enabled: true, policyIdx: 0 },
     { icon: '#app-claude', name: 'Claude Desktop', exe: 'Claude.exe', enabled: true, policyIdx: 0 },
     { icon: '#app-discord', name: 'Discord', exe: 'Discord.exe', enabled: true, policyIdx: 1 },
     { icon: '#app-steam', name: 'Steam', exe: 'steam.exe', enabled: true, policyIdx: 3 },
@@ -1162,7 +1193,7 @@ function setupInteractiveConsole() {
 
   // 2. Chain Builder Simulator (with real loop check)
   const nodeMeta = {
-    hk: { code: 'HK', label: '香港 BGP 01', latency: 42 },
+    hk: { code: 'HK', label: '中国香港 BGP 01', latency: 42 },
     jp: { code: 'JP', label: '东京高速 01', latency: 56 },
     sg: { code: 'SG', label: '新加坡专线 01', latency: 68 },
     us: { code: 'US', label: '西雅图住宅 02', latency: 162 }
@@ -1274,10 +1305,10 @@ function setupInteractiveConsole() {
   const dashPing = document.querySelector('#sim-dash-ping')
 
   const dashNodes = [
-    { name: '新加坡专线 01', code: 'SG', delay: 68, ip: '203.0.113.42', asn: 'AS64500 · Example Edge Network', score: 82 },
-    { name: '西雅图住宅 02', code: 'US', delay: 162, ip: '198.51.100.88', asn: 'AS64501 · Demo Fiber Residential', score: 88 },
-    { name: '香港 BGP 01', code: 'HK', delay: 42, ip: '192.0.2.55', asn: 'AS64502 · Demo APAC Telecom', score: 72 },
-    { name: '东京高速 01', code: 'JP', delay: 56, ip: '198.51.100.24', asn: 'AS64503 · Demo Tokyo Transit', score: 79 }
+    { name: '新加坡专线 01', code: 'SG', flag: '#flag-sg', delay: 68, ip: '203.0.113.42', asn: 'AS64500 · Example Edge Network', score: 82 },
+    { name: '西雅图住宅 02', code: 'US', flag: '#flag-us', delay: 162, ip: '198.51.100.88', asn: 'AS64501 · Demo Fiber Residential', score: 88 },
+    { name: '中国香港 BGP 01', code: 'HK', flag: '#flag-hk', delay: 42, ip: '192.0.2.55', asn: 'AS64502 · Demo APAC Telecom', score: 72 },
+    { name: '东京高速 01', code: 'JP', flag: '#flag-jp', delay: 56, ip: '198.51.100.24', asn: 'AS64503 · Demo Tokyo Transit', score: 79 }
   ]
   const dashModeText = { rule: '规则', global: '全局', direct: '直连' }
   let dashMode = 'rule'
@@ -1292,10 +1323,20 @@ function setupInteractiveConsole() {
     const btn = document.createElement('button')
     btn.type = 'button'
     btn.className = 'dash-node-card'
+    const head = document.createElement('span')
+    head.className = 'dash-node-head'
+    const flagSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    flagSvg.setAttribute('class', 'flag-icon flag-sm')
+    flagSvg.setAttribute('viewBox', '0 0 640 480')
+    flagSvg.setAttribute('aria-hidden', 'true')
+    const flagUse = document.createElementNS('http://www.w3.org/2000/svg', 'use')
+    flagUse.setAttribute('href', node.flag)
+    flagSvg.append(flagUse)
     const name = document.createElement('strong')
-    name.textContent = node.code + ' · ' + node.name
+    name.textContent = node.name
+    head.append(flagSvg, name)
     const delay = document.createElement('small')
-    btn.append(name, delay)
+    btn.append(head, delay)
     btn.addEventListener('click', () => {
       selectedDashNode = idx
       syncDashNodes()

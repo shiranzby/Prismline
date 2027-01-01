@@ -315,19 +315,37 @@ describe('Prismline website, product previews and distribution', () => {
 
       // Official brand icons inside hero and console apps simulator
       const html = readRepoFile('website/index.html')
-      for (const token of ['#EA4335', '#34A853', '#FBBC05', '#4285F4', '#07C160', 'id="app-cursor"', '#D97757', '#5865F2', 'id="app-steam"', '#FF4655']) {
+      const css = readRepoFile('website/styles.css')
+      const js = readRepoFile('website/main.js')
+      for (const token of [
+        '#EA4335', '#34A853', '#FBBC05', '#4285F4', '#07C160',
+        'id="app-chatgpt"', '#10A37F', '#D97757', '#5865F2',
+        'id="app-steam"', 'M11.979 0C5.678 0 .511 4.86', '#FF4655',
+        'id="flag-hk"', 'id="flag-jp"', 'id="flag-sg"', 'id="flag-us"',
+        '中国香港 BGP 01'
+      ]) {
         expect(html).toContain(token)
       }
+      expect(html).not.toMatch(/(?<!中国)香港 BGP/)
+      expect(js).not.toMatch(/(?<!中国)香港 BGP/)
+      expect(js).toContain('中国香港 BGP 01')
+      expect(site.querySelector('.repo .i-external')).toBeNull()
+      expect(css).toContain('scrollbar-width: none')
       const brandUses = Array.from(site.querySelectorAll('#sim-app-list .app-brand-icon use'))
       expect(brandUses).toHaveLength(5)
       expect(brandUses.map(u => u.getAttribute('href'))).toEqual([
-        '#app-cursor',
+        '#app-chatgpt',
         '#app-claude',
         '#app-discord',
         '#app-steam',
         '#app-valorant'
       ])
       expect(site.querySelector('#sim-app-list')?.textContent).not.toMatch(/\b(CR|CL|DC|ST|VL)\b/)
+      const chainFlags = Array.from(site.querySelectorAll('#sim-chains .flag-icon use'))
+      expect(chainFlags).toHaveLength(6)
+      expect(chainFlags.map(u => u.getAttribute('href'))).toEqual([
+        '#flag-hk', '#flag-jp', '#flag-sg', '#flag-hk', '#flag-us', '#flag-sg'
+      ])
     } finally {
       vi.useRealTimers()
       frame.remove()
