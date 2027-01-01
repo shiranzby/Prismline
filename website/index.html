@@ -40,8 +40,8 @@
     } catch {}
   </script>
   <link rel="preload" as="font" href="./assets/instrument-sans.woff2" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./styles.css?v=prism-liquid-4">
-  <script src="./main.js?v=prism-liquid-4" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=prism-liquid-5">
+  <script src="./main.js?v=prism-liquid-5" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" class="symbols">
@@ -71,6 +71,10 @@
       </clipPath>
       <linearGradient id="steam-blue" x1="0.5" y1="0" x2="0.5" y2="1">
         <stop offset="0" stop-color="#111D2E"/><stop offset="0.35" stop-color="#0F3460"/><stop offset="0.7" stop-color="#165B96"/><stop offset="1" stop-color="#1A9FFF"/>
+      </linearGradient>
+      <linearGradient id="gemini-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#1BA1E3"/><stop offset="38%" stop-color="#5489D6"/>
+        <stop offset="72%" stop-color="#9B72CB"/><stop offset="100%" stop-color="#D96570"/>
       </linearGradient>
     </defs>
     <symbol id="mark" viewBox="0 0 42 36">
@@ -196,6 +200,21 @@
     <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
     <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3 4 6.5v5.6c0 4.6 3.2 8.2 8 9.4 4.8-1.2 8-4.8 8-9.4V6.5Z"/><path d="m9 12 2.2 2.2L15.5 10"/></symbol>
     <symbol id="layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5Z"/><path d="m3 13 9 5 9-5"/><path d="m3 17.5 9 5 9-5"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="activity" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6M16 6l6 6-6 6M14 4l-4 16"/></symbol>
+    <symbol id="app-gemini" viewBox="0 0 24 24">
+      <rect width="24" height="24" rx="5.5" fill="#FFFFFF" stroke="rgba(148,163,184,0.3)" stroke-width="0.6"/>
+      <path stroke="none" d="M12 3.2C12.38 7.82 16.18 11.62 20.8 12C16.18 12.38 12.38 16.18 12 20.8C11.62 16.18 7.82 12.38 3.2 12C7.82 11.62 11.62 7.82 12 3.2Z" fill="url(#gemini-grad)"/>
+    </symbol>
+    <symbol id="app-github-card" viewBox="0 0 24 24">
+      <rect width="24" height="24" rx="5.5" fill="#24292F" stroke="rgba(255,255,255,0.16)" stroke-width="0.6"/>
+      <path fill="#FFFFFF" stroke="none" d="M12 4.6a7.4 7.4 0 0 0-2.34 14.42c.37.07.5-.16.5-.36v-1.26c-2.06.45-2.5-.99-2.5-.99-.34-.85-.82-1.08-.82-1.08-.67-.46.05-.45.05-.45.74.05 1.13.76 1.13.76.66 1.13 1.73.8 2.16.61.07-.48.26-.8.47-.99-1.65-.19-3.38-.82-3.38-3.66 0-.81.29-1.47.76-1.99-.08-.19-.33-.94.07-1.96 0 0 .62-.2 2.03.76a7.03 7.03 0 0 1 3.7 0c1.41-.96 2.03-.76 2.03-.76.4 1.02.15 1.77.07 1.96.47.52.76 1.18.76 1.99 0 2.85-1.73 3.47-3.39 3.65.27.23.5.68.5 1.38v2.05c0 .2.13.43.51.36A7.4 7.4 0 0 0 12 4.6Z"/>
+    </symbol>
+    <symbol id="app-cf" viewBox="0 0 24 24">
+      <rect width="24" height="24" rx="5.5" fill="#F38020" stroke="none"/>
+      <path fill="#FFFFFF" stroke="none" d="M7.5 16h9.6a2.3 2.3 0 0 0 .2-4.58 3.6 3.6 0 0 0-6.85-1.08A2.8 2.8 0 0 0 7.5 16Z"/>
+    </symbol>
   </svg>
 
   <div class="page-veil" id="page-veil" aria-hidden="true"></div>
@@ -208,7 +227,11 @@
         <span class="nav-pill-slider" aria-hidden="true"></span>
         <a href="#hero">分流模拟</a>
         <a href="#gallery">控制台</a>
+        <a href="#diagnostics">链路诊断</a>
+        <a href="#sandbox">覆写沙箱</a>
+        <a href="#desktop">桌面集成</a>
         <a href="#capabilities">更多工具</a>
+        <a href="#security-arch">安全架构</a>
         <a href="#download">下载</a>
         <a href="#faq">常见问题</a>
       </nav>
@@ -231,11 +254,15 @@
     <div class="rail-dots" role="group" aria-label="页面索引">
       <button type="button" class="rail-dot is-active" data-target="hero" aria-label="第 1 页：分流模拟" title="分流模拟"></button>
       <button type="button" class="rail-dot" data-target="gallery" aria-label="第 2 页：控制台" title="桌面控制台"></button>
-      <button type="button" class="rail-dot" data-target="capabilities" aria-label="第 3 页：更多工具" title="更多工具"></button>
-      <button type="button" class="rail-dot" data-target="download" aria-label="第 4 页：下载" title="下载安装"></button>
-      <button type="button" class="rail-dot" data-target="faq" aria-label="第 5 页：常见问题" title="常见问题"></button>
+      <button type="button" class="rail-dot" data-target="diagnostics" aria-label="第 3 页：链路诊断" title="链路诊断"></button>
+      <button type="button" class="rail-dot" data-target="sandbox" aria-label="第 4 页：覆写沙箱" title="覆写沙箱"></button>
+      <button type="button" class="rail-dot" data-target="desktop" aria-label="第 5 页：桌面集成" title="桌面集成"></button>
+      <button type="button" class="rail-dot" data-target="capabilities" aria-label="第 6 页：更多工具" title="更多工具"></button>
+      <button type="button" class="rail-dot" data-target="security-arch" aria-label="第 7 页：安全架构" title="安全架构"></button>
+      <button type="button" class="rail-dot" data-target="download" aria-label="第 8 页：下载" title="下载安装"></button>
+      <button type="button" class="rail-dot" data-target="faq" aria-label="第 9 页：常见问题" title="常见问题"></button>
     </div>
-    <span class="rail-counter" id="rail-counter">01 / 05</span>
+    <span class="rail-counter" id="rail-counter">01 / 09</span>
     <button type="button" class="rail-arrow" id="rail-next" aria-label="下一页">
       <svg aria-hidden="true"><use href="#chevron-down"/></svg>
     </button>
@@ -725,12 +752,296 @@ dialer-proxy: "中国香港 BGP 01"</code></pre>
       <div class="zoom" tabindex="0" role="region" aria-label="滚动查看截图"><img alt=""></div>
     </dialog>
 
-    <!-- PAGE 03: MORE TOOLS WITH CURSOR-TRACKING MORPHING OPTICS -->
-    <section class="stage-page more" id="capabilities" data-page="3" aria-labelledby="more-title">
+    <!-- PAGE 03: DIAGNOSTICS -->
+    <section class="stage-page feature-page diagnostics" id="diagnostics" data-page="3" aria-labelledby="diag-title">
+      <div class="stage-slide">
+        <div class="stage-inner wrap feature-inner">
+          <div class="sec-head">
+            <div>
+              <span class="page-kicker">03 / 链路诊断</span>
+              <h2 id="diag-title">出口纯净度与网络诊断</h2>
+              <p class="section-lead">双轨对照代理出口与物理网卡直出，联动 AI 服务可达性探测、五层六项基线体检与去程路由追踪。</p>
+            </div>
+            <div class="head-tags">
+              <span class="pill-tag">双轨 IP 探测</span>
+              <span class="pill-tag teal">五层六项体检</span>
+              <span class="pill-tag indigo">RFC 5737 示例</span>
+            </div>
+          </div>
+
+          <div class="diag-grid">
+            <div class="liquid-card p-card">
+              <div class="p-card-head">
+                <span class="p-card-title"><svg aria-hidden="true"><use href="#activity"/></svg>双轨出口对比</span>
+                <div class="sim-seg" role="group" aria-label="切换演示出口">
+                  <button type="button" class="sim-chip is-active" aria-pressed="true" data-diag-node="sg">SG</button>
+                  <button type="button" class="sim-chip" aria-pressed="false" data-diag-node="us">US</button>
+                  <button type="button" class="sim-chip" aria-pressed="false" data-diag-node="hk">中国香港</button>
+                </div>
+              </div>
+              <div class="dual-exit">
+                <div class="p-sub-card exit-box primary-exit">
+                  <div class="exit-top"><span>代理出口</span><svg class="flag-icon flag-sm" viewBox="0 0 640 480" aria-hidden="true"><use id="diag-exit-flag" href="#flag-sg"/></svg></div>
+                  <strong class="exit-ip" id="diag-exit-ip">203.0.113.42</strong>
+                  <span class="exit-asn" id="diag-exit-asn">AS64500 · Example Edge Network</span>
+                  <div class="purity-row"><div class="purity-bar"><i id="diag-exit-bar" style="width:86%"></i></div><span class="p-mono purity-score" id="diag-exit-score">86/100</span></div>
+                </div>
+                <div class="p-sub-card exit-box">
+                  <div class="exit-top"><span>物理网卡直出</span><span class="p-mono">DIRECT</span></div>
+                  <strong class="exit-ip">192.0.2.1</strong>
+                  <span class="exit-asn">本地宽带 · 绕过代理内核</span>
+                  <div class="purity-row"><div class="purity-bar direct"><i style="width:100%"></i></div><span class="p-mono">直连基准</span></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="liquid-card p-card">
+              <div class="p-card-head">
+                <span class="p-card-title"><svg aria-hidden="true"><use href="#layers"/></svg>AI 服务可用性矩阵</span>
+                <span class="p-mono">随出口联动模拟</span>
+              </div>
+              <div class="ai-matrix" id="diag-ai-matrix">
+                <div class="ai-row" data-svc="chatgpt"><svg class="svc-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#app-chatgpt"/></svg><strong>ChatGPT / OpenAI</strong><svg class="flag-icon flag-sm" viewBox="0 0 640 480" aria-hidden="true"><use href="#flag-sg"/></svg><span class="p-mono ai-lat">82 ms</span><span class="ai-status">可访问</span></div>
+                <div class="ai-row" data-svc="claude"><svg class="svc-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#app-claude"/></svg><strong>Claude / Anthropic</strong><svg class="flag-icon flag-sm" viewBox="0 0 640 480" aria-hidden="true"><use href="#flag-sg"/></svg><span class="p-mono ai-lat">91 ms</span><span class="ai-status">可访问</span></div>
+                <div class="ai-row" data-svc="gemini"><svg class="svc-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#app-gemini"/></svg><strong>Gemini</strong><svg class="flag-icon flag-sm" viewBox="0 0 640 480" aria-hidden="true"><use href="#flag-sg"/></svg><span class="p-mono ai-lat">72 ms</span><span class="ai-status">可访问</span></div>
+                <div class="ai-row" data-svc="github"><svg class="svc-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#app-github-card"/></svg><strong>GitHub / Releases</strong><svg class="flag-icon flag-sm" viewBox="0 0 640 480" aria-hidden="true"><use href="#flag-sg"/></svg><span class="p-mono ai-lat">64 ms</span><span class="ai-status">可访问</span></div>
+                <div class="ai-row" data-svc="cf"><svg class="svc-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#app-cf"/></svg><strong>Cloudflare Edge</strong><svg class="flag-icon flag-sm" viewBox="0 0 640 480" aria-hidden="true"><use href="#flag-sg"/></svg><span class="p-mono ai-lat">68 ms</span><span class="ai-status warn">HTTP/3</span></div>
+              </div>
+            </div>
+
+            <div class="liquid-card p-card">
+              <div class="p-card-head">
+                <span class="p-card-title"><svg aria-hidden="true"><use href="#shield"/></svg>L1–L5 五层六项基线体检</span>
+                <div class="head-inline">
+                  <span class="p-mono diag-summary" id="diag-check-summary">6 / 6 通过</span>
+                  <button type="button" class="sim-chip sim-action-btn" id="sim-diag-recheck">重新体检</button>
+                </div>
+              </div>
+              <div class="check-grid">
+                <div class="check-item"><span><strong>L1 物理网卡与网关</strong><small>默认出口已就绪</small></span><em class="check-ok">正常</em></div>
+                <div class="check-item"><span><strong>L1 系统 DNS 解析</strong><small>DNS / DoH 探测</small></span><em class="check-ok">正常</em></div>
+                <div class="check-item"><span><strong>L2 租约与系统代理</strong><small>无外部冲突残留</small></span><em class="check-ok">干净</em></div>
+                <div class="check-item"><span><strong>L3 内核监听端口</strong><small>:17890 / :17897</small></span><em class="check-ok">活跃</em></div>
+                <div class="check-item"><span><strong>L4 规则与按需 TUN</strong><small>绕行网段已加载</small></span><em class="check-ok">一致</em></div>
+                <div class="check-item"><span><strong>L5 代理出口可达性</strong><small>STUN / TLS 握手</small></span><em class="check-ok">可达</em></div>
+              </div>
+            </div>
+
+            <div class="liquid-card p-card">
+              <div class="p-card-head">
+                <span class="p-card-title"><svg aria-hidden="true"><use href="#activity"/></svg>去程路由追踪（tracert）</span>
+                <span class="p-mono">回程需服务端对照</span>
+              </div>
+              <div class="trace-hops">
+                <div class="hop-row"><span class="p-mono">HOP 01</span><div><strong>本地网关路由器</strong><small>192.0.2.1 · 物理网卡直连</small></div><span class="hop-lat">2 ms</span></div>
+                <div class="hop-row"><span class="p-mono">HOP 02</span><div><strong>城域骨干交换节点</strong><small>198.51.100.12 · AS64510</small></div><span class="hop-lat">18 ms</span></div>
+                <div class="hop-row"><span class="p-mono">HOP 03</span><div><strong>跨境互联出口</strong><small>198.51.100.78 · BGP Transit</small></div><span class="hop-lat">36 ms</span></div>
+                <div class="hop-row"><span class="p-mono">HOP 04</span><div><strong id="diag-hop4-name">目标节点（新加坡专线 01）</strong><small id="diag-hop4-ip">203.0.113.42 · AS64500</small></div><span class="hop-lat" id="diag-hop4-lat">68 ms</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 04: OVERRIDE & RULE SANDBOX -->
+    <section class="stage-page feature-page sandbox" id="sandbox" data-page="4" aria-labelledby="sandbox-title">
+      <div class="stage-slide">
+        <div class="stage-inner wrap feature-inner">
+          <div class="sec-head">
+            <div>
+              <span class="page-kicker">04 / 覆写与沙箱</span>
+              <h2 id="sandbox-title">覆写引擎与规则沙箱</h2>
+              <p class="section-lead">YAML 深度合并覆写搭配无网络 Blob Web Worker 沙箱，保存前一键模拟匹配路径与优先顺序。</p>
+            </div>
+            <div class="head-tags">
+              <span class="pill-tag">禁 unsafe-eval</span>
+              <span class="pill-tag teal">1.5s 超时强杀</span>
+              <span class="pill-tag indigo">锚点炸弹防护</span>
+            </div>
+          </div>
+
+          <div class="sandbox-grid">
+            <div class="liquid-card p-card">
+              <div class="p-card-head">
+                <span class="p-card-title"><svg aria-hidden="true"><use href="#code"/></svg>YAML 深度合并覆写</span>
+                <span class="p-mono diag-summary">语法校验通过</span>
+              </div>
+              <div class="code-shell">
+                <div class="code-bar"><span>overrides.yaml</span><span>+key 前置 · key+ 追加 · -key 删除</span></div>
+                <pre class="code-body"><code><span class="tok-c"># 前置插入进程规则（高优先级）</span>
+<span class="tok-op">+</span><span class="tok-k">rules</span>:
+  - <span class="tok-s">"PROCESS-NAME,ChatGPT.exe,AI 专用"</span>
+  - <span class="tok-s">"PROCESS-NAME,steam.exe,DIRECT"</span>
+
+<span class="tok-c"># 向已有策略组末尾追加链式落地</span>
+<span class="tok-k">proxy-groups</span><span class="tok-op">+</span>:
+  - <span class="tok-k">name</span>: <span class="tok-s">"AI 专用"</span>
+    <span class="tok-k">type</span>: select
+    <span class="tok-k">proxies</span>: [<span class="tok-s">"HK-Entry -&gt; US-Exit"</span>, <span class="tok-s">"新加坡专线 01"</span>]
+
+<span class="tok-c"># 精确移除不需要的回退字段</span>
+<span class="tok-del">-dns.fallback</span>: true</code></pre>
+              </div>
+              <div class="worker-strip">
+                <div class="worker-chip"><strong>Blob Worker</strong><small>独立线程 · 断网执行</small></div>
+                <div class="worker-chip"><strong>Strict CSP</strong><small>script-src 'self'</small></div>
+                <div class="worker-chip"><strong>YAML 实时校验</strong><small>页内查找与锚点限深</small></div>
+              </div>
+            </div>
+
+            <div class="liquid-card p-card">
+              <div class="p-card-head">
+                <span class="p-card-title"><svg aria-hidden="true"><use href="#layers"/></svg>棱镜规则命中模拟器</span>
+                <div class="sim-seg" role="group" aria-label="选择模拟请求">
+                  <button type="button" class="sim-chip is-active" aria-pressed="true" data-sandbox-case="ai">ChatGPT</button>
+                  <button type="button" class="sim-chip" aria-pressed="false" data-sandbox-case="steam">Steam</button>
+                  <button type="button" class="sim-chip" aria-pressed="false" data-sandbox-case="github">GitHub</button>
+                </div>
+              </div>
+              <div class="sim-query-bar">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><use id="sandbox-req-icon" href="#app-chatgpt"/></svg>
+                <span id="sandbox-req-proc" class="req-proc">ChatGPT.exe</span>
+                <span class="p-mono">-&gt;</span>
+                <span id="sandbox-req-host" class="req-host">api.openai.com:443</span>
+              </div>
+              <div class="funnel-stack" id="sandbox-funnel">
+                <div class="funnel-step is-hit" data-step="0">
+                  <div class="step-idx">01</div>
+                  <div><strong id="sb-rule-0">PROCESS-NAME,ChatGPT.exe</strong><small id="sb-desc-0">命中前置覆写规则 · 优先于域名与 IP 规则</small></div>
+                  <span class="pill-tag" id="sb-tag-0">已命中</span>
+                </div>
+                <div class="funnel-step is-skip" data-step="1">
+                  <div class="step-idx">02</div>
+                  <div><strong id="sb-rule-1">DOMAIN-SUFFIX,openai.com</strong><small id="sb-desc-1">已被上层进程规则截获 · 不再继续匹配</small></div>
+                  <span class="p-mono" id="sb-tag-1">跳过</span>
+                </div>
+                <div class="funnel-step is-skip" data-step="2">
+                  <div class="step-idx">03</div>
+                  <div><strong id="sb-rule-2">GEOIP,CN,DIRECT</strong><small id="sb-desc-2">兜底分流规则 · 仅未命中请求到达</small></div>
+                  <span class="p-mono" id="sb-tag-2">跳过</span>
+                </div>
+              </div>
+              <div class="hit-result">
+                <span>模拟最终出口链路</span>
+                <strong id="sandbox-result">AI 专用 · HK-Entry -&gt; US-Exit</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 05: DESKTOP NATIVE INTEGRATION (STRICTLY ALIGNED DUAL WINDOWS) -->
+    <section class="stage-page feature-page desktop-native" id="desktop" data-page="5" aria-labelledby="desktop-title">
+      <div class="stage-slide">
+        <div class="stage-inner wrap feature-inner">
+          <div class="sec-head">
+            <div>
+              <span class="page-kicker">05 / 桌面原生集成</span>
+              <h2 id="desktop-title">轻盈常驻与快捷调度</h2>
+              <p class="section-lead">置顶悬浮流量 HUD、全局命令面板与多级智能托盘，随时切入轻量模式释放 WebView2 界面内存。</p>
+            </div>
+            <div class="head-tags">
+              <span class="pill-tag">无边框桌面窗体</span>
+              <span class="pill-tag teal">轻量模式释放 WebView2</span>
+            </div>
+          </div>
+
+          <div class="native-grid">
+            <div class="liquid-card p-card mem-card">
+              <div class="p-card-head">
+                <span class="p-card-title"><svg aria-hidden="true"><use href="#layers"/></svg>双态资源分层结构</span>
+                <div class="sim-seg" role="group" aria-label="切换常驻模式">
+                  <button type="button" class="sim-chip is-active" aria-pressed="true" data-desktop-mode="full">常规工作台</button>
+                  <button type="button" class="sim-chip" aria-pressed="false" data-desktop-mode="lite">轻量模式</button>
+                </div>
+              </div>
+              <div class="mem-bar-group">
+                <div class="mem-row is-active" id="mem-row-full">
+                  <div class="mem-row-top"><strong>常规工作台模式</strong><span>内核 + WebView2 界面</span></div>
+                  <div class="mem-track"><div class="mem-seg-core" style="width:24%"></div><div class="mem-seg-ui" style="width:66%"></div></div>
+                </div>
+                <div class="mem-row" id="mem-row-lite">
+                  <div class="mem-row-top"><strong>轻量常驻模式</strong><span class="diag-summary">释放 WebView2 渲染</span></div>
+                  <div class="mem-track"><div class="mem-seg-core" style="width:24%"></div></div>
+                </div>
+              </div>
+              <p class="section-lead compact-lead">切入轻量模式后，托盘仍可直达全部策略组、多订阅切换、EasyTier 启停与链路聚合控制；支持保留内核退出与原地重启。</p>
+              <div class="p-card-head">
+                <span class="p-card-title"><svg aria-hidden="true"><use href="#code"/></svg>高频全局快捷键</span>
+              </div>
+              <div class="kbd-grid">
+                <div class="kbd-item"><kbd>Ctrl + K</kbd><small>打开命令面板</small></div>
+                <div class="kbd-item"><kbd>Ctrl + F</kbd><small>页面与编辑器搜索</small></div>
+                <div class="kbd-item"><kbd>Ctrl + B</kbd><small>折叠 / 展开侧栏</small></div>
+                <div class="kbd-item"><kbd>Ctrl + S</kbd><small>保存并重载 YAML</small></div>
+              </div>
+            </div>
+
+            <div class="liquid-card desktop-stage">
+              <div class="desktop-hud-bar">
+                <div class="hud-pill" aria-live="polite">
+                  <span class="hud-dot"></span>
+                  <svg class="flag-icon flag-sm" viewBox="0 0 640 480" aria-hidden="true"><use id="hud-flag" href="#flag-sg"/></svg>
+                  <span id="hud-up">↑ 1.2 MB/s</span>
+                  <span id="hud-down" class="hud-down">↓ 8.6 MB/s</span>
+                  <span id="hud-lat" class="hud-lat">68 ms</span>
+                </div>
+                <span class="pill-tag teal" id="desktop-mode-pill">当前：常规工作台</span>
+              </div>
+
+              <div class="desktop-windows">
+                <div class="cmd-palette" role="group" aria-label="命令面板演示">
+                  <div class="cmd-input">
+                    <span><b>&gt;</b> 切换</span>
+                    <span class="p-mono">Ctrl + K</span>
+                  </div>
+                  <div class="cmd-list">
+                    <button type="button" class="cmd-row active" data-cmd-action="switch-node">
+                      <span class="cmd-row-left"><svg class="flag-icon flag-sm" viewBox="0 0 640 480" aria-hidden="true"><use id="cmd-node-flag" href="#flag-sg"/></svg><span id="cmd-node-label">切换节点 · 新加坡专线 01</span></span>
+                      <span class="p-mono hud-lat" id="cmd-node-lat">68 ms</span>
+                    </button>
+                    <button type="button" class="cmd-row" data-cmd-action="toggle-tun">
+                      <span class="cmd-row-left"><svg aria-hidden="true"><use href="#shield"/></svg>切换按需 TUN 接管模式</span>
+                      <span class="p-mono" id="cmd-tun-state">RuleInject</span>
+                    </button>
+                    <button type="button" class="cmd-row" data-cmd-action="enter-lite">
+                      <span class="cmd-row-left"><svg aria-hidden="true"><use href="#layers"/></svg>进入轻量模式（释放 WebView2）</span>
+                      <span class="p-mono" id="cmd-lite-state">托盘保活</span>
+                    </button>
+                    <button type="button" class="cmd-row" data-cmd-action="retest">
+                      <span class="cmd-row-left"><svg aria-hidden="true"><use href="#activity"/></svg>重测当前策略组延迟</span>
+                      <span class="p-mono">并发探测</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="tray-menu" role="group" aria-label="多级智能托盘菜单演示">
+                  <div class="tray-title"><span>Prismline · 托盘菜单</span><span class="diag-summary">运行中</span></div>
+                  <div class="tray-list">
+                    <div class="tray-item active"><span>策略组 · AI 专用</span><span class="p-mono">&gt;</span></div>
+                    <div class="tray-item"><span>订阅切换 · 工作区</span><span class="p-mono">&gt;</span></div>
+                    <button type="button" class="tray-item tray-btn" id="tray-et-btn" aria-pressed="true"><span>EasyTier 多网络启停</span><span class="p-mono diag-summary" id="tray-et-state">已开启</span></button>
+                    <div class="tray-item"><span>链路聚合与代理池</span><span class="p-mono">:20101+</span></div>
+                    <div class="tray-sep"></div>
+                    <button type="button" class="tray-item tray-btn" id="tray-lite-btn" aria-pressed="false"><span>轻量模式（释放界面）</span><span class="p-mono" id="tray-lite-state">推荐</span></button>
+                    <div class="tray-item"><span>保留内核退出</span><span class="p-mono">Exit</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 06: MORE TOOLS WITH CURSOR-TRACKING MORPHING OPTICS -->
+    <section class="stage-page more" id="capabilities" data-page="6" aria-labelledby="more-title">
       <div class="stage-slide">
       <div class="stage-inner wrap split-tools">
         <div class="optics-column">
-          <span class="page-kicker">03 / 扩展能力</span>
+          <span class="page-kicker">06 / 扩展能力</span>
           <h2 id="more-title">更多工具</h2>
           <p class="section-lead"><span class="hint-desktop">移动光标或聚焦右侧模块，左侧光学仪</span><span class="hint-mobile">点击或轻触下方模块，上方光学仪</span>将实时重构对应工程原理图。</p>
           <div class="tool-optics liquid-card" id="tool-optics" data-active-tool="proxy_pool">
@@ -879,8 +1190,94 @@ dialer-proxy: "中国香港 BGP 01"</code></pre>
       </div>
     </section>
 
-    <!-- PAGE 04: DOWNLOAD & VERIFY -->
-    <section class="stage-page download" id="download" data-page="4" aria-labelledby="download-title">
+    <!-- PAGE 07: SECURITY ARCHITECTURE -->
+    <section class="stage-page feature-page security-arch" id="security-arch" data-page="7" aria-labelledby="sec-title">
+      <div class="stage-slide">
+        <div class="stage-inner wrap feature-inner">
+          <div class="sec-head">
+            <div>
+              <span class="page-kicker">07 / 安全与透明</span>
+              <h2 id="sec-title">隔离边界与供应链校验</h2>
+              <p class="section-lead">默认普通用户权限运行、租约式系统代理与严格内核校验，每项权限边界与更新链路均公开可审计。</p>
+            </div>
+            <div class="head-tags">
+              <span class="pill-tag">GPL-3.0-or-later</span>
+              <span class="pill-tag teal">未签名 · SHA256 校验</span>
+            </div>
+          </div>
+
+          <div class="sec-grid">
+            <div class="sec-core-hub" aria-hidden="true"><svg viewBox="0 0 42 36"><use href="#mark"/></svg></div>
+
+            <div class="liquid-card sec-card">
+              <div class="sec-card-top">
+                <div>
+                  <h3>01 · 端口与状态隔离</h3>
+                  <p>独立监听端口避免冲突已有代理；支持便携模式与环境变量完全隔离所有本地状态与宿主机变更。</p>
+                </div>
+                <div class="sec-icon"><svg aria-hidden="true"><use href="#layers"/></svg></div>
+              </div>
+              <div class="sec-chips">
+                <span class="sec-chip">:17890 Mixed</span>
+                <span class="sec-chip">:17897 Controller</span>
+                <span class="sec-chip teal">PRISMLINE_DATA_DIR</span>
+                <span class="sec-chip">portable.flag</span>
+              </div>
+            </div>
+
+            <div class="liquid-card sec-card">
+              <div class="sec-card-top">
+                <div>
+                  <h3>02 · 租约式系统代理与回滚</h3>
+                  <p>仅在显式开启时写入 HKCU 代理或 PAC；租约文件感知外部接管，退出或异常重启后干净还原并检测 WPAD。</p>
+                </div>
+                <div class="sec-icon"><svg aria-hidden="true"><use href="#activity"/></svg></div>
+              </div>
+              <div class="sec-chips">
+                <span class="sec-chip">HKCU 租约保护</span>
+                <span class="sec-chip">外部接管感知</span>
+                <span class="sec-chip teal">WPAD 检测与回滚</span>
+              </div>
+            </div>
+
+            <div class="liquid-card sec-card">
+              <div class="sec-card-top">
+                <div>
+                  <h3>03 · 最小权限与加固服务</h3>
+                  <p>默认 RuleInject 以普通用户运行；可选单二进制 --service 部署于 ProgramData，发送令牌前强制核验服务端 PID。</p>
+                </div>
+                <div class="sec-icon"><svg aria-hidden="true"><use href="#lock"/></svg></div>
+              </div>
+              <div class="sec-chips">
+                <span class="sec-chip teal">Medium Mandatory Level</span>
+                <span class="sec-chip">SYSTEM + Admins DACL</span>
+                <span class="sec-chip">命名管道 SDDL</span>
+                <span class="sec-chip">PID 校验</span>
+              </div>
+            </div>
+
+            <div class="liquid-card sec-card">
+              <div class="sec-card-top">
+                <div>
+                  <h3>04 · 供应链校验与镜像透明</h3>
+                  <p>内核更新强制执行官方 GitHub HTTPS 白名单、128 MiB 流式上限、SHA256、ZipSlip 检查及 PE 冒烟回滚。</p>
+                </div>
+                <div class="sec-icon"><svg aria-hidden="true"><use href="#shield"/></svg></div>
+              </div>
+              <div class="mirror-row" role="group" aria-label="镜像下载策略说明">
+                <button type="button" class="mirror-box is-active" aria-pressed="true" data-mirror-policy="auto"><strong>auto（默认）</strong><small>本地代理 -&gt; 4 镜像 -&gt; 直连</small></button>
+                <button type="button" class="mirror-box" aria-pressed="false" data-mirror-policy="direct"><strong>direct</strong><small>强制直连 GitHub 源站</small></button>
+                <button type="button" class="mirror-box" aria-pressed="false" data-mirror-policy="proxy_only"><strong>proxy_only</strong><small>代理不可用时回退直连</small></button>
+              </div>
+              <p class="mirror-detail" id="sec-mirror-detail">默认 auto 依次尝试可用本地代理、第三方 HTTPS 镜像（ghfast.top、gh-proxy.com、mirror.ghproxy.com、ghproxy.net）与直连。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 08: DOWNLOAD & VERIFY -->
+    <section class="stage-page download" id="download" data-page="8" aria-labelledby="download-title">
       <div class="stage-slide">
       <svg class="traces" viewBox="0 0 520 140" aria-hidden="true">
         <path class="route-0" d="M-5 6C215 6 156 113 492 113"/>
@@ -890,7 +1287,7 @@ dialer-proxy: "中国香港 BGP 01"</code></pre>
       </svg>
       <div class="stage-inner wrap download-layout">
         <div class="download-intro">
-          <span class="page-kicker">04 / 获取发行版</span>
+          <span class="page-kicker">08 / 获取发行版</span>
           <h2 id="download-title">下载 Prismline</h2>
           <p class="section-lead">Windows 10 / 11 · <span data-version>v0.8.0</span><br>GPL-3.0 开源免费，当前构建未签名，建议下载后核对 SHA256 摘要。</p>
           <div class="download-badges">
@@ -932,12 +1329,12 @@ dialer-proxy: "中国香港 BGP 01"</code></pre>
       </div>
     </section>
 
-    <!-- PAGE 05: FAQ + FOOTER -->
-    <section class="stage-page help" id="faq" data-page="5" aria-labelledby="faq-title" itemscope itemtype="https://schema.org/FAQPage">
+    <!-- PAGE 09: FAQ + FOOTER -->
+    <section class="stage-page help" id="faq" data-page="9" aria-labelledby="faq-title" itemscope itemtype="https://schema.org/FAQPage">
       <div class="stage-slide">
       <div class="stage-inner wrap faq-layout">
         <div class="faq-sidebar">
-          <span class="page-kicker">05 / 帮助与披露</span>
+          <span class="page-kicker">09 / 帮助与披露</span>
           <h2 id="faq-title">常见问题</h2>
           <p class="section-lead">涵盖分流机制、内核更新来源、未签名校验与卸载步骤。</p>
           <div class="faq-filters" hidden role="group" aria-label="问题分类">

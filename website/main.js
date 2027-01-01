@@ -1673,11 +1673,286 @@ function setupFaq() {
   })
 }
 
+function setupNewPages() {
+  // 1. Diagnostics page: switch exit node + recheck baseline
+  const diagData = {
+    sg: {
+      flag: '#flag-sg',
+      ip: '203.0.113.42',
+      asn: 'AS64500 · Example Edge Network',
+      score: 86,
+      hopName: '目标节点（新加坡专线 01）',
+      hopLat: '68 ms',
+      matrix: {
+        chatgpt: ['82 ms', '可访问', ''],
+        claude: ['91 ms', '可访问', ''],
+        gemini: ['72 ms', '可访问', ''],
+        github: ['64 ms', '可访问', ''],
+        cf: ['68 ms', 'HTTP/3', 'warn']
+      }
+    },
+    us: {
+      flag: '#flag-us',
+      ip: '198.51.100.88',
+      asn: 'AS64501 · Demo Fiber Residential',
+      score: 92,
+      hopName: '目标节点（西雅图住宅 02）',
+      hopLat: '162 ms',
+      matrix: {
+        chatgpt: ['164 ms', '可访问', ''],
+        claude: ['178 ms', '可访问', ''],
+        gemini: ['156 ms', '可访问', ''],
+        github: ['148 ms', '可访问', ''],
+        cf: ['162 ms', 'HTTP/3', 'warn']
+      }
+    },
+    hk: {
+      flag: '#flag-hk',
+      ip: '192.0.2.55',
+      asn: 'AS64502 · Demo APAC Telecom',
+      score: 74,
+      hopName: '目标节点（中国香港 BGP 01）',
+      hopLat: '42 ms',
+      matrix: {
+        chatgpt: ['--', '区域受限', 'limited'],
+        claude: ['--', '区域受限', 'limited'],
+        gemini: ['48 ms', '可访问', ''],
+        github: ['44 ms', '可访问', ''],
+        cf: ['42 ms', 'HTTP/3', 'warn']
+      }
+    }
+  }
+  const diagExitFlag = document.querySelector('#diag-exit-flag')
+  const diagExitIp = document.querySelector('#diag-exit-ip')
+  const diagExitAsn = document.querySelector('#diag-exit-asn')
+  const diagExitBar = document.querySelector('#diag-exit-bar')
+  const diagExitScore = document.querySelector('#diag-exit-score')
+  const diagHopName = document.querySelector('#diag-hop4-name')
+  const diagHopIp = document.querySelector('#diag-hop4-ip')
+  const diagHopLat = document.querySelector('#diag-hop4-lat')
+  const diagRows = Array.from(document.querySelectorAll('#diag-ai-matrix .ai-row'))
+  const diagRecheck = document.querySelector('#sim-diag-recheck')
+  const diagSummary = document.querySelector('#diag-check-summary')
+  let diagTimer = null
+
+  document.querySelectorAll('[data-diag-node]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const info = diagData[btn.dataset.diagNode]
+      if (!info) return
+      document.querySelectorAll('[data-diag-node]').forEach(b => {
+        const active = b === btn
+        b.classList.toggle('is-active', active)
+        b.setAttribute('aria-pressed', String(active))
+      })
+      diagExitFlag.setAttribute('href', info.flag)
+      diagExitIp.textContent = info.ip
+      diagExitAsn.textContent = info.asn
+      diagExitBar.style.width = info.score + '%'
+      diagExitScore.textContent = info.score + '/100'
+      diagHopName.textContent = info.hopName
+      diagHopIp.textContent = info.ip + ' · ' + info.asn.split(' · ')[0]
+      diagHopLat.textContent = info.hopLat
+      diagRows.forEach(row => {
+        const entry = info.matrix[row.dataset.svc]
+        if (!entry) return
+        const rowFlag = row.querySelector('.flag-icon use')
+        if (rowFlag) rowFlag.setAttribute('href', info.flag)
+        row.querySelector('.ai-lat').textContent = entry[0]
+        const badge = row.querySelector('.ai-status')
+        badge.textContent = entry[1]
+        badge.className = 'ai-status' + (entry[2] ? ' ' + entry[2] : '')
+      })
+    })
+  })
+  diagRecheck?.addEventListener('click', () => {
+    if (diagTimer) return
+    diagRecheck.disabled = true
+    diagRecheck.textContent = '体检中...'
+    diagSummary.textContent = '正在核验 L1–L5...'
+    diagTimer = setTimeout(() => {
+      diagRecheck.disabled = false
+      diagRecheck.textContent = '重新体检'
+      diagSummary.textContent = '6 / 6 通过 · 刚完成'
+      diagTimer = null
+    }, 320)
+  })
+
+  // 2. Sandbox page: switch rule matching simulation cases
+  const sandboxCases = {
+    ai: {
+      icon: '#app-chatgpt',
+      proc: 'ChatGPT.exe',
+      host: 'api.openai.com:443',
+      hit: 0,
+      rules: [
+        ['PROCESS-NAME,ChatGPT.exe', '命中前置覆写规则 · 优先于域名与 IP 规则'],
+        ['DOMAIN-SUFFIX,openai.com', '已被上层进程规则截获 · 不再继续匹配'],
+        ['GEOIP,CN,DIRECT', '兜底分流规则 · 仅未命中请求到达']
+      ],
+      result: 'AI 专用 · HK-Entry -> US-Exit'
+    },
+    steam: {
+      icon: '#app-steam',
+      proc: 'steam.exe',
+      host: 'cdn.steamstatic.com:443',
+      hit: 0,
+      rules: [
+        ['PROCESS-NAME,steam.exe', '命中前置直连覆写 · 下载流量不经代理'],
+        ['DOMAIN-SUFFIX,steamstatic.com', '已被上层进程规则截获 · 不再继续匹配'],
+        ['MATCH,PROXY', '兜底规则 · 仅未命中请求到达']
+      ],
+      result: 'DIRECT · 本地宽带直出'
+    },
+    github: {
+      icon: '#app-github-card',
+      proc: 'chrome.exe',
+      host: 'docs.github.com:443',
+      hit: 1,
+      rules: [
+        ['PROCESS-NAME,ChatGPT.exe', '进程名不匹配 · 继续向下检测'],
+        ['DOMAIN-SUFFIX,github.com', '命中域名规则 · 自动分发至代理节点'],
+        ['GEOIP,CN,DIRECT', '已被域名规则截获 · 不再继续匹配']
+      ],
+      result: 'PROXY · 新加坡专线 01'
+    }
+  }
+  const sbIcon = document.querySelector('#sandbox-req-icon')
+  const sbProc = document.querySelector('#sandbox-req-proc')
+  const sbHost = document.querySelector('#sandbox-req-host')
+  const sbResult = document.querySelector('#sandbox-result')
+  const sbSteps = Array.from(document.querySelectorAll('#sandbox-funnel .funnel-step'))
+
+  document.querySelectorAll('[data-sandbox-case]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const info = sandboxCases[btn.dataset.sandboxCase]
+      if (!info) return
+      document.querySelectorAll('[data-sandbox-case]').forEach(b => {
+        const active = b === btn
+        b.classList.toggle('is-active', active)
+        b.setAttribute('aria-pressed', String(active))
+      })
+      sbIcon.setAttribute('href', info.icon)
+      sbProc.textContent = info.proc
+      sbHost.textContent = info.host
+      sbResult.textContent = info.result
+      sbSteps.forEach((step, idx) => {
+        const isHit = idx === info.hit
+        step.classList.toggle('is-hit', isHit)
+        step.classList.toggle('is-skip', !isHit)
+        step.querySelector('strong').textContent = info.rules[idx][0]
+        step.querySelector('small').textContent = info.rules[idx][1]
+        const tag = step.querySelector('span')
+        tag.textContent = isHit ? '已命中' : '跳过'
+        tag.className = isHit ? 'pill-tag' : 'p-mono'
+      })
+    })
+  })
+
+  // 3. Desktop native page: dual-mode lite switch, command palette, tray EasyTier toggle
+  const hudNodes = [
+    { flag: '#flag-sg', label: '新加坡专线 01', lat: 68, up: '1.2 MB/s', down: '8.6 MB/s' },
+    { flag: '#flag-hk', label: '中国香港 BGP 01', lat: 42, up: '1.8 MB/s', down: '12.4 MB/s' },
+    { flag: '#flag-us', label: '西雅图住宅 02', lat: 162, up: '0.9 MB/s', down: '6.2 MB/s' }
+  ]
+  let hudNodeIdx = 0
+  let isLiteMode = false
+  let isTunOn = false
+  let isEtOn = true
+  const modePill = document.querySelector('#desktop-mode-pill')
+  const memFull = document.querySelector('#mem-row-full')
+  const memLite = document.querySelector('#mem-row-lite')
+  const trayLiteBtn = document.querySelector('#tray-lite-btn')
+  const trayLiteState = document.querySelector('#tray-lite-state')
+  const cmdLiteState = document.querySelector('#cmd-lite-state')
+  const trayEtBtn = document.querySelector('#tray-et-btn')
+  const trayEtState = document.querySelector('#tray-et-state')
+  const cmdTunState = document.querySelector('#cmd-tun-state')
+  const hudFlag = document.querySelector('#hud-flag')
+  const hudUp = document.querySelector('#hud-up')
+  const hudDown = document.querySelector('#hud-down')
+  const hudLat = document.querySelector('#hud-lat')
+  const cmdNodeFlag = document.querySelector('#cmd-node-flag')
+  const cmdNodeLabel = document.querySelector('#cmd-node-label')
+  const cmdNodeLat = document.querySelector('#cmd-node-lat')
+
+  function syncDesktopMode(lite) {
+    isLiteMode = lite
+    document.querySelectorAll('[data-desktop-mode]').forEach(btn => {
+      const active = (btn.dataset.desktopMode === 'lite') === lite
+      btn.classList.toggle('is-active', active)
+      btn.setAttribute('aria-pressed', String(active))
+    })
+    memFull.classList.toggle('is-active', !lite)
+    memLite.classList.toggle('is-active', lite)
+    modePill.textContent = lite ? '当前：轻量常驻（已释放界面）' : '当前：常规工作台'
+    trayLiteBtn.setAttribute('aria-pressed', String(lite))
+    trayLiteState.textContent = lite ? '已开启' : '推荐'
+    cmdLiteState.textContent = lite ? '当前模式' : '托盘保活'
+  }
+  function syncHudNode() {
+    const n = hudNodes[hudNodeIdx]
+    hudFlag.setAttribute('href', n.flag)
+    hudUp.textContent = '↑ ' + n.up
+    hudDown.textContent = '↓ ' + n.down
+    hudLat.textContent = n.lat + ' ms'
+    cmdNodeFlag.setAttribute('href', n.flag)
+    cmdNodeLabel.textContent = '切换节点 · ' + n.label
+    cmdNodeLat.textContent = n.lat + ' ms'
+  }
+  document.querySelectorAll('[data-desktop-mode]').forEach(btn => {
+    btn.addEventListener('click', () => syncDesktopMode(btn.dataset.desktopMode === 'lite'))
+  })
+  trayLiteBtn?.addEventListener('click', () => syncDesktopMode(!isLiteMode))
+  trayEtBtn?.addEventListener('click', () => {
+    isEtOn = !isEtOn
+    trayEtBtn.setAttribute('aria-pressed', String(isEtOn))
+    trayEtState.textContent = isEtOn ? '已开启' : '已停用'
+  })
+  document.querySelectorAll('[data-cmd-action]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-cmd-action]').forEach(b => b.classList.toggle('active', b === btn))
+      const action = btn.dataset.cmdAction
+      if (action === 'switch-node') {
+        hudNodeIdx = (hudNodeIdx + 1) % hudNodes.length
+        syncHudNode()
+      } else if (action === 'toggle-tun') {
+        isTunOn = !isTunOn
+        cmdTunState.textContent = isTunOn ? 'TUN 已启用' : 'RuleInject'
+      } else if (action === 'enter-lite') {
+        syncDesktopMode(!isLiteMode)
+      } else if (action === 'retest') {
+        hudNodes[hudNodeIdx].lat = Math.max(32, hudNodes[hudNodeIdx].lat + (((Date.now() % 9) - 4)))
+        syncHudNode()
+      }
+    })
+  })
+
+  // 4. Security architecture page: mirror strategy transparency switcher
+  const mirrorNotes = {
+    auto: '默认 auto 依次尝试可用本地代理、第三方 HTTPS 镜像（ghfast.top、gh-proxy.com、mirror.ghproxy.com、ghproxy.net）与直连。',
+    direct: 'direct 强制直连 GitHub 官方源站，完全不经过任何第三方加速镜像；仍执行 128 MiB 上限与 SHA256 校验。',
+    proxy_only: 'proxy_only 优先经本地代理拉取官方 GitHub 源站；若本地代理不可用，当前实现会回退到直连下载。'
+  }
+  const mirrorDetail = document.querySelector('#sec-mirror-detail')
+  document.querySelectorAll('[data-mirror-policy]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.mirrorPolicy
+      document.querySelectorAll('[data-mirror-policy]').forEach(b => {
+        const active = b === btn
+        b.classList.toggle('is-active', active)
+        b.setAttribute('aria-pressed', String(active))
+      })
+      if (mirrorDetail && mirrorNotes[key]) mirrorDetail.textContent = mirrorNotes[key]
+    })
+  })
+}
+
 setupTheme()
 setupLiquidGlass()
 setupPageDeck()
 setupGallery()
 setupInteractiveConsole()
+setupNewPages()
 setupToolOptics()
 setupDownloads()
 setupFaq()

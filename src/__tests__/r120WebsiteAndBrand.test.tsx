@@ -346,6 +346,35 @@ describe('Prismline website, product previews and distribution', () => {
       expect(chainFlags.map(u => u.getAttribute('href'))).toEqual([
         '#flag-hk', '#flag-jp', '#flag-sg', '#flag-hk', '#flag-us', '#flag-sg'
       ])
+
+      // 9-page deck structure and new feature pages
+      expect(site.querySelectorAll('.stage-page')).toHaveLength(9)
+      expect(site.querySelectorAll('#navigation a')).toHaveLength(9)
+      expect(site.querySelectorAll('.rail-dot')).toHaveLength(9)
+      expect(site.querySelector('#rail-counter')?.textContent).toBe('01 / 09')
+      for (const token of ['id="diagnostics"', 'id="sandbox"', 'id="desktop"', 'id="security-arch"', 'id="app-gemini"', 'id="app-github-card"', 'id="app-cf"']) {
+        expect(html).toContain(token)
+      }
+
+      // Diagnostics exit switch
+      site.querySelector<HTMLButtonElement>('[data-diag-node="hk"]')!.click()
+      expect(site.querySelector('#diag-exit-ip')?.textContent).toBe('192.0.2.55')
+      expect(site.querySelector('#diag-ai-matrix .ai-row[data-svc="chatgpt"] .ai-status')?.textContent).toBe('区域受限')
+      site.querySelector<HTMLButtonElement>('[data-diag-node="us"]')!.click()
+      expect(site.querySelector('#diag-exit-ip')?.textContent).toBe('198.51.100.88')
+
+      // Sandbox rule match simulator switch
+      site.querySelector<HTMLButtonElement>('[data-sandbox-case="github"]')!.click()
+      expect(site.querySelector('#sandbox-funnel [data-step="1"]')).toHaveClass('is-hit')
+      expect(site.querySelector('#sandbox-result')?.textContent).toContain('新加坡专线 01')
+
+      // Desktop lite mode switch
+      site.querySelector<HTMLButtonElement>('[data-desktop-mode="lite"]')!.click()
+      expect(site.querySelector('#desktop-mode-pill')?.textContent).toContain('轻量常驻')
+
+      // Security mirror policy switcher
+      site.querySelector<HTMLButtonElement>('[data-mirror-policy="proxy_only"]')!.click()
+      expect(site.querySelector('#sec-mirror-detail')?.textContent).toContain('回退到直连')
     } finally {
       vi.useRealTimers()
       frame.remove()
