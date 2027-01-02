@@ -665,7 +665,7 @@ export function RulesPage() {
       <div ref={editorCardRef} className="sx-card p-4 space-y-3.5" data-testid="visual-rules-editor">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+            <div className="sx-card-title text-[var(--ink)] flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[var(--brand)]" />
               <span>自定义覆写规则</span>
               {dirty && (
@@ -926,7 +926,7 @@ export function RulesPage() {
                           ])
                         }
                   }
-                  className={`sx-card-subtle px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 text-xs transition-opacity ${
+                  className={`sx-card-subtle px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 sx-row-text transition-opacity ${
                     rule.enabled ? '' : 'opacity-60'
                   }`}
                 >
@@ -1223,22 +1223,22 @@ export function RulesPage() {
               customScrollParent={scrollParent ?? undefined}
               style={scrollParent ? undefined : { height: 520 }}
               itemContent={(_idx, r) => (
-                <div className="px-4 py-1.5 min-h-[38px] border-b border-[var(--line)] flex items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
+                <div className="px-4 py-2 min-h-[42px] border-b border-[var(--line)] flex items-center justify-between gap-3 sx-row-text">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <span
-                      className={`px-2 py-0.5 rounded font-mono font-medium shrink-0 ${getRuleKindColorClass(r.kind)}`}
+                      className={`px-2 py-0.5 rounded font-mono font-medium sx-row-badge shrink-0 ${getRuleKindColorClass(r.kind)}`}
                     >
                       {r.kind}
                     </span>
                     {r.isProcess && (
-                      <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--muted)] border border-[var(--line)] text-[10px] font-medium shrink-0">
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--muted)] border border-[var(--line)] sx-row-badge font-medium shrink-0">
                         应用分流置顶
                       </span>
                     )}
                     <span className="font-mono text-[var(--ink)] truncate">{r.payload || '-'}</span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="font-medium text-[var(--ink-2)] max-w-[200px] inline-flex items-center gap-1 min-w-0" title={r.target}>
+                    <span className="font-medium text-[var(--ink-2)] max-w-[220px] inline-flex items-center gap-1 min-w-0" title={r.target}>
                       <FlagText text={r.target} inferMissingFlag size="xs" className="truncate" />
                     </span>
                     {(() => {
@@ -1255,7 +1255,7 @@ export function RulesPage() {
                         <button
                           type="button"
                           aria-label={`覆写规则 ${r.kind} ${r.payload || ''}`.trim()}
-                          className="sx-btn !min-h-0 h-6 px-2 py-0 text-[11px] leading-none"
+                          className="sx-btn !min-h-0 h-7 px-2.5 py-0 text-[12px] leading-none"
                           onClick={() => {
                             if (rt === 'MATCH') {
                               const existingMatch = draft.find(
@@ -1324,7 +1324,7 @@ export function RulesPage() {
             providers.map((pv) => (
               <div
                 key={pv.name}
-                className="sx-card-subtle px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                className="sx-card-subtle px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 sx-row-text"
               >
                 <div className="min-w-0">
                   <div className="font-semibold text-[var(--ink)]">{pv.name}</div>

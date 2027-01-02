@@ -1530,7 +1530,7 @@ export function ConnectionsPage() {
           </div>
         ) : layout === 'table' ? (
           <div className="flex-1 min-h-0 overflow-auto">
-            <table className="w-full text-left border-collapse text-xs">
+            <table className="w-full text-left border-collapse sx-row-text">
               <thead className="sticky top-0 bg-[var(--surface-2-solid)] border-b border-[var(--line)] text-[var(--muted)] z-10">
                 <tr>
                   <th className="py-2.5 px-3 font-medium whitespace-nowrap">进程</th>

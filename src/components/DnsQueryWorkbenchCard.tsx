@@ -51,7 +51,7 @@ export function DnsQueryWorkbenchCard() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Globe className="w-4 h-4 text-[var(--brand)]" />
-          <h2 className="text-sm font-semibold text-[var(--ink)]">Mihomo DNS 查询工作台</h2>
+          <h2 className="sx-card-title text-[var(--ink)]">Mihomo DNS 查询工作台</h2>
         </div>
         <span className="text-[11px] text-[var(--muted)]">
           直连托管内核 <code className="font-mono text-[11px]">/dns/query</code>（仅允许 A / AAAA / CNAME / TXT / MX / HTTPS）

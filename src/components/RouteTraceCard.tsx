@@ -76,7 +76,7 @@ export function RouteTraceCard() {
     <section className="sx-card p-4 space-y-3" data-testid="toolbox-route-trace-card">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+          <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
             <Route className="w-4 h-4 text-[var(--brand)]" />
             <span>来回程路由追踪与运营商线路识别</span>
           </h2>

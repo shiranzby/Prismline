@@ -381,7 +381,7 @@ export function OverridesManagerPanel({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-[var(--ink)]">
+          <h2 className="sx-card-title text-[var(--ink)]">
             配置覆写（YAML 合并 / JS 沙箱）
           </h2>
           <p className="text-xs text-[var(--muted)] mt-0.5">

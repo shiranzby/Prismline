@@ -1292,7 +1292,7 @@ export function AppProxyPage() {
               <>
       <div className="sx-card p-4 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+          <div className="sx-card-title text-[var(--ink)] flex items-center gap-2">
             <Shield className="w-4 h-4 text-[var(--brand)]" />
             <span>分流拦截引擎</span>
           </div>
@@ -1369,7 +1369,7 @@ export function AppProxyPage() {
               }
             />
             <div>
-              <div className="text-sm font-semibold text-[var(--ink)]">应用分流模式</div>
+              <div className="sx-card-title text-[var(--ink)]">应用分流模式</div>
               <div className="text-[11px] text-[var(--muted)]">
                 自动保留本机回环直连保护，并按需生成 PROCESS-NAME / PROCESS-PATH 规则
               </div>
@@ -1821,19 +1821,19 @@ export function AppProxyPage() {
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold text-sm text-[var(--ink)] truncate">
+                        <span className="sx-row-text font-semibold text-[var(--ink)] truncate">
                           {row.displayName}
                         </span>
-                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--surface)] text-[var(--muted)] font-mono">
+                        <span className="sx-row-badge px-1.5 py-0.5 rounded bg-[var(--surface)] text-[var(--muted)] font-mono">
                           {row.processName}
                         </span>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface)] text-[var(--muted)]">
+                        <span className="sx-row-badge px-1.5 py-0.5 rounded bg-[var(--surface)] text-[var(--muted)]">
                           {catLabel}
                         </span>
                         {row.isRunning && (
                           <span
                             title={row.pids[0] ? `PID ${row.pids[0]}` : '运行中'}
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--green-bg)] text-[var(--green-ink)] num"
+                            className="sx-row-badge px-1.5 py-0.5 rounded bg-[var(--green-bg)] text-[var(--green-ink)] num"
                           >
                             运行中{row.pids[0] ? ` #${row.pids[0]}` : ''}
                           </span>
@@ -1841,12 +1841,12 @@ export function AppProxyPage() {
                         {row.parentName &&
                           row.parentName.toLowerCase() !== row.processName.toLowerCase() &&
                           !isGenericParentProcess(row.parentName) && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)] font-mono">
+                            <span className="sx-row-badge px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)] font-mono">
                               父进程: {row.parentName}
                             </span>
                           )}
                         {rule?.includeChildren && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand-text)]">
+                          <span className="sx-row-badge px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand-text)]">
                             子进程继承
                           </span>
                         )}

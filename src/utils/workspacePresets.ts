@@ -29,7 +29,7 @@ export interface WorkspacePresetExport {
 }
 
 export interface NamedWorkspacePreset {
-  id: 'classic-clean' | 'glass-acrylic' | 'minimal-compact' | 'prism-liquid'
+  id: 'classic-clean' | 'glass-acrylic' | 'prism-liquid'
   name: string
   description: string
   preset: WorkspacePresetPatch
@@ -77,27 +77,6 @@ export const WORKSPACE_PRESETS: ReadonlyArray<NamedWorkspacePreset> = [
       cardOpacityPct: 78,
       cardBlurPx: 16,
       shellOpacityPct: 82
-    }
-  },
-  {
-    id: 'minimal-compact',
-    name: '极简紧凑',
-    description: '窄侧栏 · 紧凑密度 · 95% 信息高密布局',
-    preset: {
-      accentColor: '#0284C7',
-      sidebarStyle: 'solid',
-      sidebarWidth: 200,
-      showSidebarStatusCard: false,
-      proxyCardDensity: 'compact',
-      connectionLayout: 'table',
-      uiScalePct: 95,
-      fontScalePct: 95,
-      wallpaperMode: 'none',
-      wallpaperOpacityPct: 0,
-      wallpaperBlurPx: 0,
-      cardOpacityPct: 100,
-      cardBlurPx: 0,
-      shellOpacityPct: 100
     }
   },
   {

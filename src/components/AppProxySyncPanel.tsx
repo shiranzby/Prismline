@@ -305,7 +305,7 @@ export function AppProxySyncPanel({
             <ChevronRight className="w-4 h-4 text-[var(--muted)] shrink-0" />
           )}
           <ShieldCheck className="w-4 h-4 text-[var(--brand)] shrink-0" />
-          <span className="text-sm font-semibold text-[var(--ink)]">
+          <span className="sx-card-title text-[var(--ink)]">
             应用代理配置自动同步
           </span>
           {snapshot && (

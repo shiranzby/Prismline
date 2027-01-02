@@ -205,7 +205,7 @@ export function NodeCardLayoutStudio({
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-[var(--brand)] shrink-0" />
-            <h2 className="text-sm font-semibold text-[var(--ink)]">
+            <h2 className="sx-card-title text-[var(--ink)]">
               节点卡片实时排版（8 分区拖拽 + 纯净度条）
             </h2>
           </div>

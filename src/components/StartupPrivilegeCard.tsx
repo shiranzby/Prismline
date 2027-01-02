@@ -118,7 +118,7 @@ export function StartupPrivilegeCard() {
           ) : (
             <ShieldAlert className="w-4 h-4 text-[var(--amber-ink)]" />
           )}
-          <h2 className="text-sm font-semibold text-[var(--ink)]">提权管理、开机自启与静默启动</h2>
+          <h2 className="sx-card-title text-[var(--ink)]">提权管理、开机自启与静默启动</h2>
         </div>
         <div className="flex items-center gap-1.5">
           <button

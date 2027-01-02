@@ -135,7 +135,7 @@ export function CustomNodesManager({
     <section className="sx-card p-4 space-y-3" data-testid="custom-nodes-manager">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+          <div className="sx-card-title text-[var(--ink)] flex items-center gap-2">
             <Server className="w-4 h-4 text-[var(--brand)] shrink-0" />
             <span>独立自定义节点库（不依赖订阅更新）</span>
             <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-[var(--surface-2)] text-[var(--muted)] num">

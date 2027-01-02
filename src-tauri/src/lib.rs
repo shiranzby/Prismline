@@ -1001,7 +1001,9 @@ pub fn run() {
                     }
 
                     if cfg.tailscale_auto_start && !tailscale_done {
-                        match tokio::task::spawn_blocking(|| overlay_mesh::run_tailscale_action("up")).await {
+                        let mgr_for_ts = std::sync::Arc::clone(&state.overlay_mesh);
+                        let base_for_ts = base_for_et.clone();
+                        match tokio::task::spawn_blocking(move || mgr_for_ts.run_tailscale_action_managed(&base_for_ts, "up")).await {
                             Ok(Ok(_)) => {
                                 tailscale_done = true;
                                 round_started = true;

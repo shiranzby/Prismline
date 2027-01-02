@@ -272,7 +272,7 @@ export function BackupSyncPanel() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <HardDrive className="w-4 h-4 text-[var(--brand)]" />
-            <h2 className="text-sm font-semibold text-[var(--ink)]">本地快照与备份目录</h2>
+            <h2 className="sx-card-title text-[var(--ink)]">本地快照与备份目录</h2>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -427,7 +427,7 @@ export function BackupSyncPanel() {
       <section className="sx-card p-5 space-y-3.5">
         <div className="flex items-center gap-2">
           <Cloud className="w-4 h-4 text-[var(--brand)]" />
-          <h2 className="text-sm font-semibold text-[var(--ink)]">WebDAV 云端备份同步</h2>
+          <h2 className="sx-card-title text-[var(--ink)]">WebDAV 云端备份同步</h2>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">

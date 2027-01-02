@@ -132,6 +132,23 @@ export function syncDesktopReleaseAndShortcut() {
     }
   }
 
+  const srcSidecarDir = path.join(rootDir, 'src-tauri', 'resources', 'sidecar')
+  if (existsSync(srcSidecarDir)) {
+    const dstSidecarDir = path.join(installDir, 'resources', 'sidecar')
+    mkdirSync(dstSidecarDir, { recursive: true })
+    for (const entry of readdirSync(srcSidecarDir)) {
+      if (entry === '.gitkeep') continue
+      const srcFile = path.join(srcSidecarDir, entry)
+      if (!statSync(srcFile).isFile()) continue
+      const dstFile = path.join(dstSidecarDir, entry)
+      try {
+        copyFileSync(srcFile, dstFile)
+      } catch (err) {
+        console.log(`[sync-desktop] Skipped locked sidecar file ${entry}: ${err.message}`)
+      }
+    }
+  }
+
   swapInstalledBinary(newExePath, installedExe, installDir, productName, true)
 
   const sizeBytes = statSync(installedExe).size

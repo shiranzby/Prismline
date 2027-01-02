@@ -6874,9 +6874,16 @@ describe('Prismline core UI & interactions', () => {
 
   it('Round 55: Workspace presets allowlist export/import and Ctrl+K CommandPalette navigation/focus restore', async () => {
     const {
+      WORKSPACE_PRESETS,
       exportWorkspacePresetJson,
       parseWorkspacePresetJson
     } = await import('../utils/workspacePresets')
+    expect(WORKSPACE_PRESETS.map((p) => p.id)).toEqual([
+      'classic-clean',
+      'glass-acrylic',
+      'prism-liquid'
+    ])
+    expect(WORKSPACE_PRESETS.some((p) => (p.id as string) === 'minimal-compact')).toBe(false)
     const { normalizeAdvancedCustomization } = await import('../types/sparklex')
     const { Layout } = await import('../components/Layout')
     const { SettingsPage } = await import('../pages/Settings')
@@ -6924,9 +6931,31 @@ describe('Prismline core UI & interactions', () => {
     try {
       await useAppStore.getState().bootstrap()
 
-      // 2. SettingsPage applies named preset & validates bad JSON import inline
+      // 2. SettingsPage merges presets & wallpaper card, removes minimal-compact, recovers opacity on switch
       const sv = render(<SettingsPage />)
-      expect(await sv.findByTestId('settings-workspace-presets-card')).toBeInTheDocument()
+      const mergedCard = await sv.findByTestId('settings-workspace-presets-card')
+      const wpSection = sv.getByTestId('settings-wallpaper-card')
+      expect(mergedCard.contains(wpSection)).toBe(true)
+      expect(sv.queryByTestId('workspace-preset-minimal-compact')).not.toBeInTheDocument()
+
+      fireEvent.click(sv.getByTestId('workspace-preset-classic-clean'))
+      await waitFor(() => {
+        expect(useAppStore.getState().settings?.advanced?.wallpaperMode).toBe('none')
+        expect(useAppStore.getState().settings?.advanced?.wallpaperOpacityPct).toBe(0)
+        expect(useAppStore.getState().settings?.advanced?.cardOpacityPct).toBe(100)
+      })
+      fireEvent.click(within(wpSection).getByRole('button', { name: '精选预设' }))
+      await waitFor(() => {
+        expect(useAppStore.getState().settings?.advanced?.wallpaperMode).toBe('preset')
+        expect(useAppStore.getState().settings?.advanced?.wallpaperOpacityPct).toBeGreaterThanOrEqual(20)
+        expect(useAppStore.getState().settings?.advanced?.cardOpacityPct).toBeLessThan(98)
+      })
+      fireEvent.click(await sv.findByTestId('wallpaper-preset-grid'))
+      await waitFor(() => {
+        expect(useAppStore.getState().settings?.advanced?.wallpaperPreset).toBe('grid')
+        expect(useAppStore.getState().settings?.advanced?.wallpaperBlurPx).toBe(0)
+        expect(useAppStore.getState().settings?.advanced?.wallpaperOpacityPct).toBeGreaterThanOrEqual(45)
+      })
       fireEvent.click(sv.getByTestId('workspace-preset-glass-acrylic'))
       await waitFor(() =>
         expect(useAppStore.getState().settings?.advanced?.wallpaperPreset).toBe('aurora')
@@ -6934,6 +6963,7 @@ describe('Prismline core UI & interactions', () => {
       fireEvent.click(sv.getByTestId('workspace-preset-prism-liquid'))
       await waitFor(() => {
         expect(useAppStore.getState().settings?.advanced?.wallpaperPreset).toBe('prism')
+        expect(useAppStore.getState().settings?.advanced?.wallpaperBlurPx).toBe(0)
         expect(document.documentElement.dataset.surface).toBe('prism')
       })
       const prismRoundtrip = parseWorkspacePresetJson(
@@ -6951,7 +6981,7 @@ describe('Prismline core UI & interactions', () => {
       fireEvent.keyDown(window, { key: 'Escape' })
       sv.unmount()
 
-      // 3. Layout Ctrl+K opens CommandPalette, filters, navigates on Enter, and Escape restores focus
+      // 3. Layout topbar exposes native drag regions & Ctrl+K opens CommandPalette
       const lv = render(
         <Layout>
           <button type="button" data-testid="palette-origin-btn">
@@ -6959,6 +6989,11 @@ describe('Prismline core UI & interactions', () => {
           </button>
         </Layout>
       )
+      const headerEl = lv.container.querySelector('header')
+      expect(headerEl).toHaveAttribute('data-tauri-drag-region')
+      const rightGroup = lv.getByTestId('layout-edit-toggle').parentElement
+      expect(rightGroup).toHaveAttribute('data-tauri-drag-region')
+      expect(rightGroup).not.toHaveAttribute('data-no-drag')
       const origin = lv.getByTestId('palette-origin-btn')
       origin.focus()
       fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
@@ -7523,5 +7558,48 @@ describe('Prismline core UI & interactions', () => {
       resetMockAppProxySyncForTests()
       useAppStore.setState({ settings: prevSettings, appRules: prevRules })
     }
+  })
+
+  it('TrafficStats tooltip follows pointer coordinates with translucent frosted glass styling', async () => {
+    const { TrafficStatsPage } = await import('../pages/TrafficStats')
+    const view = render(<TrafficStatsPage />)
+    const svg = await waitFor(() => {
+      const el = view.container.querySelector('svg.overflow-visible')
+      expect(el).toBeTruthy()
+      return el as SVGSVGElement
+    })
+    const wrapper = svg.parentElement as HTMLDivElement
+    vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 720,
+      bottom: 240,
+      width: 720,
+      height: 240,
+      toJSON: () => ({})
+    } as DOMRect)
+
+    fireEvent.mouseMove(svg, { clientX: 210, clientY: 120 })
+    const tip = await screen.findByTestId('traffic-chart-tooltip')
+    const t1 = tip.style.transform
+    expect(t1).toContain('translate3d(')
+    expect(tip).toHaveClass('sx-traffic-tooltip')
+    const appCss = fs.readFileSync(path.resolve(process.cwd(), 'src/styles/app.css'), 'utf8')
+    expect(appCss).toContain('.sx-traffic-tooltip')
+    expect(appCss).toContain('66%')
+    expect(appCss).toContain('blur(12px)')
+
+    fireEvent.mouseMove(svg, { clientX: 480, clientY: 80 })
+    await waitFor(() => {
+      expect(tip.style.transform).not.toBe(t1)
+    })
+
+    fireEvent.mouseLeave(svg)
+    await waitFor(() => {
+      expect(screen.queryByTestId('traffic-chart-tooltip')).not.toBeInTheDocument()
+    })
+    view.unmount()
   })
 })

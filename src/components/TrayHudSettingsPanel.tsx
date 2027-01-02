@@ -85,7 +85,7 @@ export function TrayMenuStatusCard() {
     <div className="sx-card p-5 space-y-4">
       <div className="flex items-center gap-2">
         <Sliders className="w-4 h-4 text-[var(--brand)]" />
-        <h2 className="text-sm font-semibold text-[var(--ink)]">系统托盘菜单与动态状态图标</h2>
+        <h2 className="sx-card-title text-[var(--ink)]">系统托盘菜单与动态状态图标</h2>
       </div>
 
       <div className="space-y-1.5">
@@ -288,7 +288,7 @@ export function FloatingHudSettingsCard() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <MonitorUp className="w-4 h-4 text-[var(--brand)]" />
-          <h2 className="text-sm font-semibold text-[var(--ink)]">桌面悬浮窗 (HUD) 定制</h2>
+          <h2 className="sx-card-title text-[var(--ink)]">桌面悬浮窗 (HUD) 定制</h2>
         </div>
         <button
           type="button"
@@ -491,7 +491,7 @@ export function SidebarStatusFieldsCard() {
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <LayoutPanelLeft className="w-4 h-4 text-[var(--brand)]" />
-          <h2 className="text-sm font-semibold text-[var(--ink)]">侧边栏左下角状态卡字段</h2>
+          <h2 className="sx-card-title text-[var(--ink)]">侧边栏左下角状态卡字段</h2>
         </div>
         <ToggleSwitch
           checked={adv.showSidebarStatusCard}

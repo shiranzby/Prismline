@@ -14,6 +14,7 @@
     "build": "vite build",
     "build:pages": "node scripts/build-pages.mjs",
     "build:desktop": "node scripts/build-desktop.mjs",
+    "prepare:cores": "node scripts/prepare-bundled-cores.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "tauri": "tauri"

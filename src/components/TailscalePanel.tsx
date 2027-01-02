@@ -108,7 +108,7 @@ export function TailscalePanel({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-semibold text-[var(--ink)]">Tailscale 本机节点状态</h3>
+              <h3 className="sx-card-title text-[var(--ink)]">Tailscale 本机节点状态</h3>
               <span
                 className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${
                   self?.online || snap?.externalTailscaleRunning
@@ -221,7 +221,7 @@ export function TailscalePanel({
       {/* Tailscale-only Peers Table */}
       <section className="sx-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-[var(--ink)]">
+          <h3 className="sx-card-title text-[var(--ink)]">
             Tailscale 对等节点（{peers.length}）
           </h3>
           <div className="flex flex-wrap items-center gap-2">

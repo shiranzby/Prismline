@@ -638,7 +638,7 @@ export function ToolboxPage() {
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold text-[var(--ink)] flex items-center gap-2">
+              <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-[var(--brand)]" /> Windows 网络基线体检引擎
               </h2>
               <p className="text-xs text-[var(--muted)] mt-0.5">
@@ -847,7 +847,7 @@ export function ToolboxPage() {
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold text-[var(--ink)] flex items-center gap-2">
+              <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                 <Globe className="w-4 h-4 text-[var(--brand)]" /> 真实出口 IP 与海外站点实测矩阵
               </h2>
               <p className="text-xs text-[var(--muted)] mt-0.5">
@@ -1056,7 +1056,7 @@ export function ToolboxPage() {
           {/* DNS Hijack / DoH Compare */}
           <div className="space-y-3">
             <div>
-              <h2 className="text-base font-semibold text-[var(--ink)] flex items-center gap-2">
+              <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                 <Network className="w-4 h-4 text-[var(--brand)]" /> DNS 劫持与 Fake-IP 对比检测
               </h2>
               <p className="text-xs text-[var(--muted)] mt-0.5">
@@ -1126,7 +1126,7 @@ export function ToolboxPage() {
 
           <div className="border-t border-[var(--line)] pt-4 space-y-3">
             <div>
-              <h3 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+              <h3 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                 <Gauge className="w-4 h-4 text-[var(--brand)]" /> 三轮 HTTP TTFB 与抖动稳定性测速
               </h3>
             </div>
@@ -1264,7 +1264,7 @@ export function ToolboxPage() {
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold text-[var(--ink)] flex items-center gap-2">
+              <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                 <Radar className="w-4 h-4 text-[var(--brand)]" /> NetCompass 六维并发深层协议探测
               </h2>
               <p className="text-xs text-[var(--muted)] mt-0.5">
@@ -1373,7 +1373,7 @@ export function ToolboxPage() {
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-semibold text-[var(--ink)] flex items-center gap-2">
+              <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                 <Terminal className="w-4 h-4 text-[var(--brand)]" /> 终端代理配置
               </h2>
               <p className="text-xs text-[var(--muted)] mt-0.5">
@@ -1446,7 +1446,7 @@ export function ToolboxPage() {
           className={`sx-card p-5 space-y-4 flex flex-col ${dragCls}`}
         >
           <div className="space-y-2.5">
-            <h2 className="text-base font-semibold text-[var(--ink)] flex items-center gap-2">
+            <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
               <Database className="w-4 h-4 text-[var(--brand)]" /> 内核缓存与数据目录维护
             </h2>
             <p className="text-xs text-[var(--muted)] mt-0.5">

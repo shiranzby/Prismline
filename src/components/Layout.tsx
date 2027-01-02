@@ -304,11 +304,26 @@ export function Layout({ children }: { children: ReactNode }) {
   const handleTitlebarMouseDown = (e: React.MouseEvent<HTMLElement>) => {
     if (e.button !== 0 || e.detail !== 1) return
     if (isInteractiveTitlebarTarget(e.target)) return
+    if (
+      isTauriEnv() &&
+      e.target instanceof Element &&
+      e.target.hasAttribute('data-tauri-drag-region')
+    ) {
+      return
+    }
+    e.preventDefault()
     void api.windowStartDragging().catch(() => undefined)
   }
 
   const handleTitlebarDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
     if (isInteractiveTitlebarTarget(e.target)) return
+    if (
+      isTauriEnv() &&
+      e.target instanceof Element &&
+      e.target.hasAttribute('data-tauri-drag-region')
+    ) {
+      return
+    }
     void api
       .windowToggleMaximize()
       .then((m) => setIsMaximized(m))
@@ -388,15 +403,15 @@ export function Layout({ children }: { children: ReactNode }) {
     }
     const presetMap: Record<string, string> = {
       aurora: 'radial-gradient(at 15% 20%, rgba(0,111,238,0.45), transparent 55%), radial-gradient(at 85% 15%, rgba(120,40,200,0.38), transparent 50%), radial-gradient(at 55% 85%, rgba(23,201,100,0.32), transparent 55%)',
-      mist: 'linear-gradient(135deg, rgba(14,165,233,0.28) 0%, rgba(148,163,184,0.24) 50%, rgba(99,102,241,0.28) 100%)',
+      mist: 'radial-gradient(at 18% 22%, rgba(14,165,233,0.42), transparent 58%), radial-gradient(at 84% 78%, rgba(99,102,241,0.36), transparent 56%), linear-gradient(135deg, rgba(186,230,253,0.35) 0%, rgba(199,210,254,0.3) 100%)',
       sunset: 'radial-gradient(at 20% 25%, rgba(245,165,36,0.45), transparent 55%), radial-gradient(at 80% 70%, rgba(244,63,94,0.35), transparent 55%), linear-gradient(120deg, rgba(251,191,36,0.18), rgba(168,85,247,0.2))',
-      grid: 'linear-gradient(rgba(0,111,238,0.18) 1px, transparent 1px), linear-gradient(90deg, rgba(0,111,238,0.18) 1px, transparent 1px)',
+      grid: 'linear-gradient(rgba(0,111,238,0.28) 1px, transparent 1px), linear-gradient(90deg, rgba(0,111,238,0.28) 1px, transparent 1px), radial-gradient(at 50% 35%, rgba(56,189,248,0.16), transparent 72%)',
       prism: 'radial-gradient(ellipse 68% 52% at 18% 28%, rgba(29,78,216,0.26), transparent 68%), radial-gradient(ellipse 56% 48% at 84% 76%, rgba(14,165,233,0.22), transparent 70%)'
     }
     return {
       ...baseStyle,
       backgroundImage: presetMap[adv.wallpaperPreset] ?? presetMap.aurora,
-      backgroundSize: adv.wallpaperPreset === 'grid' ? '32px 32px' : 'cover'
+      backgroundSize: adv.wallpaperPreset === 'grid' ? '28px 28px, 28px 28px, 100% 100%' : 'cover'
     }
   }, [adv.wallpaperMode, adv.wallpaperPreset, adv.wallpaperOpacityPct, adv.wallpaperBlurPx, customWallpaperUrl])
 
@@ -673,6 +688,9 @@ export function Layout({ children }: { children: ReactNode }) {
               ? {
                   opacity: Math.max(0, Math.min(1, adv.wallpaperOpacityPct / 100)),
                   filter: adv.wallpaperBlurPx > 0 ? `blur(${adv.wallpaperBlurPx}px)` : undefined,
+                  backgroundImage: undefined,
+                  backgroundSize: undefined,
+                  backgroundColor: undefined,
                   inset: `-${Math.max(24, (adv.wallpaperBlurPx || 0) * 2)}px`
                 }
               : {
@@ -1069,27 +1087,31 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
         )}
         <header
+          data-tauri-drag-region
           onMouseDown={handleTitlebarMouseDown}
           onDoubleClick={handleTitlebarDoubleClick}
           className="sx-topbar h-[var(--topbar-h)] pl-5 pr-0 border-b flex items-center justify-between gap-4 shrink-0 z-[var(--z-topbar)] select-none overflow-hidden"
         >
-          <div className="flex items-center gap-3 min-w-0 overflow-hidden">
-            <h1 className="text-base font-semibold text-[var(--ink)] truncate shrink-0 leading-none">
+          <div
+            data-tauri-drag-region
+            className="flex items-center gap-3 min-w-0 flex-1 h-full overflow-hidden"
+          >
+            <h1 className="sx-page-title text-[var(--ink)] truncate shrink-0 leading-none pointer-events-none">
               {NAV_ITEM_BY_ID.get(page)?.label ?? 'Prismline'}
             </h1>
             {settings?.brandSubtitle?.trim() && (
-              <span className="text-xs text-[var(--muted)] truncate hidden md:inline leading-none">
+              <span className="text-xs text-[var(--muted)] truncate hidden md:inline leading-none pointer-events-none">
                 · {settings.brandSubtitle.trim()}
               </span>
             )}
             {settings?.engineMode === 'onDemandTun' && (
-              <span className="hidden sm:inline-flex text-[11px] px-2.5 py-1 rounded-full bg-[var(--amber-bg)] text-[var(--amber-ink)] font-medium items-center gap-1 shrink-0 leading-none">
+              <span className="hidden sm:inline-flex text-[11px] px-2.5 py-1 rounded-full bg-[var(--amber-bg)] text-[var(--amber-ink)] font-medium items-center gap-1 shrink-0 leading-none pointer-events-none">
                 <ShieldAlert className="w-3 h-3" />
                 <span>按需 TUN 分流</span>
               </span>
             )}
             {settings?.tunEnabled && settings?.engineMode !== 'onDemandTun' && (
-              <span className="hidden sm:inline-flex text-[11px] px-2.5 py-1 rounded-full bg-[var(--amber-bg)] text-[var(--amber-ink)] font-medium items-center gap-1 shrink-0 leading-none">
+              <span className="hidden sm:inline-flex text-[11px] px-2.5 py-1 rounded-full bg-[var(--amber-bg)] text-[var(--amber-ink)] font-medium items-center gap-1 shrink-0 leading-none pointer-events-none">
                 <ShieldAlert className="w-3 h-3" />
                 <span>TUN 已开启</span>
               </span>
@@ -1113,9 +1135,13 @@ export function Layout({ children }: { children: ReactNode }) {
             }}
           />
 
-          <div className="flex items-center gap-2 shrink-0 h-full" data-no-drag="true">
+          <div
+            data-tauri-drag-region
+            className="flex items-center gap-2 shrink-0 h-full"
+          >
             <button
               type="button"
+              data-no-drag="true"
               onClick={toggleLayoutEditMode}
               data-testid="layout-edit-toggle"
               className={`sx-btn-sm text-xs ${
@@ -1130,7 +1156,7 @@ export function Layout({ children }: { children: ReactNode }) {
               <span className="hidden lg:inline">{layoutEditMode ? '完成自定义' : '自定义布局'}</span>
             </button>
 
-            <div className="flex items-center px-1 mr-1.5">
+            <div data-tauri-drag-region className="flex items-center px-1 mr-1.5">
               {/* @ts-expect-error Custom Web Component registered by shiran-theme-v5.js */}
               <theme-button size="1.05" aria-label="切换日夜主题" />
             </div>

@@ -801,7 +801,7 @@ export function ProfilesPage() {
       <div className="sx-card p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-sm font-semibold text-[var(--ink)]">订阅配置管理</div>
+            <div className="sx-card-title text-[var(--ink)]">订阅配置管理</div>
             <div className="text-[11px] text-[var(--muted)]">
               自动提取响应头订阅名称与配额，支持拖拽排序与安全预校验（失败绝不覆写坏配置）
             </div>

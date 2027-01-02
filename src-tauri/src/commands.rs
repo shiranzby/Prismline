@@ -6927,7 +6927,9 @@ pub async fn tailscale_action_cmd(
     state: State<'_, AppState>,
 ) -> Result<OverlayMeshSnapshot, String> {
     let base = app_data_dir();
-    tokio::task::spawn_blocking(move || crate::overlay_mesh::run_tailscale_action(&action))
+    let mgr_act = Arc::clone(&state.overlay_mesh);
+    let base_act = base.clone();
+    tokio::task::spawn_blocking(move || mgr_act.run_tailscale_action_managed(&base_act, &action))
         .await
         .map_err(|e| format!("执行 Tailscale 命令失败: {}", e))??;
     let mgr = Arc::clone(&state.overlay_mesh);

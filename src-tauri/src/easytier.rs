@@ -1177,6 +1177,21 @@ pub fn discover_easytier_cli_binary(
     if managed.is_file() {
         return Some(managed);
     }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for rel in [
+                r"resources\sidecar\easytier-cli.exe",
+                r"resources\sidecar\easytier\easytier-cli.exe",
+                r"bin\easytier-cli.exe",
+                "easytier-cli.exe",
+            ] {
+                let cand = dir.join(rel);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let cand = dir.join("easytier-cli.exe");
@@ -3254,6 +3269,14 @@ pub fn detect_easytier_virtual_nic_dlls(
         dirs.push(p.to_path_buf());
     }
     dirs.push(base.join("bin"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            dirs.push(dir.join("resources").join("sidecar"));
+            dirs.push(dir.join("resources").join("sidecar").join("easytier"));
+            dirs.push(dir.join("bin"));
+            dirs.push(dir.to_path_buf());
+        }
+    }
     if let Some(pf) = std::env::var_os("ProgramFiles") {
         dirs.push(PathBuf::from(pf).join("EasyTier"));
     }

@@ -28,6 +28,9 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -45,6 +48,24 @@ jobs:
 
       - name: Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Prepare bundled open-source cores
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/prepare-bundled-cores.mjs --arch '${{ matrix.arch }}'
+          $sidecar = 'src-tauri/resources/sidecar'
+          foreach ($bin in @('mihomo.exe', 'easytier-core.exe', 'easytier-cli.exe', 'wintun.dll', 'tailscale.exe', 'tailscaled.exe')) {
+            $p = Join-Path $sidecar $bin
+            if (-not (Test-Path -LiteralPath $p)) { throw "缺少内置内核文件: $p" }
+            $sz = (Get-Item -LiteralPath $p).Length
+            if ($sz -lt 102400) { throw "内置内核文件体积异常 ($sz bytes): $p" }
+          }
+          $mf = Join-Path $sidecar 'manifest.json'
+          if (-not (Test-Path -LiteralPath $mf) -or (Get-Item -LiteralPath $mf).Length -lt 10) {
+            throw "缺少或无效的内置内核清单: $mf"
+          }
+          Get-ChildItem -LiteralPath $sidecar | Select-Object Name, Length | Format-Table -AutoSize
 
       - name: Build Tauri NSIS installer
         run: pnpm tauri build --bundles nsis
@@ -72,6 +93,17 @@ jobs:
           foreach ($f in @('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md')) {
             if (Test-Path -LiteralPath $f) {
               Copy-Item -LiteralPath $f -Destination "$stage/$f" -Force
+            }
+          }
+          $stageSidecar = Join-Path $stage 'resources/sidecar'
+          New-Item -ItemType Directory -Path $stageSidecar -Force | Out-Null
+          Get-ChildItem -LiteralPath 'src-tauri/resources/sidecar' -File | Where-Object { $_.Name -ne '.gitkeep' } | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stageSidecar $_.Name) -Force
+          }
+          foreach ($bin in @('mihomo.exe', 'easytier-core.exe', 'easytier-cli.exe', 'wintun.dll', 'tailscale.exe', 'tailscaled.exe')) {
+            $p = Join-Path $stageSidecar $bin
+            if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -lt 102400) {
+              throw "便携版缺少内置内核文件或体积异常: $p"
             }
           }
           Compress-Archive -Path "$stage/*" -DestinationPath "release-artifacts/Prismline_${ver}_${arch}-portable.zip" -Force

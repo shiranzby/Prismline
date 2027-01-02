@@ -37,8 +37,8 @@ const STATIC_SEARCH_ENTRIES: GlobalSearchEntry[] = [
     id: 'sec-settings-workspace_presets',
     category: 'section',
     group: '设置 · 常规与外观',
-    label: '工作区与外观预设',
-    keywords: '预设 导出 导入 preset workspace theme json',
+    label: '外观预设与背景毛玻璃',
+    keywords: '预设 导出 导入 壁纸 背景 毛玻璃 模糊 透明度 极光 晨雾 暮色 微格 液态蓝晶 preset workspace wallpaper blur opacity glass acrylic',
     page: 'settings',
     settingsTab: 'general',
     sectionId: 'workspace_presets'
@@ -88,10 +88,10 @@ const STATIC_SEARCH_ENTRIES: GlobalSearchEntry[] = [
     category: 'section',
     group: '设置 · 常规与外观',
     label: '背景壁纸与毛玻璃',
-    keywords: '壁纸 背景 毛玻璃 模糊 透明度 极光 晨雾 暮色 wallpaper blur opacity glass acrylic',
+    keywords: '壁纸 背景 毛玻璃 模糊 透明度 极光 晨雾 暮色 微格 液态蓝晶 wallpaper blur opacity glass acrylic',
     page: 'settings',
     settingsTab: 'general',
-    sectionId: 'wallpaper_glass'
+    sectionId: 'workspace_presets'
   },
   {
     id: 'sec-settings-nav_order',

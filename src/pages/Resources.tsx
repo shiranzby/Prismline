@@ -654,15 +654,15 @@ export function ResourcesPage() {
             filteredRuleProviders.map((rv) => (
               <div
                 key={rv.name}
-                className="sx-card-subtle px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                className="sx-card-subtle px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 sx-row-text"
               >
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-[var(--ink)]">{rv.name}</span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[var(--secondary-soft)] text-[var(--secondary-text)]">
+                    <span className="px-2 py-0.5 rounded-full sx-row-badge font-mono bg-[var(--secondary-soft)] text-[var(--secondary-text)]">
                       {rv.behavior}
                     </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[var(--surface)] border border-[var(--line)] text-[var(--ink-2)]">
+                    <span className="px-2 py-0.5 rounded-full sx-row-badge font-mono bg-[var(--surface)] border border-[var(--line)] text-[var(--ink-2)]">
                       {rv.vehicleType}
                     </span>
                   </div>
@@ -725,7 +725,7 @@ export function ResourcesPage() {
 
           <div className="sx-card p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+              <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                 <Globe className="w-4 h-4 text-[var(--brand-text)]" />
                 <span>GeoData 与 GeoX-URL 配置</span>
               </h2>

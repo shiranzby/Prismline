@@ -209,7 +209,7 @@ export function OverlayCoexistCard({
       <section className="sx-card p-4 h-full flex flex-col gap-3.5" data-testid="overlay-coexist-card">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold text-[var(--ink)]">
+            <h3 className="sx-card-title text-[var(--ink)]">
               Tailscale 独立 Mihomo 共存设置
             </h3>
             <p className="text-[11px] text-[var(--muted)] mt-0.5">
@@ -355,7 +355,7 @@ export function OverlayCoexistCard({
     <section className="sx-card p-4 h-full flex flex-col gap-3" data-testid="overlay-coexist-card">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold text-[var(--ink)]">
+          <h3 className="sx-card-title text-[var(--ink)]">
             EasyTier 独立 Mihomo 共存设置
           </h3>
           <p className="text-[11px] text-[var(--muted)] mt-0.5">

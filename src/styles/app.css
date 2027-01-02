@@ -245,10 +245,51 @@
   }
 
   .sx-ctrl-pill-sm {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(6px * var(--ui-scale, 1));
     min-height: var(--ctrl-h-sm, calc(28px * var(--ui-scale, 1)));
     height: var(--ctrl-h-sm, calc(28px * var(--ui-scale, 1)));
     padding: 0 calc(9px * var(--ui-scale, 1));
+    border-radius: calc(var(--radius-sm) * var(--ui-scale, 1));
+    border: 1px solid var(--line-strong);
+    background: color-mix(in srgb, var(--surface-2-solid) calc(max(0.45, var(--card-subtle-opacity, 1)) * 100%), transparent);
+    color: var(--ink-2);
     font-size: 0.8125rem;
+    line-height: 1.2;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background-color 160ms ease, border-color 160ms ease;
+  }
+
+  /* Semantic typography scale: readable floor even when base font size is lowered to 12px */
+  .sx-page-title {
+    font-size: calc(max(17px, calc(var(--app-font-size) + 3px)) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-weight: 600;
+    line-height: 1.2;
+  }
+
+  .sx-card-title {
+    font-size: calc(max(15.5px, calc(var(--app-font-size) + 2px)) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .sx-row-text {
+    font-size: calc(max(13px, calc(var(--app-font-size) * 0.9643)) * var(--ui-scale, 1) * var(--font-scale, 1));
+    line-height: 1.45;
+  }
+
+  .sx-row-badge {
+    font-size: calc(max(11.5px, calc(var(--app-font-size) * 0.82)) * var(--ui-scale, 1) * var(--font-scale, 1));
+    line-height: 1.25;
+  }
+
+  .sx-traffic-tooltip {
+    background: color-mix(in srgb, var(--surface-solid) 66%, transparent);
+    border: 1px solid color-mix(in srgb, var(--line-strong) 85%, transparent);
+    -webkit-backdrop-filter: blur(12px) saturate(140%);
+    backdrop-filter: blur(12px) saturate(140%);
   }
 
   .sx-input {

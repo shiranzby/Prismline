@@ -11,3 +11,5 @@ AUTODEV_REPORT.md
 PROJECT_MEMORY.md
 dist-release/
 dist-pages/
+src-tauri/resources/sidecar/*
+!src-tauri/resources/sidecar/.gitkeep

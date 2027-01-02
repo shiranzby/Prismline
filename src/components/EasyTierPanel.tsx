@@ -1239,7 +1239,7 @@ export function EasyTierPanel({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold text-[var(--ink)]">当前节点信息</h3>
+              <h3 className="sx-card-title text-[var(--ink)]">当前节点信息</h3>
               <p className="text-[11px] text-[var(--muted)] mt-0.5">
                 {selectedRuntimeKey === '__config_server__'
                   ? '配置服务器托管网络（只读遥测）'
@@ -1625,7 +1625,7 @@ export function EasyTierPanel({
       {viewMode === 'edit' && (
         <section className="sx-card p-4 space-y-4" data-testid="easytier-edit-view">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-[var(--ink)]">编辑网络</h3>
+            <h3 className="sx-card-title text-[var(--ink)]">编辑网络</h3>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"

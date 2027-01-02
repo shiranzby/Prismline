@@ -272,7 +272,11 @@ impl MihomoManager {
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                for rel in ["mihomo.exe", r"resources\sidecar\mihomo.exe"] {
+                for rel in [
+                    r"resources\sidecar\mihomo.exe",
+                    r"bin\mihomo.exe",
+                    "mihomo.exe",
+                ] {
                     let cand = dir.join(rel);
                     if cand.is_file() {
                         return Some(cand);

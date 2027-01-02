@@ -230,8 +230,10 @@ function buildSmoothCurvePath(pts: Array<{ x: number; y: number }>, minY: number
 function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
   const chartUid = useId().replace(/[^a-zA-Z0-9]/g, '')
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const tooltipRef = useRef<HTMLDivElement | null>(null)
   const [chartWidth, setChartWidth] = useState(720)
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
+  const [pointerPos, setPointerPos] = useState<{ x: number; y: number } | null>(null)
 
   useEffect(() => {
     const el = containerRef.current
@@ -287,7 +289,20 @@ function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
 
   const hoveredBucket = hoveredIdx !== null ? buckets[hoveredIdx] ?? null : null
   const hoveredSpeed = hoveredIdx !== null ? bucketSpeeds[hoveredIdx] ?? null : null
-  const tooltipOnRight = hoveredIdx !== null ? hoveredIdx < count / 2 : true
+  const anchorX =
+    pointerPos !== null
+      ? pointerPos.x
+      : hoveredIdx !== null
+        ? padLeft + hoveredIdx * colW + colW / 2
+        : 0
+  const anchorY = pointerPos !== null ? pointerPos.y : padTop + 42
+  const tipW = tooltipRef.current?.offsetWidth || 236
+  const tipH = tooltipRef.current?.offsetHeight || 124
+  const rawTipLeft = anchorX + 14 + tipW > chartWidth - 8 ? anchorX - 14 - tipW : anchorX + 14
+  const tipLeft = Math.round(Math.max(8, Math.min(rawTipLeft, Math.max(8, chartWidth - tipW - 8))))
+  const tipTop = Math.round(
+    Math.max(6, Math.min(anchorY - tipH * 0.45, Math.max(6, height - tipH - 6)))
+  )
 
   return (
     <div ref={containerRef} className="relative w-full select-none">
@@ -296,7 +311,21 @@ function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
         height={height}
         viewBox={`0 0 ${chartWidth} ${height}`}
         className="w-full h-[240px] overflow-visible"
-        onMouseLeave={() => setHoveredIdx(null)}
+        onMouseMove={(e) => {
+          const rect = containerRef.current?.getBoundingClientRect()
+          if (!rect || rect.width <= 0) return
+          const x = e.clientX - rect.left
+          const y = e.clientY - rect.top
+          setPointerPos({ x, y })
+          if (x >= padLeft && x <= chartWidth - padRight) {
+            const idx = Math.max(0, Math.min(count - 1, Math.floor((x - padLeft) / colW)))
+            setHoveredIdx(idx)
+          }
+        }}
+        onMouseLeave={() => {
+          setHoveredIdx(null)
+          setPointerPos(null)
+        }}
       >
         <defs>
           {buckets.map((b, idx) => {
@@ -496,10 +525,14 @@ function StackedTrafficChart({ buckets }: { buckets: TrafficBucketPoint[] }) {
 
       {hoveredBucket && hoveredSpeed && (
         <div
-          className={`pointer-events-none absolute top-2 z-10 min-w-[216px] rounded-xl border bg-[var(--popover-surface)] px-3 py-2 text-xs shadow-lg ${
-            tooltipOnRight ? 'right-16' : 'left-16'
-          }`}
-          style={{ backdropFilter: 'var(--popover-blur)', WebkitBackdropFilter: 'var(--popover-blur)' }}
+          ref={tooltipRef}
+          data-testid="traffic-chart-tooltip"
+          className="sx-traffic-tooltip pointer-events-none absolute z-10 min-w-[224px] rounded-xl px-3 py-2 text-xs shadow-lg"
+          style={{
+            left: 0,
+            top: 0,
+            transform: `translate3d(${tipLeft}px, ${tipTop}px, 0)`
+          }}
         >
           <div className="font-semibold text-[var(--ink)] mb-1">{hoveredBucket.label}</div>
           <div className="flex items-center justify-between gap-4 text-[var(--ink-2)]">
@@ -1068,7 +1101,7 @@ export function TrafficStatsPage() {
             <section key={widgetId} {...dragProps} className={`sx-card p-4 space-y-3 ${dragCls}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold text-[var(--ink)]">
+                  <h3 className="sx-card-title text-[var(--ink)]">
                     {source === 'nic'
                       ? displayNic === 'all_physical'
                         ? '电脑网卡流量趋势'
@@ -1184,7 +1217,7 @@ export function TrafficStatsPage() {
               </div>
 
               <div className="overflow-x-auto" data-reorder-ignore="true">
-          <table className="w-full min-w-[680px] text-xs border-collapse">
+          <table className="w-full min-w-[680px] sx-row-text border-collapse">
             <thead>
               <tr className="border-b text-[var(--muted)] text-left whitespace-nowrap">
                 <th className="py-2 pr-3 font-medium">

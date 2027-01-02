@@ -693,7 +693,7 @@ export function NodeMonitorPage() {
             return (
       <section className="sx-card p-4 space-y-2.5">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+          <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
             <Activity className="w-4 h-4 text-[var(--brand)]" />
             <span>监控排行榜</span>
           </h2>
@@ -851,7 +851,7 @@ export function NodeMonitorPage() {
             return (
       <section className="sx-card p-4 space-y-2.5">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+          <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
             <Zap className="w-4 h-4 text-[var(--amber-ink)]" />
             <span>抗抖动切换日志</span>
           </h2>

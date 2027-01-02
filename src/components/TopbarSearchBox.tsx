@@ -285,7 +285,7 @@ export function TopbarSearchBox({
       ref={rootRef}
       data-testid="topbar-search-box"
       data-no-drag="true"
-      className="relative flex-1 min-w-[132px] max-w-[340px] ml-auto mr-1"
+      className="relative shrink-0 w-[clamp(180px,24vw,340px)] mr-1"
     >
       <div
         onClick={() => {

@@ -1330,7 +1330,7 @@ export function DashboardPage() {
                     <span className="w-8 h-8 rounded-xl bg-[var(--brand-soft)] text-[var(--brand)] flex items-center justify-center">
                       <Globe className="w-4 h-4" />
                     </span>
-                    <h2 className="text-sm font-semibold text-[var(--ink)]">路由与入口</h2>
+                    <h2 className="sx-card-title text-[var(--ink)]">路由与入口</h2>
                   </div>
                   <button
                     type="button"
@@ -1609,7 +1609,7 @@ export function DashboardPage() {
               <span className="w-8 h-8 rounded-xl bg-[var(--brand-soft)] text-[var(--brand)] flex items-center justify-center">
                 <Server className="w-4 h-4" />
               </span>
-              <h2 className="text-sm font-semibold text-[var(--ink)]">代理组速览</h2>
+              <h2 className="sx-card-title text-[var(--ink)]">代理组速览</h2>
             </div>
             <button
               type="button"
@@ -1734,7 +1734,7 @@ export function DashboardPage() {
               <span className="w-8 h-8 rounded-xl bg-[var(--secondary-soft)] text-[var(--secondary)] flex items-center justify-center shrink-0">
                 <Activity className="w-4 h-4" />
               </span>
-              <h2 className="text-sm font-semibold text-[var(--ink)] whitespace-nowrap">实时状态</h2>
+              <h2 className="sx-card-title text-[var(--ink)] whitespace-nowrap">实时状态</h2>
             </div>
             <span
               data-testid="live-status-mode-badge"
@@ -1888,7 +1888,7 @@ export function DashboardPage() {
               <span className="w-8 h-8 rounded-xl bg-[var(--green-bg)] text-[var(--green-ink)] flex items-center justify-center">
                 <ShieldCheck className="w-4 h-4" />
               </span>
-              <h2 className="text-sm font-semibold text-[var(--ink)]">内核与防护</h2>
+              <h2 className="sx-card-title text-[var(--ink)]">内核与防护</h2>
             </div>
 
             <div className="flex items-center gap-2" data-reorder-ignore="true">
@@ -2078,7 +2078,7 @@ export function DashboardPage() {
               <span className="w-8 h-8 rounded-xl bg-[var(--green-bg)] text-[var(--green-ink)] flex items-center justify-center shrink-0">
                 <Globe className="w-4 h-4" />
               </span>
-              <h2 className="text-sm font-semibold text-[var(--ink)] whitespace-nowrap">出口与 AI 探测</h2>
+              <h2 className="sx-card-title text-[var(--ink)] whitespace-nowrap">出口与 AI 探测</h2>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0" data-reorder-ignore="true">

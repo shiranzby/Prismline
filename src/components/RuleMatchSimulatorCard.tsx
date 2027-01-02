@@ -54,7 +54,7 @@ export function RuleMatchSimulatorCard() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Route className="w-4 h-4 text-[var(--brand)]" />
-          <h2 className="text-sm font-semibold text-[var(--ink)]">规则命中模拟器</h2>
+          <h2 className="sx-card-title text-[var(--ink)]">规则命中模拟器</h2>
         </div>
         <span className="text-[11px] text-[var(--muted)]">
           按最终生效运行时规则顺序匹配（支持域名/通配符/CIDR/进程/端口/MATCH）

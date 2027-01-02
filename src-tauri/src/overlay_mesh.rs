@@ -875,6 +875,18 @@ fn find_in_path(exe_name: &str) -> Option<PathBuf> {
     None
 }
 
+fn discover_bundled_exe(rels: &[&str]) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    for rel in rels {
+        let cand = dir.join(rel);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
 pub fn discover_easytier_binary(base: &Path, configured: &str) -> Option<PathBuf> {
     let cfg_trim = configured.trim();
     if !cfg_trim.is_empty() {
@@ -884,6 +896,14 @@ pub fn discover_easytier_binary(base: &Path, configured: &str) -> Option<PathBuf
     let managed = base.join("bin").join("easytier-core.exe");
     if managed.is_file() {
         return Some(managed);
+    }
+    if let Some(p) = discover_bundled_exe(&[
+        r"resources\sidecar\easytier-core.exe",
+        r"resources\sidecar\easytier\easytier-core.exe",
+        r"bin\easytier-core.exe",
+        "easytier-core.exe",
+    ]) {
+        return Some(p);
     }
     if let Some(p) = find_in_path("easytier-core.exe") {
         return Some(p);
@@ -907,6 +927,22 @@ pub fn discover_easytier_binary(base: &Path, configured: &str) -> Option<PathBuf
 }
 
 pub fn discover_tailscale_binary() -> Option<PathBuf> {
+    if query_tailscale_service_running() {
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            let candidate = PathBuf::from(pf).join("Tailscale").join("tailscale.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(p) = discover_bundled_exe(&[
+        r"resources\sidecar\tailscale.exe",
+        r"resources\sidecar\tailscale\tailscale.exe",
+        r"bin\tailscale.exe",
+        "tailscale.exe",
+    ]) {
+        return Some(p);
+    }
     if let Some(p) = find_in_path("tailscale.exe") {
         return Some(p);
     }
@@ -917,6 +953,35 @@ pub fn discover_tailscale_binary() -> Option<PathBuf> {
         }
     }
     None
+}
+
+pub fn discover_tailscaled_binary() -> Option<PathBuf> {
+    if let Some(p) = discover_bundled_exe(&[
+        r"resources\sidecar\tailscaled.exe",
+        r"resources\sidecar\tailscale\tailscaled.exe",
+        r"bin\tailscaled.exe",
+        "tailscaled.exe",
+    ]) {
+        return Some(p);
+    }
+    if let Some(p) = find_in_path("tailscaled.exe") {
+        return Some(p);
+    }
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        let candidate = PathBuf::from(pf).join("Tailscale").join("tailscaled.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn is_external_tailscaled_running() -> bool {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    sys.processes()
+        .values()
+        .any(|p| p.name().to_string_lossy().eq_ignore_ascii_case("tailscaled.exe"))
 }
 
 pub fn run_tailscale_action(action: &str) -> Result<String, String> {
@@ -1083,6 +1148,7 @@ pub struct OverlayMeshManager {
     lifecycle_lock: tokio::sync::Mutex<()>,
     stop_gen: std::sync::atomic::AtomicU64,
     child: Mutex<Option<Child>>,
+    tailscaled_child: Mutex<Option<Child>>,
     active_spec: Mutex<Option<(PathBuf, Vec<String>)>>,
     last_error: Mutex<Option<String>>,
     pub easytier_runtime: EasyTierRuntimeManager,
@@ -1094,6 +1160,7 @@ impl Default for OverlayMeshManager {
             lifecycle_lock: tokio::sync::Mutex::new(()),
             stop_gen: std::sync::atomic::AtomicU64::new(0),
             child: Mutex::new(None),
+            tailscaled_child: Mutex::new(None),
             active_spec: Mutex::new(None),
             last_error: Mutex::new(None),
             easytier_runtime: EasyTierRuntimeManager::default(),
@@ -1136,12 +1203,112 @@ impl OverlayMeshManager {
         }
     }
 
+    fn stop_managed_tailscaled(&self) {
+        let taken = self.tailscaled_child.lock().ok().and_then(|mut g| g.take());
+        if let Some(ch) = taken {
+            Self::kill_and_wait_bounded(ch, Duration::from_secs(3));
+        }
+    }
+
+    fn ensure_managed_tailscaled(&self, base: &Path) -> Result<(), String> {
+        if query_tailscale_service_running() {
+            return Ok(());
+        }
+        if let Ok(mut guard) = self.tailscaled_child.lock() {
+            if let Some(ch) = guard.as_mut() {
+                if matches!(ch.try_wait(), Ok(None)) {
+                    return Ok(());
+                }
+                *guard = None;
+            }
+        }
+        if is_external_tailscaled_running() {
+            return Ok(());
+        }
+        let Some(daemon_bin) = discover_tailscaled_binary() else {
+            return Ok(());
+        };
+        if crate::service_ipc::has_reparse_point_in_ancestry(&daemon_bin) {
+            return Err("拒绝启动包含符号链接或重解析点的 tailscaled.exe".to_string());
+        }
+        let state_dir = base.join("tailscale");
+        fs::create_dir_all(&state_dir)
+            .map_err(|e| format!("创建 Tailscale 状态目录失败: {}", e))?;
+        let state_file = state_dir.join("tailscaled.state");
+        let (wintun_path, _) = detect_easytier_virtual_nic_dlls(base, Some(&daemon_bin));
+        let use_userspace = !crate::startup::is_process_elevated() || wintun_path.is_none();
+
+        let mut cmd = Command::new(&daemon_bin);
+        cmd.arg(format!("--state={}", state_file.display()));
+        if use_userspace {
+            cmd.arg("--tun=userspace-networking");
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("启动内置 tailscaled.exe 失败: {}", e))?;
+        assign_child_to_kill_on_close_job(&child);
+        if let Ok(mut guard) = self.tailscaled_child.lock() {
+            *guard = Some(child);
+        }
+        let deadline = Instant::now() + Duration::from_millis(3500);
+        while Instant::now() < deadline {
+            if let Ok(mut guard) = self.tailscaled_child.lock() {
+                if let Some(ch) = guard.as_mut() {
+                    if let Ok(Some(st)) = ch.try_wait() {
+                        *guard = None;
+                        return Err(format!("内置 tailscaled.exe 启动后立即退出: {:?}", st.code()));
+                    }
+                }
+            }
+            if let Some(cli) = discover_tailscale_binary() {
+                let mut probe = Command::new(&cli);
+                probe.args(["status", "--json"]).stdout(Stdio::null()).stderr(Stdio::null());
+                if crate::mihomo::run_command_with_timeout(
+                    probe,
+                    Duration::from_millis(600),
+                    "probe tailscaled",
+                )
+                .is_ok()
+                {
+                    return Ok(());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        Ok(())
+    }
+
+    pub fn run_tailscale_action_managed(&self, base: &Path, action: &str) -> Result<String, String> {
+        let clean = action.trim().to_ascii_lowercase();
+        if !matches!(clean.as_str(), "up" | "down") {
+            return Err("仅支持 Tailscale up 或 down 操作".to_string());
+        }
+        if clean == "up" {
+            let _ = self.ensure_managed_tailscaled(base)?;
+        }
+        let res = run_tailscale_action(&clean);
+        if clean == "down" {
+            self.stop_managed_tailscaled();
+        }
+        res
+    }
+
     pub fn stop_mode_a_only(&self) {
         self.stop_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let taken = self.child.lock().ok().and_then(|mut g| g.take());
         if let Some(ch) = taken {
             Self::kill_and_wait_bounded(ch, Duration::from_secs(5));
         }
+        self.stop_managed_tailscaled();
         if let Ok(mut spec) = self.active_spec.lock() {
             *spec = None;
         }
@@ -1150,6 +1317,9 @@ impl OverlayMeshManager {
     pub fn detach_all_for_keep_alive(&self) {
         self.stop_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut guard) = self.child.lock() {
+            let _ = guard.take();
+        }
+        if let Ok(mut guard) = self.tailscaled_child.lock() {
             let _ = guard.take();
         }
         if let Ok(mut spec) = self.active_spec.lock() {

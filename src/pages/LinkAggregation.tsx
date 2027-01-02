@@ -464,7 +464,7 @@ export function LinkAggregationPage() {
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-semibold text-[var(--ink)]">
+                <h2 className="sx-card-title text-[var(--ink)]">
                   多网卡链路聚合（多路径调度）
                 </h2>
                 <span
@@ -774,7 +774,7 @@ export function LinkAggregationPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Activity className="w-4 h-4 text-[var(--brand)]" />
-            <h3 className="text-sm font-semibold text-[var(--ink)]">
+            <h3 className="sx-card-title text-[var(--ink)]">
               活跃物理网卡实时监测（{snap?.availableNics.length ?? 0}）
             </h3>
             {autoRefreshNics && (
@@ -865,7 +865,7 @@ export function LinkAggregationPage() {
       <section className="sx-card p-4 space-y-3" data-testid="mux-benchmark-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold text-[var(--ink)]">隔离多线程负载均衡压测</h3>
+            <h3 className="sx-card-title text-[var(--ink)]">隔离多线程负载均衡压测</h3>
             <p className="text-[11px] text-[var(--muted)]">
               在独立本地回环实例上向同一目标并发发送大数据流，检验各支路流数、字节分布、实测吞吐与 Jain 公平度指数（1.000 为完全均衡）。
             </p>

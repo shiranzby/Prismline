@@ -334,12 +334,11 @@ function mapSettingsTabIntent(intent: string | null): SettingsTab | null {
 }
 
 const GENERAL_SECTION_DEFS = [
-  { id: 'workspace_presets', label: '工作区与外观预设', estimatedHeight: 165 },
+  { id: 'workspace_presets', label: '外观预设与背景毛玻璃', estimatedHeight: 540 },
   { id: 'brand_accent', label: '主题强调色与品牌图标', estimatedHeight: 270 },
   { id: 'sidebar_style', label: '侧边栏样式与状态卡', estimatedHeight: 210 },
   { id: 'custom_fonts', label: '本地字体导入与管理', estimatedHeight: 190 },
   { id: 'font_scale', label: '界面字体与排版', estimatedHeight: 370 },
-  { id: 'wallpaper_glass', label: '背景壁纸与毛玻璃', estimatedHeight: 420 },
   { id: 'nav_order', label: '侧边栏导航排序与显隐', estimatedHeight: 450 },
   { id: 'page_module_switches', label: '页面模块显示开关', estimatedHeight: 340 },
   { id: 'proxy_card_layout', label: '代理卡片排版与测速参数', estimatedHeight: 280 },
@@ -1175,6 +1174,24 @@ export function SettingsPage() {
     void commitNameserversIfValid(nameserversDraft)
   }
 
+  const clearAppearanceTimers = () => {
+    for (const ref of [
+      wpOpacityTimerRef,
+      wpBlurTimerRef,
+      cardOpacityTimerRef,
+      cardBlurTimerRef,
+      shellOpacityTimerRef,
+      sidebarWidthTimerRef,
+      uiScaleTimerRef,
+      fontScaleTimerRef
+    ]) {
+      if (ref.current) {
+        clearTimeout(ref.current)
+        ref.current = null
+      }
+    }
+  }
+
   const safePatchAdvanced = (patch: Parameters<typeof patchAdvanced>[0]) => {
     void patchAdvanced(patch).catch(() => undefined)
   }
@@ -1664,11 +1681,11 @@ export function SettingsPage() {
               switch (sectionId) {
                 case 'workspace_presets':
                   return (
-            <div className="sx-card p-5 space-y-3" data-testid="settings-workspace-presets-card">
+            <div className="sx-card p-5 space-y-4" data-testid="settings-workspace-presets-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <SlidersHorizontal className="w-4 h-4 text-[var(--brand)]" />
-                  <h2 className="text-sm font-semibold text-[var(--ink)]">工作区与外观预设</h2>
+                  <h2 className="sx-card-title text-[var(--ink)]">外观预设与背景毛玻璃</h2>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -1707,7 +1724,7 @@ export function SettingsPage() {
                   </button>
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {WORKSPACE_PRESETS.map((item) => {
                   const isActive =
                     item.id === 'prism-liquid'
@@ -1728,12 +1745,23 @@ export function SettingsPage() {
                           : 'border-[var(--line)] bg-[var(--surface-2)] hover:border-[var(--brand)]'
                       }`}
                       onClick={() => {
-                        void patchAdvanced(item.preset)
+                        clearAppearanceTimers()
+                        const p = item.preset
+                        if (p.accentColor !== undefined) setAccentHexDraft(p.accentColor)
+                        if (p.sidebarWidth !== undefined) setSidebarWidthDraft(p.sidebarWidth)
+                        if (p.uiScalePct !== undefined) setUiScaleDraft(p.uiScalePct)
+                        if (p.fontScalePct !== undefined) setFontScaleDraft(p.fontScalePct)
+                        if (p.wallpaperOpacityPct !== undefined) setWallpaperOpacityDraft(p.wallpaperOpacityPct)
+                        if (p.wallpaperBlurPx !== undefined) setWallpaperBlurDraft(p.wallpaperBlurPx)
+                        if (p.cardOpacityPct !== undefined) setCardOpacityDraft(p.cardOpacityPct)
+                        if (p.cardBlurPx !== undefined) setCardBlurDraft(p.cardBlurPx)
+                        if (p.shellOpacityPct !== undefined) setShellOpacityDraft(p.shellOpacityPct)
+                        void patchAdvanced(p)
                           .then(() => notify('ok', `已应用预设「${item.name}」`))
                           .catch((e) => notify('err', String(e)))
                       }}
                     >
-                      <div className="text-xs font-semibold text-[var(--ink)]">{item.name}</div>
+                      <div className="sx-row-text font-semibold text-[var(--ink)]">{item.name}</div>
                       <div className="text-[11px] text-[var(--ink-2)] mt-0.5 leading-snug">
                         {item.description}
                       </div>
@@ -1741,6 +1769,304 @@ export function SettingsPage() {
                   )
                 })}
               </div>
+
+              {/* Merged Wallpaper & Frosted Glass Controls */}
+              <div className="pt-3.5 border-t border-[var(--line)] space-y-3" data-testid="settings-wallpaper-card">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-[var(--ink)]">背景壁纸与毛玻璃</div>
+                  <SegmentedTabs<'none' | 'preset' | 'custom'>
+                    size="xs"
+                    role="group"
+                    ariaLabel="壁纸模式"
+                    value={adv.wallpaperMode}
+                    onChange={(mode) => {
+                      clearAppearanceTimers()
+                      if (mode !== 'preset') {
+                        safePatchAdvanced({ wallpaperMode: mode })
+                        return
+                      }
+                      const patch: Partial<typeof adv> = { wallpaperMode: 'preset' }
+                      if (adv.wallpaperOpacityPct < 20) {
+                        const nextOp = adv.wallpaperPreset === 'prism' ? 92 : 50
+                        patch.wallpaperOpacityPct = nextOp
+                        setWallpaperOpacityDraft(nextOp)
+                      }
+                      if (adv.wallpaperPreset === 'grid' || adv.wallpaperPreset === 'prism') {
+                        patch.wallpaperBlurPx = 0
+                        setWallpaperBlurDraft(0)
+                      }
+                      if (adv.cardOpacityPct >= 98 && adv.shellOpacityPct >= 98) {
+                        patch.cardOpacityPct = 78
+                        patch.cardBlurPx = 14
+                        patch.shellOpacityPct = 82
+                        setCardOpacityDraft(78)
+                        setCardBlurDraft(14)
+                        setShellOpacityDraft(82)
+                      }
+                      safePatchAdvanced(patch)
+                    }}
+                    options={[
+                      { value: 'none', label: '关闭' },
+                      { value: 'preset', label: '精选预设' },
+                      { value: 'custom', label: '自定义' }
+                    ]}
+                  />
+                </div>
+
+                {adv.wallpaperMode === 'preset' && (
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    {WALLPAPER_PRESETS.map((wp) => (
+                      <button
+                        key={wp.id}
+                        type="button"
+                        data-testid={`wallpaper-preset-${wp.id}`}
+                        aria-pressed={adv.wallpaperPreset === wp.id}
+                        onClick={() => {
+                          clearAppearanceTimers()
+                          const patch: Partial<typeof adv> = {
+                            wallpaperMode: 'preset',
+                            wallpaperPreset: wp.id
+                          }
+                          if (wp.id === 'prism') {
+                            const nextOp = adv.wallpaperOpacityPct < 80 ? 92 : adv.wallpaperOpacityPct
+                            patch.wallpaperOpacityPct = nextOp
+                            patch.wallpaperBlurPx = 0
+                            setWallpaperOpacityDraft(nextOp)
+                            setWallpaperBlurDraft(0)
+                          } else if (wp.id === 'grid') {
+                            const nextOp = adv.wallpaperOpacityPct < 20 ? 55 : Math.max(45, adv.wallpaperOpacityPct)
+                            patch.wallpaperOpacityPct = nextOp
+                            patch.wallpaperBlurPx = 0
+                            setWallpaperOpacityDraft(nextOp)
+                            setWallpaperBlurDraft(0)
+                          } else if (adv.wallpaperOpacityPct < 20) {
+                            patch.wallpaperOpacityPct = 50
+                            setWallpaperOpacityDraft(50)
+                          }
+                          if (adv.cardOpacityPct >= 98 && adv.shellOpacityPct >= 98) {
+                            patch.cardOpacityPct = 78
+                            patch.cardBlurPx = 14
+                            patch.shellOpacityPct = 82
+                            setCardOpacityDraft(78)
+                            setCardBlurDraft(14)
+                            setShellOpacityDraft(82)
+                          }
+                          safePatchAdvanced(patch)
+                        }}
+                        className={`rounded-xl p-1.5 border cursor-pointer transition-all active:scale-[0.97] ${
+                          adv.wallpaperPreset === wp.id
+                            ? 'border-[var(--brand)] ring-2 ring-[var(--brand)]/25'
+                            : 'border-[var(--line)] hover:border-[var(--brand)]/50'
+                        }`}
+                      >
+                        <div
+                          className="h-9 rounded-lg w-full"
+                          style={{
+                            backgroundImage: wp.bg,
+                            backgroundSize: wp.id === 'grid' ? '12px 12px' : 'cover'
+                          }}
+                        />
+                        <div className="text-[11px] text-[var(--ink-2)] mt-1">{wp.label}</div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {adv.wallpaperMode === 'custom' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" className="sx-btn text-xs" onClick={() => void handleImportWallpaper()}>
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>选择本地图片</span>
+                    </button>
+                    {adv.wallpaperDataPath && (
+                      <button
+                        type="button"
+                        className="sx-btn text-xs text-[var(--red-ink)]"
+                        onClick={() => void handleClearWallpaper()}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>清除壁纸</span>
+                      </button>
+                    )}
+                    <span className="text-[11px] text-[var(--muted)]">
+                      支持 PNG/JPEG/WebP/GIF/BMP（≤16MB）
+                    </span>
+                  </div>
+                )}
+
+                {adv.wallpaperMode !== 'none' && (
+                  <div className="space-y-3 pt-1">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs text-[var(--ink-2)]">
+                        <span>壁纸不透明度</span>
+                        <span className="font-mono num">{wallpaperOpacityDraft}%</span>
+                      </div>
+                      <RangeSlider
+                        value={wallpaperOpacityDraft}
+                        min={0}
+                        max={100}
+                        step={1}
+                        ariaLabel="壁纸不透明度"
+                        onChange={(v) => {
+                          setWallpaperOpacityDraft(v)
+                          if (wpOpacityTimerRef.current) clearTimeout(wpOpacityTimerRef.current)
+                          wpOpacityTimerRef.current = setTimeout(() => {
+                            wpOpacityTimerRef.current = null
+                            safePatchAdvanced({ wallpaperOpacityPct: v })
+                          }, 240)
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs text-[var(--ink-2)]">
+                        <span>背景模糊度</span>
+                        <span className="font-mono num">{wallpaperBlurDraft}px</span>
+                      </div>
+                      <RangeSlider
+                        value={wallpaperBlurDraft}
+                        min={0}
+                        max={100}
+                        step={1}
+                        ariaLabel="壁纸模糊度"
+                        onChange={(v) => {
+                          setWallpaperBlurDraft(v)
+                          if (wpBlurTimerRef.current) clearTimeout(wpBlurTimerRef.current)
+                          wpBlurTimerRef.current = setTimeout(() => {
+                            wpBlurTimerRef.current = null
+                            safePatchAdvanced({ wallpaperBlurPx: v })
+                          }, 240)
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-3 border-t border-[var(--line)] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[var(--ink)]">模块卡片穿透与毛玻璃</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[
+                        { label: '实色默认', cardOpacityPct: 100, cardBlurPx: 0, shellOpacityPct: 92 },
+                        { label: '清透穿透', cardOpacityPct: 58, cardBlurPx: 14, shellOpacityPct: 68 },
+                        { label: '磨砂毛玻璃', cardOpacityPct: 76, cardBlurPx: 22, shellOpacityPct: 80 },
+                        { label: '深度亚克力', cardOpacityPct: 36, cardBlurPx: 32, shellOpacityPct: 48 }
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            if (cardOpacityTimerRef.current) clearTimeout(cardOpacityTimerRef.current)
+                            if (cardBlurTimerRef.current) clearTimeout(cardBlurTimerRef.current)
+                            if (shellOpacityTimerRef.current) clearTimeout(shellOpacityTimerRef.current)
+                            cardOpacityTimerRef.current = null
+                            cardBlurTimerRef.current = null
+                            shellOpacityTimerRef.current = null
+                            setCardOpacityDraft(preset.cardOpacityPct)
+                            setCardBlurDraft(preset.cardBlurPx)
+                            setShellOpacityDraft(preset.shellOpacityPct)
+                            safePatchAdvanced({
+                              cardOpacityPct: preset.cardOpacityPct,
+                              cardBlurPx: preset.cardBlurPx,
+                              shellOpacityPct: preset.shellOpacityPct
+                            })
+                          }}
+                          className={`px-2 py-0.5 rounded-md text-[11px] border cursor-pointer transition-colors ${
+                            cardOpacityDraft === preset.cardOpacityPct &&
+                            cardBlurDraft === preset.cardBlurPx &&
+                            shellOpacityDraft === preset.shellOpacityPct
+                              ? 'bg-[var(--brand-soft)] border-[var(--brand)] text-[var(--brand-text)] font-medium'
+                              : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)] hover:border-[var(--brand-line)]'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs text-[var(--ink-2)]">
+                      <span>卡片不透明度（穿透度）</span>
+                      <span className="font-mono num">{cardOpacityDraft}%</span>
+                    </div>
+                    <RangeSlider
+                      value={cardOpacityDraft}
+                      min={0}
+                      max={100}
+                      step={1}
+                      ariaLabel="卡片不透明度"
+                      onChange={(v) => {
+                        setCardOpacityDraft(v)
+                        if (typeof document !== 'undefined') {
+                          const a = (Math.max(0, Math.min(100, v)) / 100).toFixed(3)
+                          document.documentElement.style.setProperty('--card-opacity', a)
+                          document.documentElement.style.setProperty('--card-subtle-opacity', a)
+                        }
+                        if (cardOpacityTimerRef.current) clearTimeout(cardOpacityTimerRef.current)
+                        cardOpacityTimerRef.current = setTimeout(() => {
+                          cardOpacityTimerRef.current = null
+                          safePatchAdvanced({ cardOpacityPct: v })
+                        }, 200)
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs text-[var(--ink-2)]">
+                      <span>卡片毛玻璃模糊度</span>
+                      <span className="font-mono num">{cardBlurDraft}px</span>
+                    </div>
+                    <RangeSlider
+                      value={cardBlurDraft}
+                      min={0}
+                      max={100}
+                      step={1}
+                      ariaLabel="卡片毛玻璃模糊度"
+                      onChange={(v) => {
+                        setCardBlurDraft(v)
+                        if (typeof document !== 'undefined') {
+                          const b = v > 0 ? `blur(${v}px)` : 'none'
+                          document.documentElement.style.setProperty('--card-blur', b)
+                          document.documentElement.style.setProperty('--shell-blur', b)
+                          document.documentElement.style.setProperty(
+                            '--popover-blur',
+                            v > 0 ? `blur(${Math.min(24, Math.max(8, v))}px)` : 'none'
+                          )
+                        }
+                        if (cardBlurTimerRef.current) clearTimeout(cardBlurTimerRef.current)
+                        cardBlurTimerRef.current = setTimeout(() => {
+                          cardBlurTimerRef.current = null
+                          safePatchAdvanced({ cardBlurPx: v })
+                        }, 200)
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs text-[var(--ink-2)]">
+                      <span>侧栏与顶栏不透明度</span>
+                      <span className="font-mono num">{shellOpacityDraft}%</span>
+                    </div>
+                    <RangeSlider
+                      value={shellOpacityDraft}
+                      min={0}
+                      max={100}
+                      step={1}
+                      ariaLabel="侧栏与顶栏不透明度"
+                      onChange={(v) => {
+                        setShellOpacityDraft(v)
+                        if (typeof document !== 'undefined') {
+                          const a = (Math.max(0, Math.min(100, v)) / 100).toFixed(3)
+                          document.documentElement.style.setProperty('--shell-opacity', a)
+                        }
+                        if (shellOpacityTimerRef.current) clearTimeout(shellOpacityTimerRef.current)
+                        shellOpacityTimerRef.current = setTimeout(() => {
+                          shellOpacityTimerRef.current = null
+                          safePatchAdvanced({ shellOpacityPct: v })
+                        }, 200)
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
               <Modal
                 open={presetImportOpen}
                 title="导入工作区外观预设 JSON"
@@ -1764,6 +2090,7 @@ export function SettingsPage() {
                         try {
                           const parsed = parseWorkspacePresetJson(presetImportText)
                           setPresetImportErr(null)
+                          clearAppearanceTimers()
                           void patchAdvanced(parsed.preset)
                             .then(() => {
                               if (parsed.theme) {
@@ -1827,7 +2154,7 @@ export function SettingsPage() {
             <div className="sx-card p-5 space-y-4">
               <div className="flex items-center gap-2">
                 <Type className="w-4 h-4 text-[var(--brand)]" />
-                <h2 className="text-sm font-semibold text-[var(--ink)]">界面字体与排版</h2>
+                <h2 className="sx-card-title text-[var(--ink)]">界面字体与排版</h2>
               </div>
 
               <div className="space-y-3 pb-3 border-b border-[var(--line)]">
@@ -2006,7 +2333,7 @@ export function SettingsPage() {
             <div className="sx-card p-5 space-y-4">
               <div className="flex items-center gap-2">
                 <Palette className="w-4 h-4 text-[var(--brand)]" />
-                <h2 className="text-sm font-semibold text-[var(--ink)]">主题强调色与品牌标识</h2>
+                <h2 className="sx-card-title text-[var(--ink)]">主题强调色与品牌标识</h2>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -2182,7 +2509,7 @@ export function SettingsPage() {
             <div className="sx-card p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+                  <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                     <Upload className="w-4 h-4 text-[var(--brand)]" />
                     <span>本地字体导入与管理</span>
                   </h2>
@@ -2221,7 +2548,7 @@ export function SettingsPage() {
                         }`}
                       >
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-[var(--ink)] truncate">
+                          <div className="sx-row-text font-semibold text-[var(--ink)] truncate">
                             {f.displayName}
                           </div>
                           <div className="text-[11px] text-[var(--muted)] mt-0.5 num">
@@ -2268,7 +2595,7 @@ export function SettingsPage() {
             <div className="sx-card p-5 space-y-4">
               <div className="flex items-center gap-2">
                 <SlidersHorizontal className="w-4 h-4 text-[var(--brand)]" />
-                <h2 className="text-sm font-semibold text-[var(--ink)]">侧边栏样式与宽度</h2>
+                <h2 className="sx-card-title text-[var(--ink)]">侧边栏样式与宽度</h2>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2316,252 +2643,12 @@ export function SettingsPage() {
               </div>
             </div>
                   )
-                case 'wallpaper_glass':
-                  return (
-            <div className="sx-card p-5 space-y-3" data-testid="settings-wallpaper-card">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-sm font-semibold text-[var(--ink)]">背景壁纸与毛玻璃</div>
-                <SegmentedTabs<'none' | 'preset' | 'custom'>
-                  size="xs"
-                  role="group"
-                  ariaLabel="壁纸模式"
-                  value={adv.wallpaperMode}
-                  onChange={(mode) => safePatchAdvanced({ wallpaperMode: mode })}
-                  options={[
-                    { value: 'none', label: '关闭' },
-                    { value: 'preset', label: '精选预设' },
-                    { value: 'custom', label: '自定义' }
-                  ]}
-                />
-              </div>
 
-              {adv.wallpaperMode === 'preset' && (
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                  {WALLPAPER_PRESETS.map((wp) => (
-                    <button
-                      key={wp.id}
-                      type="button"
-                      aria-pressed={adv.wallpaperPreset === wp.id}
-                      onClick={() => safePatchAdvanced({ wallpaperPreset: wp.id })}
-                      className={`rounded-xl p-1.5 border cursor-pointer transition-all ${
-                        adv.wallpaperPreset === wp.id
-                          ? 'border-[var(--brand)] ring-2 ring-[var(--brand)]/25'
-                          : 'border-[var(--line)] hover:border-[var(--brand)]/50'
-                      }`}
-                    >
-                      <div
-                        className="h-9 rounded-lg w-full"
-                        style={{
-                          backgroundImage: wp.bg,
-                          backgroundSize: wp.id === 'grid' ? '12px 12px' : 'cover'
-                        }}
-                      />
-                      <div className="text-[11px] text-[var(--ink-2)] mt-1">{wp.label}</div>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {adv.wallpaperMode === 'custom' && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button type="button" className="sx-btn text-xs" onClick={() => void handleImportWallpaper()}>
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>选择本地图片</span>
-                  </button>
-                  {adv.wallpaperDataPath && (
-                    <button
-                      type="button"
-                      className="sx-btn text-xs text-[var(--red-ink)]"
-                      onClick={() => void handleClearWallpaper()}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>清除壁纸</span>
-                    </button>
-                  )}
-                  <span className="text-[11px] text-[var(--muted)]">
-                    支持 PNG/JPEG/WebP/GIF/BMP（≤16MB）
-                  </span>
-                </div>
-              )}
-
-              {adv.wallpaperMode !== 'none' && (
-                <div className="space-y-3 pt-1">
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-xs text-[var(--ink-2)]">
-                      <span>壁纸不透明度</span>
-                      <span className="font-mono num">{wallpaperOpacityDraft}%</span>
-                    </div>
-                    <RangeSlider
-                      value={wallpaperOpacityDraft}
-                      min={0}
-                      max={100}
-                      step={1}
-                      ariaLabel="壁纸不透明度"
-                      onChange={(v) => {
-                        setWallpaperOpacityDraft(v)
-                        if (wpOpacityTimerRef.current) clearTimeout(wpOpacityTimerRef.current)
-                        wpOpacityTimerRef.current = setTimeout(() => {
-                          wpOpacityTimerRef.current = null
-                          safePatchAdvanced({ wallpaperOpacityPct: v })
-                        }, 240)
-                      }}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-xs text-[var(--ink-2)]">
-                      <span>背景模糊度</span>
-                      <span className="font-mono num">{wallpaperBlurDraft}px</span>
-                    </div>
-                    <RangeSlider
-                      value={wallpaperBlurDraft}
-                      min={0}
-                      max={100}
-                      step={1}
-                      ariaLabel="壁纸模糊度"
-                      onChange={(v) => {
-                        setWallpaperBlurDraft(v)
-                        if (wpBlurTimerRef.current) clearTimeout(wpBlurTimerRef.current)
-                        wpBlurTimerRef.current = setTimeout(() => {
-                          wpBlurTimerRef.current = null
-                          safePatchAdvanced({ wallpaperBlurPx: v })
-                        }, 240)
-                      }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div className="pt-3 border-t border-[var(--line)] space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[var(--ink)]">模块卡片穿透与毛玻璃</span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {[
-                      { label: '实色默认', cardOpacityPct: 100, cardBlurPx: 0, shellOpacityPct: 92 },
-                      { label: '清透穿透', cardOpacityPct: 58, cardBlurPx: 14, shellOpacityPct: 68 },
-                      { label: '磨砂毛玻璃', cardOpacityPct: 76, cardBlurPx: 22, shellOpacityPct: 80 },
-                      { label: '深度亚克力', cardOpacityPct: 36, cardBlurPx: 32, shellOpacityPct: 48 }
-                    ].map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => {
-                          if (cardOpacityTimerRef.current) clearTimeout(cardOpacityTimerRef.current)
-                          if (cardBlurTimerRef.current) clearTimeout(cardBlurTimerRef.current)
-                          if (shellOpacityTimerRef.current) clearTimeout(shellOpacityTimerRef.current)
-                          cardOpacityTimerRef.current = null
-                          cardBlurTimerRef.current = null
-                          shellOpacityTimerRef.current = null
-                          setCardOpacityDraft(preset.cardOpacityPct)
-                          setCardBlurDraft(preset.cardBlurPx)
-                          setShellOpacityDraft(preset.shellOpacityPct)
-                          safePatchAdvanced({
-                            cardOpacityPct: preset.cardOpacityPct,
-                            cardBlurPx: preset.cardBlurPx,
-                            shellOpacityPct: preset.shellOpacityPct
-                          })
-                        }}
-                        className={`px-2 py-0.5 rounded-md text-[11px] border cursor-pointer transition-colors ${
-                          cardOpacityDraft === preset.cardOpacityPct &&
-                          cardBlurDraft === preset.cardBlurPx &&
-                          shellOpacityDraft === preset.shellOpacityPct
-                            ? 'bg-[var(--brand-soft)] border-[var(--brand)] text-[var(--brand-text)] font-medium'
-                            : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)] hover:border-[var(--brand-line)]'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-xs text-[var(--ink-2)]">
-                    <span>卡片不透明度（穿透度）</span>
-                    <span className="font-mono num">{cardOpacityDraft}%</span>
-                  </div>
-                  <RangeSlider
-                    value={cardOpacityDraft}
-                    min={0}
-                    max={100}
-                    step={1}
-                    ariaLabel="卡片不透明度"
-                    onChange={(v) => {
-                      setCardOpacityDraft(v)
-                      if (typeof document !== 'undefined') {
-                        const a = (Math.max(0, Math.min(100, v)) / 100).toFixed(3)
-                        document.documentElement.style.setProperty('--card-opacity', a)
-                        document.documentElement.style.setProperty('--card-subtle-opacity', a)
-                      }
-                      if (cardOpacityTimerRef.current) clearTimeout(cardOpacityTimerRef.current)
-                      cardOpacityTimerRef.current = setTimeout(() => {
-                        cardOpacityTimerRef.current = null
-                        safePatchAdvanced({ cardOpacityPct: v })
-                      }, 200)
-                    }}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-xs text-[var(--ink-2)]">
-                    <span>卡片毛玻璃模糊度</span>
-                    <span className="font-mono num">{cardBlurDraft}px</span>
-                  </div>
-                  <RangeSlider
-                    value={cardBlurDraft}
-                    min={0}
-                    max={100}
-                    step={1}
-                    ariaLabel="卡片毛玻璃模糊度"
-                    onChange={(v) => {
-                      setCardBlurDraft(v)
-                      if (typeof document !== 'undefined') {
-                        const b = v > 0 ? `blur(${v}px)` : 'none'
-                        document.documentElement.style.setProperty('--card-blur', b)
-                        document.documentElement.style.setProperty('--shell-blur', b)
-                        document.documentElement.style.setProperty(
-                          '--popover-blur',
-                          v > 0 ? `blur(${Math.min(24, Math.max(8, v))}px)` : 'none'
-                        )
-                      }
-                      if (cardBlurTimerRef.current) clearTimeout(cardBlurTimerRef.current)
-                      cardBlurTimerRef.current = setTimeout(() => {
-                        cardBlurTimerRef.current = null
-                        safePatchAdvanced({ cardBlurPx: v })
-                      }, 200)
-                    }}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-xs text-[var(--ink-2)]">
-                    <span>侧栏与顶栏不透明度</span>
-                    <span className="font-mono num">{shellOpacityDraft}%</span>
-                  </div>
-                  <RangeSlider
-                    value={shellOpacityDraft}
-                    min={0}
-                    max={100}
-                    step={1}
-                    ariaLabel="侧栏与顶栏不透明度"
-                    onChange={(v) => {
-                      setShellOpacityDraft(v)
-                      if (typeof document !== 'undefined') {
-                        const a = (Math.max(0, Math.min(100, v)) / 100).toFixed(3)
-                        document.documentElement.style.setProperty('--shell-opacity', a)
-                      }
-                      if (shellOpacityTimerRef.current) clearTimeout(shellOpacityTimerRef.current)
-                      shellOpacityTimerRef.current = setTimeout(() => {
-                        shellOpacityTimerRef.current = null
-                        safePatchAdvanced({ shellOpacityPct: v })
-                      }, 200)
-                    }}
-                  />
-                </div>
-              </div>
-            </div>
-                  )
                 case 'nav_order':
                   return (
             <div className="sx-card p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+                <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                   <LayoutGrid className="w-4 h-4 text-[var(--brand)]" />
                   <span>侧边栏导航排序与显隐</span>
                 </h2>
@@ -2583,7 +2670,7 @@ export function SettingsPage() {
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <Icon className="w-3.5 h-3.5 text-[var(--brand)] shrink-0" />
-                        <span className="text-xs font-medium text-[var(--ink)] truncate">
+                        <span className="sx-row-text font-medium text-[var(--ink)] truncate">
                           {item.label}
                         </span>
                       </div>
@@ -2625,7 +2712,7 @@ export function SettingsPage() {
                 case 'page_module_switches':
                   return (
             <div className="sx-card p-5 space-y-4">
-              <h2 className="text-sm font-semibold text-[var(--ink)]">页面模块显示开关</h2>
+              <h2 className="sx-card-title text-[var(--ink)]">页面模块显示开关</h2>
 
               <div className="space-y-2">
                 <div className="text-xs font-medium text-[var(--ink-2)]">概览页卡片</div>
@@ -2743,7 +2830,7 @@ export function SettingsPage() {
                 case 'proxy_card_layout':
                   return (
             <div className="sx-card p-5 space-y-4">
-              <h2 className="text-sm font-semibold text-[var(--ink)]">代理卡片排版与测速参数</h2>
+              <h2 className="sx-card-title text-[var(--ink)]">代理卡片排版与测速参数</h2>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <span className="text-xs text-[var(--ink-2)]">卡片密度</span>
@@ -2842,7 +2929,7 @@ export function SettingsPage() {
                   return (
             <div className="sx-card p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+                <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                   <Code2 className="w-4 h-4 text-[var(--brand)]" />
                   <span>自定义 CSS 样式注入</span>
                 </h2>
@@ -2917,7 +3004,7 @@ export function SettingsPage() {
                 case 'ports_security':
                   return (
           <div className="sx-card p-5 space-y-4">
-            <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+            <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
               <SlidersHorizontal className="w-4 h-4 text-[var(--brand)]" />
               <span>端口与控制器安全</span>
             </h2>
@@ -3093,7 +3180,7 @@ export function SettingsPage() {
                   return (
             <div className="sx-card p-5 space-y-3.5" data-testid="settings-pac-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+                <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                   <Network className="w-4 h-4 text-[var(--brand)]" />
                   <span>系统代理与 PAC 自动脚本</span>
                 </h2>
@@ -3327,7 +3414,7 @@ export function SettingsPage() {
                 case 'dns_protect':
                   return (
           <div className="sx-card p-5 space-y-4">
-            <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+            <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
               <Shield className="w-4 h-4 text-[var(--brand)]" />
               <span>DNS 模式与防劫持保护</span>
             </h2>
@@ -3411,7 +3498,7 @@ export function SettingsPage() {
                 case 'tun_config':
                   return (
             <div className="sx-card p-5 space-y-4">
-              <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+              <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                 <Network className="w-4 h-4 text-[var(--brand)]" />
                 <span>TUN 虚拟网卡参数</span>
               </h2>
@@ -3492,7 +3579,7 @@ export function SettingsPage() {
                 case 'lan_bypass':
                   return (
             <div className="sx-card p-5 space-y-3">
-              <h2 className="text-sm font-semibold text-[var(--ink)]">直连旁路内网白名单</h2>
+              <h2 className="sx-card-title text-[var(--ink)]">直连旁路内网白名单</h2>
 
               <div className="flex items-center justify-between gap-3">
                 <span className="text-xs text-[var(--ink-2)]">自动排除默认网关流量</span>
@@ -3549,7 +3636,7 @@ export function SettingsPage() {
                   return (
             <div className="sx-card p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--ink)]">分流引擎与 Mihomo 内核</h2>
+                <h2 className="sx-card-title text-[var(--ink)]">分流引擎与 Mihomo 内核</h2>
                 <button
                   type="button"
                   data-testid="settings-open-onboarding"
@@ -3590,7 +3677,7 @@ export function SettingsPage() {
                   id="settings-mihomo-path"
                   type="text"
                   readOnly
-                  value={settings.mihomoPath || '自动探测（优先工作目录 / 系统 PATH）'}
+                  value={settings.mihomoPath || '自动探测（优先内置内核 / 工作目录 / 系统 PATH）'}
                   className="sx-input text-xs font-mono flex-1 text-[var(--ink-2)]"
                 />
                 <button
@@ -3658,7 +3745,7 @@ export function SettingsPage() {
                   return (
             <div className="sx-card p-5 space-y-3" data-testid="settings-service-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+                <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                   <Shield className="w-4 h-4 text-[var(--brand)]" />
                   <span>系统服务与特权诊断（可选）</span>
                 </h2>
@@ -3770,7 +3857,7 @@ export function SettingsPage() {
                   return (
             <div className="sx-card p-5 space-y-3" data-testid="settings-portable-scheme-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--ink)]">便携模式与协议关联</h2>
+                <h2 className="sx-card-title text-[var(--ink)]">便携模式与协议关联</h2>
                 <span
                   data-testid="settings-portable-badge"
                   className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
@@ -3857,7 +3944,7 @@ export function SettingsPage() {
                   return (
             <div className="sx-card p-5 space-y-3" data-testid="settings-hotkeys-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+                <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
                   <Keyboard className="w-4 h-4 text-[var(--brand)]" />
                   <span>全局快捷键</span>
                 </h2>
@@ -3973,7 +4060,7 @@ export function SettingsPage() {
                         className="w-11 h-11 shrink-0 rounded-xl object-contain drop-shadow-xs bg-[var(--surface-2)] p-1 border border-[var(--line)]"
                       />
                       <div>
-                        <h2 className="text-base font-semibold text-[var(--ink)]">
+                        <h2 className="sx-card-title text-[var(--ink)]">
                           关于 {settings.brandName?.trim() || 'Prismline'} 与开源许可
                         </h2>
                         <div className="text-xs text-[var(--muted)]">

@@ -177,7 +177,7 @@ export function UpdateCenterPanel() {
       <section className="sx-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+            <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
               <Globe className="w-4 h-4 text-[var(--brand)]" />
               <span>GitHub 下载镜像加速策略</span>
             </h2>
@@ -301,7 +301,7 @@ export function UpdateCenterPanel() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[var(--brand)]" />
-            <h2 className="text-sm font-semibold text-[var(--ink)]">三端统一更新中心</h2>
+            <h2 className="sx-card-title text-[var(--ink)]">三端统一更新中心</h2>
           </div>
           <button
             type="button"

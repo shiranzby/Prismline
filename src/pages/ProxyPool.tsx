@@ -613,7 +613,7 @@ export function ProxyPoolPage() {
       <section className="sx-card p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-[var(--ink)] flex items-center gap-2">
+            <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
               <Server className="w-4 h-4 text-[var(--brand)]" /> 多端口干净 IP 代理池
             </h2>
             <p className="text-xs text-[var(--muted)] mt-0.5">

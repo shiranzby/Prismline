@@ -269,8 +269,8 @@ export function NicMetricCard({ onNotify }: NicMetricCardProps) {
       <div className="flex flex-wrap items-start justify-between gap-2.5">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold text-[var(--ink)] flex items-center gap-2">
-              <ArrowLeftRight className="w-4 h-4 text-[var(--brand)]" /> 网卡跃点与优先级调整
+            <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
+              <ArrowLeftRight className="w-4 h-4 text-[var(--brand)] shrink-0" /> 网卡跃点与优先级调整
             </h2>
             <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${permBadge.cls}`}>
               <ShieldCheck className="w-3 h-3" />
@@ -300,17 +300,17 @@ export function NicMetricCard({ onNotify }: NicMetricCardProps) {
               onChange={setShowAllAdapters}
               ariaLabel="显示虚拟与未连接网卡"
             />
-            <span>显示全部网卡</span>
+            <span className="whitespace-nowrap leading-none">显示全部网卡</span>
           </div>
           <div className="sx-ctrl-pill-sm text-[11px] text-[var(--ink-2)]">
-            <SlidersHorizontal className="w-3 h-3 text-[var(--muted)]" />
+            <SlidersHorizontal className="w-3 h-3 text-[var(--muted)] shrink-0" />
             <ToggleSwitch
               checked={advancedOpen}
               onChange={setAdvancedOpen}
               ariaLabel="高级跃点编辑"
               testId="nic-metric-advanced-toggle"
             />
-            <span>高级选项</span>
+            <span className="whitespace-nowrap leading-none">高级选项</span>
           </div>
           <button
             type="button"
@@ -472,21 +472,21 @@ export function NicMetricCard({ onNotify }: NicMetricCardProps) {
                     {isTop ? ' 优先' : ''}
                   </span>
                   <div className="min-w-0 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5 sx-row-text">
                       <span
                         className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                           entry.connected ? 'bg-[var(--green-ink)]' : 'bg-[var(--muted)]'
                         }`}
                       />
                       <span className="font-semibold text-[var(--ink)] truncate">{entry.alias}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--line)] text-[var(--muted)]">
+                      <span className="sx-row-badge px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--line)] text-[var(--muted)]">
                         {entry.isPhysical ? '物理' : '虚拟'}
                       </span>
-                      <span className="text-[10px] font-mono text-[var(--muted)]">
+                      <span className="sx-row-badge font-mono text-[var(--muted)]">
                         #{entry.ifIndex}
                       </span>
                       {entry.linkSpeedMbps ? (
-                        <span className="text-[10px] font-mono text-[var(--muted)]">
+                        <span className="sx-row-badge font-mono text-[var(--muted)]">
                           {entry.linkSpeedMbps >= 1000
                             ? `${(entry.linkSpeedMbps / 1000).toFixed(1)} Gbps`
                             : `${entry.linkSpeedMbps} Mbps`}

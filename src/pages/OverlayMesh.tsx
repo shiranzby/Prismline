@@ -417,7 +417,7 @@ export function OverlayMeshPage() {
                 </div>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <h2 className="text-sm font-semibold text-[var(--ink)]">
+                    <h2 className="sx-card-title text-[var(--ink)]">
                       异地组网工作台（EasyTier / Tailscale 独立管控）
                     </h2>
                     <span
@@ -728,7 +728,7 @@ export function OverlayMeshPage() {
       <section className="sx-card p-4 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-semibold text-[var(--ink)]">
+            <h3 className="sx-card-title text-[var(--ink)]">
               合成 Mihomo 共存规则预览（{displayedRules.length} 条）
             </h3>
           </div>

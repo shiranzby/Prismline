@@ -92,7 +92,7 @@ export function BandwidthSpeedtestCard() {
     <section className="sx-card p-4 space-y-3" data-testid="toolbox-speedtest-card">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+          <h2 className="sx-card-title text-[var(--ink)] flex items-center gap-2">
             <Gauge className="w-4 h-4 text-[var(--brand)]" />
             <span>真实吞吐带宽测速（下载 / 上传 / 抖动）</span>
           </h2>
