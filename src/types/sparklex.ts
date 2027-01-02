@@ -489,7 +489,7 @@ export const DEFAULT_ADVANCED_CUSTOMIZATION: AdvancedCustomization = {
     'terminal_proxy',
     'kernel_maintenance'
   ],
-  layoutSchemaVersion: 6,
+  layoutSchemaVersion: 7,
   pageSections: {},
   sidebarStatusFields: DEFAULT_SIDEBAR_STATUS_FIELDS.map((x) => ({ ...x })),
   trafficTableColumns: DEFAULT_TRAFFIC_TABLE_COLUMNS.map((x) => ({ ...x })),
@@ -550,11 +550,11 @@ export const DEFAULT_ADVANCED_CUSTOMIZATION: AdvancedCustomization = {
   customCss: '',
   uiScalePct: 100,
   fontScalePct: 100,
-  pageTitleFontSizePx: 17,
-  cardTitleFontSizePx: 16,
+  pageTitleFontSizePx: 16,
+  cardTitleFontSizePx: 15,
   sidebarFontSizePx: 13,
-  rowFontSizePx: 14,
-  badgeFontSizePx: 12,
+  rowFontSizePx: 13,
+  badgeFontSizePx: 11,
   proxyGroupOrder: [],
   hiddenProxyGroups: [],
   hiddenProxyNodes: {},
@@ -815,7 +815,7 @@ export function normalizeAdvancedCustomization(
     })(),
     autoProbeOnHover:
       typeof raw?.autoProbeOnHover === 'boolean' ? raw.autoProbeOnHover : true,
-    layoutSchemaVersion: Math.max(6, schemaVersion),
+    layoutSchemaVersion: Math.max(7, schemaVersion),
     pageSections: (() => {
       const out: Record<string, ModuleToggleItem[]> = {}
       if (raw?.pageSections && typeof raw.pageSections === 'object') {
@@ -872,11 +872,29 @@ export function normalizeAdvancedCustomization(
     })(),
     uiScalePct: clampScale(merged.uiScalePct),
     fontScalePct: clampScale(merged.fontScalePct),
-    pageTitleFontSizePx: clampFontSize(merged.pageTitleFontSizePx, 14, 24, 17),
-    cardTitleFontSizePx: clampFontSize(merged.cardTitleFontSizePx, 13, 22, 16),
-    sidebarFontSizePx: clampFontSize(merged.sidebarFontSizePx, 11, 18, 13),
-    rowFontSizePx: clampFontSize(merged.rowFontSizePx, 11, 18, 14),
-    badgeFontSizePx: clampFontSize(merged.badgeFontSizePx, 10, 15, 12),
+    ...(() => {
+      const pt = clampFontSize(merged.pageTitleFontSizePx, 14, 24, 16)
+      const ct = clampFontSize(merged.cardTitleFontSizePx, 13, 22, 15)
+      const sb = clampFontSize(merged.sidebarFontSizePx, 11, 18, 13)
+      const rw = clampFontSize(merged.rowFontSizePx, 11, 18, 13)
+      const bg = clampFontSize(merged.badgeFontSizePx, 10, 15, 11)
+      if (schemaVersion < 7 && pt === 17 && ct === 16 && sb === 13 && rw === 14 && bg === 12) {
+        return {
+          pageTitleFontSizePx: 16,
+          cardTitleFontSizePx: 15,
+          sidebarFontSizePx: 13,
+          rowFontSizePx: 13,
+          badgeFontSizePx: 11
+        }
+      }
+      return {
+        pageTitleFontSizePx: pt,
+        cardTitleFontSizePx: ct,
+        sidebarFontSizePx: sb,
+        rowFontSizePx: rw,
+        badgeFontSizePx: bg
+      }
+    })(),
     proxyGroupOrder: dedupStrings(merged.proxyGroupOrder, []),
     hiddenProxyGroups: dedupStrings(merged.hiddenProxyGroups, []),
     hiddenProxyNodes,

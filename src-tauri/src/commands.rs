@@ -8739,7 +8739,7 @@ rules:
         adv.hidden_proxy_nodes.insert("   ".into(), vec!["X".into()]);
         adv.normalize();
 
-        assert_eq!(adv.layout_schema_version, 6);
+        assert_eq!(adv.layout_schema_version, 7);
         assert!(adv.nav_order.iter().any(|x| x == "proxy_pool"));
         assert_eq!(
             adv.toolbox_widgets,

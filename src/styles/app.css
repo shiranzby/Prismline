@@ -262,26 +262,26 @@
     transition: background-color 160ms ease, border-color 160ms ease;
   }
 
-  /* Semantic typography scale: independently customizable per UI surface */
+  /* Semantic typography scale: Fluent 2 × macOS HIG calibrated defaults with optical guards */
   .sx-page-title {
-    font-size: calc(var(--fs-page-title, 17px) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-size: calc(var(--fs-page-title, 16px) * var(--ui-scale, 1) * var(--font-scale, 1));
     font-weight: 600;
-    line-height: 1.2;
+    line-height: 1.25;
   }
 
   .sx-card-title {
-    font-size: calc(var(--fs-card-title, 16px) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-size: calc(var(--fs-card-title, 15px) * var(--ui-scale, 1) * var(--font-scale, 1));
     font-weight: 600;
     line-height: 1.35;
   }
 
   .sx-row-text {
-    font-size: calc(var(--fs-row-text, 14px) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-size: calc(var(--fs-row-text, 13px) * var(--ui-scale, 1) * var(--font-scale, 1));
     line-height: 1.45;
   }
 
   .sx-row-badge {
-    font-size: calc(var(--fs-row-badge, 12px) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-size: calc(var(--fs-row-badge, 11px) * var(--ui-scale, 1) * var(--font-scale, 1));
     line-height: 1.25;
   }
 
@@ -291,16 +291,37 @@
     line-height: 1.2;
   }
 
+  /* Monospace log optical compensation (-1px normal vs sans row text) & badge ceiling */
   .sx-log-row-compact {
-    font-size: calc(max(10px, calc(var(--fs-row-text, 14px) - 1.5px)) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-size: calc(max(10px, calc(var(--fs-row-text, 13px) - 2px)) * var(--ui-scale, 1) * var(--font-scale, 1));
   }
 
   .sx-log-row-normal {
-    font-size: calc(var(--fs-row-text, 14px) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-size: calc(max(10.5px, calc(var(--fs-row-text, 13px) - 1px)) * var(--ui-scale, 1) * var(--font-scale, 1));
   }
 
   .sx-log-row-large {
-    font-size: calc(calc(var(--fs-row-text, 14px) + 1.5px) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-size: calc(calc(var(--fs-row-text, 13px) + 1px) * var(--ui-scale, 1) * var(--font-scale, 1));
+  }
+
+  .sx-log-badge {
+    font-size: calc(clamp(10px, var(--fs-row-badge, 11px), 13px) * var(--ui-scale, 1) * var(--font-scale, 1));
+    line-height: 1.2;
+  }
+
+  /* Narrow sidebar status summary card with optical ceiling to prevent crowding */
+  .sx-status-card {
+    font-size: calc(clamp(10px, var(--fs-row-badge, 11px), 13px) * var(--ui-scale, 1) * var(--font-scale, 1));
+    line-height: 1.35;
+  }
+
+  .sx-status-card-title {
+    font-size: calc(clamp(10px, calc(var(--fs-row-badge, 11px) - 0.5px), 12px) * var(--ui-scale, 1) * var(--font-scale, 1));
+    letter-spacing: 0.02em;
+  }
+
+  .sx-status-card-speed {
+    font-size: calc(clamp(10px, calc(var(--fs-row-badge, 11px) - 0.5px), 12px) * var(--ui-scale, 1) * var(--font-scale, 1));
   }
 
   .sx-traffic-tooltip {

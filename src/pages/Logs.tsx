@@ -1026,7 +1026,7 @@ export function LogsPage() {
                       }
                     ])
                   }}
-                  className={`px-3.5 py-2 flex items-start gap-x-2 gap-y-1 hover:bg-[var(--surface-2)]/60 ${
+                  className={`px-3.5 py-2 flex items-baseline gap-x-2 gap-y-1 hover:bg-[var(--surface-2)]/60 ${
                     logWrap ? 'flex-wrap' : 'flex-nowrap'
                   } ${
                     entry.fresh ? 'sx-log-fresh-in' : ''
@@ -1037,7 +1037,7 @@ export function LogsPage() {
                       switch (fid) {
                         case 'time':
                           return (
-                            <span key="time" className="sx-row-badge text-[var(--muted)] shrink-0 num pt-0.5">
+                            <span key="time" className="sx-log-badge text-[var(--muted)] shrink-0 num">
                               {entry.timeDisplay}
                             </span>
                           )
@@ -1045,7 +1045,7 @@ export function LogsPage() {
                           return (
                             <span
                               key="source"
-                              className="sx-row-badge min-w-[44px] text-center px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)] shrink-0 uppercase"
+                              className="sx-log-badge min-w-[4.4ch] text-center px-1 py-[1px] rounded bg-[var(--surface-2)] text-[var(--ink-2)] shrink-0 uppercase"
                             >
                               {entry.source === 'core' ? 'CORE' : 'APP'}
                             </span>
@@ -1054,7 +1054,7 @@ export function LogsPage() {
                           return (
                             <span
                               key="level"
-                              className={`sx-row-badge min-w-[52px] text-center px-1.5 py-0.5 rounded font-semibold uppercase shrink-0 ${badgeCls}`}
+                              className={`sx-log-badge min-w-[5.4ch] text-center px-1 py-[1px] rounded font-semibold uppercase shrink-0 ${badgeCls}`}
                             >
                               {entry.level}
                             </span>
@@ -1063,7 +1063,7 @@ export function LogsPage() {
                           return structured.protocol ? (
                             <span
                               key="protocol"
-                              className={`sx-row-badge px-1.5 py-0.5 rounded font-semibold shrink-0 ${
+                              className={`sx-log-badge px-1.5 py-[1px] rounded font-semibold shrink-0 ${
                                 structured.protocol === 'UDP'
                                   ? 'bg-[var(--amber-bg)] text-[var(--amber-ink)]'
                                   : structured.protocol === 'DNS'
@@ -1099,7 +1099,7 @@ export function LogsPage() {
                           return structured.rule ? (
                             <span
                               key="rule"
-                              className="sx-row-badge px-1.5 py-0.5 rounded bg-[var(--green-bg)] text-[var(--green-ink)] break-all"
+                              className="sx-log-badge px-1.5 py-[1px] rounded bg-[var(--green-bg)] text-[var(--green-ink)] break-all"
                             >
                               {structured.rule}
                             </span>
@@ -1108,7 +1108,7 @@ export function LogsPage() {
                           return structured.processPath ? (
                             <span
                               key="processPath"
-                              className="sx-row-badge px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--muted)] break-all"
+                              className="sx-log-badge px-1.5 py-[1px] rounded bg-[var(--surface-2)] text-[var(--muted)] break-all"
                             >
                               {structured.processPath}
                             </span>
@@ -1117,7 +1117,7 @@ export function LogsPage() {
                           return structured.group ? (
                             <span
                               key="group"
-                              className="sx-row-badge px-1.5 py-0.5 rounded bg-[var(--secondary-soft)] text-[var(--secondary-text)] inline-flex items-center gap-1 max-w-full"
+                              className="sx-log-badge px-1.5 py-[1px] rounded bg-[var(--secondary-soft)] text-[var(--secondary-text)] inline-flex items-center gap-1 max-w-full"
                             >
                               <FlagText text={structured.group} inferMissingFlag size="xs" />
                             </span>
@@ -1126,7 +1126,7 @@ export function LogsPage() {
                           return structured.node ? (
                             <span
                               key="node"
-                              className="sx-row-badge px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand-text)] inline-flex items-center gap-1 max-w-full"
+                              className="sx-log-badge px-1.5 py-[1px] rounded bg-[var(--brand-soft)] text-[var(--brand-text)] inline-flex items-center gap-1 max-w-full"
                             >
                               <FlagText text={structured.node} inferMissingFlag size="xs" />
                             </span>
@@ -1138,17 +1138,17 @@ export function LogsPage() {
                   ) : (
                     <>
                       {logFieldSet.has('time') && (
-                        <span className="sx-row-badge text-[var(--muted)] shrink-0 num pt-0.5">
+                        <span className="sx-log-badge text-[var(--muted)] shrink-0 num">
                           {entry.timeDisplay}
                         </span>
                       )}
                       {logFieldSet.has('source') && (
-                        <span className="sx-row-badge min-w-[44px] text-center px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--muted)] shrink-0 uppercase">
+                        <span className="sx-log-badge min-w-[4.4ch] text-center px-1 py-[1px] rounded bg-[var(--surface-2)] text-[var(--muted)] shrink-0 uppercase">
                           {entry.source === 'core' ? 'CORE' : 'APP'}
                         </span>
                       )}
                       {logFieldSet.has('level') && (
-                        <span className={`sx-row-badge min-w-[52px] text-center px-1.5 py-0.5 rounded font-semibold uppercase shrink-0 ${badgeCls}`}>
+                        <span className={`sx-log-badge min-w-[5.4ch] text-center px-1 py-[1px] rounded font-semibold uppercase shrink-0 ${badgeCls}`}>
                           {entry.level}
                         </span>
                       )}

@@ -14,13 +14,42 @@ import {
 const repoRoot = path.resolve(__dirname, '../..')
 
 describe('r161 granular typography, preset card alignment, and v0.9.0 release packaging', () => {
-  it('normalizes 5 granular font size fields with defaults, zero fallback, and range clamping', () => {
+  it('normalizes 5 granular font size fields with scientific defaults, v6->v7 migration, zero fallback, and range clamping', () => {
     const def = normalizeAdvancedCustomization({})
-    expect(def.pageTitleFontSizePx).toBe(17)
-    expect(def.cardTitleFontSizePx).toBe(16)
+    expect(def.layoutSchemaVersion).toBe(7)
+    expect(def.pageTitleFontSizePx).toBe(16)
+    expect(def.cardTitleFontSizePx).toBe(15)
     expect(def.sidebarFontSizePx).toBe(13)
-    expect(def.rowFontSizePx).toBe(14)
-    expect(def.badgeFontSizePx).toBe(12)
+    expect(def.rowFontSizePx).toBe(13)
+    expect(def.badgeFontSizePx).toBe(11)
+
+    // Uncustomized v6 defaults migrate cleanly to v7 scientific defaults
+    const migrated = normalizeAdvancedCustomization({
+      layoutSchemaVersion: 6,
+      pageTitleFontSizePx: 17,
+      cardTitleFontSizePx: 16,
+      sidebarFontSizePx: 13,
+      rowFontSizePx: 14,
+      badgeFontSizePx: 12
+    })
+    expect(migrated.layoutSchemaVersion).toBe(7)
+    expect(migrated.pageTitleFontSizePx).toBe(16)
+    expect(migrated.cardTitleFontSizePx).toBe(15)
+    expect(migrated.sidebarFontSizePx).toBe(13)
+    expect(migrated.rowFontSizePx).toBe(13)
+    expect(migrated.badgeFontSizePx).toBe(11)
+
+    // User-customized v6 values stay intact
+    const customV6 = normalizeAdvancedCustomization({
+      layoutSchemaVersion: 6,
+      pageTitleFontSizePx: 17,
+      cardTitleFontSizePx: 16,
+      sidebarFontSizePx: 13,
+      rowFontSizePx: 16,
+      badgeFontSizePx: 12
+    })
+    expect(customV6.pageTitleFontSizePx).toBe(17)
+    expect(customV6.rowFontSizePx).toBe(16)
 
     const clamped = normalizeAdvancedCustomization({
       pageTitleFontSizePx: 0,
@@ -29,7 +58,7 @@ describe('r161 granular typography, preset card alignment, and v0.9.0 release pa
       rowFontSizePx: 16.4,
       badgeFontSizePx: 20
     })
-    expect(clamped.pageTitleFontSizePx).toBe(17)
+    expect(clamped.pageTitleFontSizePx).toBe(16)
     expect(clamped.cardTitleFontSizePx).toBe(22)
     expect(clamped.sidebarFontSizePx).toBe(11)
     expect(clamped.rowFontSizePx).toBe(16)
@@ -111,11 +140,11 @@ describe('r161 granular typography, preset card alignment, and v0.9.0 release pa
 
       const sliderExpectations = [
         ['font-size-slider', '基础正文字号 增大', '--app-font-size', '15px'],
-        ['page-title-font-size-slider', '顶栏页面标题字号 增大', '--fs-page-title', '18px'],
-        ['card-title-font-size-slider', '卡片标题字号 增大', '--fs-card-title', '17px'],
+        ['page-title-font-size-slider', '顶栏页面标题字号 增大', '--fs-page-title', '17px'],
+        ['card-title-font-size-slider', '卡片标题字号 增大', '--fs-card-title', '16px'],
         ['sidebar-font-size-slider', '侧边栏导航字号 增大', '--fs-sidebar-nav', '14px'],
-        ['row-font-size-slider', '列表与单行字号 增大', '--fs-row-text', '15px'],
-        ['badge-font-size-slider', '标签与说明字号 增大', '--fs-row-badge', '13px']
+        ['row-font-size-slider', '列表与单行字号 增大', '--fs-row-text', '14px'],
+        ['badge-font-size-slider', '标签与说明字号 增大', '--fs-row-badge', '12px']
       ] as const
 
       for (const [testId, plusLabel, cssVar, expected] of sliderExpectations) {
@@ -139,14 +168,25 @@ describe('r161 granular typography, preset card alignment, and v0.9.0 release pa
       fireEvent.click(view.getByRole('tab', { name: /常规与外观/ }))
       await view.findByTestId('reset-font-sizes-btn')
 
+      // One-click scientific typography presets
+      fireEvent.click(view.getByTestId('typography-preset-compact'))
+      expect(document.documentElement.style.getPropertyValue('--app-font-size')).toBe('13px')
+      expect(document.documentElement.style.getPropertyValue('--fs-page-title')).toBe('15px')
+      expect(document.documentElement.style.getPropertyValue('--fs-row-text')).toBe('12px')
+
+      fireEvent.click(view.getByTestId('typography-preset-comfortable'))
+      expect(document.documentElement.style.getPropertyValue('--app-font-size')).toBe('15px')
+      expect(document.documentElement.style.getPropertyValue('--fs-page-title')).toBe('18px')
+      expect(document.documentElement.style.getPropertyValue('--fs-row-badge')).toBe('12px')
+
       fireEvent.click(view.getByTestId('reset-font-sizes-btn'))
       await waitFor(() => {
         expect(document.documentElement.style.getPropertyValue('--app-font-size')).toBe('14px')
-        expect(document.documentElement.style.getPropertyValue('--fs-page-title')).toBe('17px')
-        expect(document.documentElement.style.getPropertyValue('--fs-card-title')).toBe('16px')
+        expect(document.documentElement.style.getPropertyValue('--fs-page-title')).toBe('16px')
+        expect(document.documentElement.style.getPropertyValue('--fs-card-title')).toBe('15px')
         expect(document.documentElement.style.getPropertyValue('--fs-sidebar-nav')).toBe('13px')
-        expect(document.documentElement.style.getPropertyValue('--fs-row-text')).toBe('14px')
-        expect(document.documentElement.style.getPropertyValue('--fs-row-badge')).toBe('12px')
+        expect(document.documentElement.style.getPropertyValue('--fs-row-text')).toBe('13px')
+        expect(document.documentElement.style.getPropertyValue('--fs-row-badge')).toBe('11px')
       })
 
       view.unmount()
@@ -179,16 +219,20 @@ describe('r161 granular typography, preset card alignment, and v0.9.0 release pa
     expect(lock).toMatch(/name = "prismline"\r?\nversion = "0\.9\.0"/)
 
     const layoutSrc = readFileSync(path.join(repoRoot, 'src/components/Layout.tsx'), 'utf8')
-    expect(layoutSrc).toContain('sx-row-badge font-medium text-[var(--muted)]/80">状态摘要')
+    expect(layoutSrc).toContain('sx-status-card')
+    expect(layoutSrc).toContain('sx-status-card-title font-medium text-[var(--muted)]/80">状态摘要')
+    expect(layoutSrc).toContain('sx-status-card-speed')
     expect(layoutSrc).not.toContain('text-[10px] font-medium text-[var(--muted)]/80">状态摘要')
 
     const logsSrc = readFileSync(path.join(repoRoot, 'src/pages/Logs.tsx'), 'utf8')
-    expect(logsSrc).toContain('sx-row-badge min-w-[44px]')
-    expect(logsSrc).toContain('sx-row-badge min-w-[52px]')
+    expect(logsSrc).toContain('sx-log-badge min-w-[4.4ch]')
+    expect(logsSrc).toContain('sx-log-badge min-w-[5.4ch]')
     expect(logsSrc).not.toContain('text-[12.5px]')
 
     const appCss = readFileSync(path.join(repoRoot, 'src/styles/app.css'), 'utf8')
     expect(appCss).toContain('.sx-sidebar-font')
+    expect(appCss).toContain('.sx-log-badge')
+    expect(appCss).toContain('.sx-status-card')
     expect(appCss).toContain('var(--fs-sidebar-nav')
 
     const sysproxySrc = readFileSync(path.join(repoRoot, 'src-tauri/src/sysproxy.rs'), 'utf8')

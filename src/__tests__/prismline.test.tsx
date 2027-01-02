@@ -2176,7 +2176,7 @@ describe('Prismline core UI & interactions', () => {
       proxyGroupOrder: ['PROXY', 'PROXY'],
       hiddenProxyNodes: { PROXY: ['A', 'A', 'B'] }
     })
-    expect(migrated.layoutSchemaVersion).toBe(6)
+    expect(migrated.layoutSchemaVersion).toBe(7)
     expect(migrated.toolboxWidgets).toEqual([
       'env_audit',
       'nic_metric',
@@ -2229,7 +2229,7 @@ describe('Prismline core UI & interactions', () => {
       layoutSchemaVersion: 3,
       navOrder: ['dashboard', 'proxies', 'chains', 'apps', 'settings']
     })
-    expect(migrated.layoutSchemaVersion).toBe(6)
+    expect(migrated.layoutSchemaVersion).toBe(7)
     expect(migrated.navOrder.indexOf('proxy_pool')).toBe(migrated.navOrder.indexOf('chains') + 1)
 
     await act(async () => {
@@ -4989,7 +4989,7 @@ describe('Prismline core UI & interactions', () => {
       layoutSchemaVersion: 4,
       navOrder: ['dashboard', 'proxies', 'chains', 'proxy_pool', 'settings']
     })
-    expect(migrated.layoutSchemaVersion).toBe(6)
+    expect(migrated.layoutSchemaVersion).toBe(7)
     expect(migrated.navOrder.indexOf('node_monitor')).toBe(migrated.navOrder.indexOf('proxies') + 1)
     expect(migrated.navOrder.indexOf('proxy_pool')).toBe(migrated.navOrder.indexOf('chains') + 1)
 
@@ -5114,7 +5114,7 @@ describe('Prismline core UI & interactions', () => {
       layoutSchemaVersion: 4,
       navOrder: ['dashboard', 'proxies', 'chains', 'proxy_pool', 'apps', 'settings']
     })
-    expect(migrated.layoutSchemaVersion).toBe(6)
+    expect(migrated.layoutSchemaVersion).toBe(7)
     expect(migrated.navOrder.indexOf('link_aggregation')).toBe(
       migrated.navOrder.indexOf('proxy_pool') + 1
     )
@@ -5189,7 +5189,7 @@ describe('Prismline core UI & interactions', () => {
       layoutSchemaVersion: 4,
       navOrder: ['dashboard', 'proxies', 'chains', 'proxy_pool', 'link_aggregation', 'apps', 'settings']
     })
-    expect(migrated.layoutSchemaVersion).toBe(6)
+    expect(migrated.layoutSchemaVersion).toBe(7)
     expect(migrated.navOrder.indexOf('overlay_mesh')).toBe(
       migrated.navOrder.indexOf('link_aggregation') + 1
     )

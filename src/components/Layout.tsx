@@ -887,9 +887,9 @@ export function Layout({ children }: { children: ReactNode }) {
                 label: FIELD_LABELS[d.id] ?? d.id
               }))
               return (
-                <div className="sx-card-subtle p-2.5 sx-row-badge text-[var(--muted)] space-y-1.5 relative group">
+                <div className="sx-card-subtle p-2.5 sx-status-card text-[var(--muted)] space-y-1.5 relative group">
                   <div className="flex items-center justify-between -mt-0.5 mb-0.5">
-                    <span className="sx-row-badge font-medium text-[var(--muted)]/80">状态摘要</span>
+                    <span className="sx-status-card-title font-medium text-[var(--muted)]/80">状态摘要</span>
                     <ModuleCustomizerPopover
                       buttonLabel="字段"
                       title="左下角状态栏字段"
@@ -996,7 +996,7 @@ export function Layout({ children }: { children: ReactNode }) {
                     }
                     if (fid === 'live_speed') {
                       return (
-                        <div key={fid} className="flex items-center justify-between gap-2 font-mono text-[10px] num">
+                        <div key={fid} className="flex items-center justify-between gap-2 font-mono sx-status-card-speed num">
                           <span className="text-[var(--amber-ink)]">↑ {formatSpeed(trayMetrics?.upBps ?? 0)}</span>
                           <span className="text-[var(--brand-text)]">↓ {formatSpeed(trayMetrics?.downBps ?? 0)}</span>
                         </div>

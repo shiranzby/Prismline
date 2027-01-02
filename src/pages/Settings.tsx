@@ -347,7 +347,7 @@ const GENERAL_SECTION_DEFS = [
 
 const PROXY_NET_SECTION_DEFS = [
   { id: 'ports_security', label: '端口与控制器安全', estimatedHeight: 240 },
-  { id: 'sysproxy_pac', label: '系统代理与 PAC 自动脚本', estimatedHeight: 330 },
+  { id: 'sysproxy_pac', label: '系统代理与 PAC 自动脚本', estimatedHeight: 380 },
   { id: 'dns_protect', label: 'DNS 模式与防劫持保护', estimatedHeight: 260 },
   { id: 'tun_config', label: 'TUN 虚拟网卡参数', estimatedHeight: 250 },
   { id: 'lan_bypass', label: '直连旁路内网白名单', estimatedHeight: 250 },
@@ -355,6 +355,42 @@ const PROXY_NET_SECTION_DEFS = [
   { id: 'prismline_service', label: '系统服务与特权诊断', estimatedHeight: 240 },
   { id: 'portable_scheme', label: '便携模式与协议关联', estimatedHeight: 210 }
 ]
+
+const TYPOGRAPHY_PRESETS = [
+  {
+    id: 'compact',
+    label: '紧凑专业',
+    hint: '高密桌面 · macOS / Linear',
+    fontSize: 13,
+    pageTitleFontSizePx: 15,
+    cardTitleFontSizePx: 14,
+    sidebarFontSizePx: 12,
+    rowFontSizePx: 12,
+    badgeFontSizePx: 11
+  },
+  {
+    id: 'standard',
+    label: '均衡标准',
+    hint: 'Fluent 2 · 推荐默认',
+    fontSize: 14,
+    pageTitleFontSizePx: 16,
+    cardTitleFontSizePx: 15,
+    sidebarFontSizePx: 13,
+    rowFontSizePx: 13,
+    badgeFontSizePx: 11
+  },
+  {
+    id: 'comfortable',
+    label: '舒适清晰',
+    hint: '高分屏 · 宽松易读',
+    fontSize: 15,
+    pageTitleFontSizePx: 18,
+    cardTitleFontSizePx: 16,
+    sidebarFontSizePx: 14,
+    rowFontSizePx: 14,
+    badgeFontSizePx: 12
+  }
+] as const
 
 const TRAY_HUD_SECTION_DEFS = [
   { id: 'lifecycle', label: '提权管理、开机自启与静默启动', estimatedHeight: 520 },
@@ -1601,7 +1637,7 @@ export function SettingsPage() {
     }, 120)
   }
 
-  const handleResetFontSizes = () => {
+  const applyTypographyPreset = (preset: (typeof TYPOGRAPHY_PRESETS)[number], toastText: string) => {
     for (const ref of [
       fontSizeTimerRef,
       pageTitleFontSizeTimerRef,
@@ -1615,34 +1651,38 @@ export function SettingsPage() {
         ref.current = null
       }
     }
-    setFontSizeDraft(14)
-    setPageTitleFontSizeDraft(17)
-    setCardTitleFontSizeDraft(16)
-    setSidebarFontSizeDraft(13)
-    setRowFontSizeDraft(14)
-    setBadgeFontSizeDraft(12)
+    setFontSizeDraft(preset.fontSize)
+    setPageTitleFontSizeDraft(preset.pageTitleFontSizePx)
+    setCardTitleFontSizeDraft(preset.cardTitleFontSizePx)
+    setSidebarFontSizeDraft(preset.sidebarFontSizePx)
+    setRowFontSizeDraft(preset.rowFontSizePx)
+    setBadgeFontSizeDraft(preset.badgeFontSizePx)
     if (typeof document !== 'undefined') {
       const s = document.documentElement.style
-      s.setProperty('--app-font-size', '14px')
-      s.setProperty('--fs-page-title', '17px')
-      s.setProperty('--fs-card-title', '16px')
-      s.setProperty('--fs-sidebar-nav', '13px')
-      s.setProperty('--fs-row-text', '14px')
-      s.setProperty('--fs-row-badge', '12px')
+      s.setProperty('--app-font-size', `${preset.fontSize}px`)
+      s.setProperty('--fs-page-title', `${preset.pageTitleFontSizePx}px`)
+      s.setProperty('--fs-card-title', `${preset.cardTitleFontSizePx}px`)
+      s.setProperty('--fs-sidebar-nav', `${preset.sidebarFontSizePx}px`)
+      s.setProperty('--fs-row-text', `${preset.rowFontSizePx}px`)
+      s.setProperty('--fs-row-badge', `${preset.badgeFontSizePx}px`)
     }
     const currFont = useAppStore.getState().settings?.font ?? settings.font
     void Promise.all([
-      patchSettings({ font: { ...currFont, fontSize: 14 } }),
+      patchSettings({ font: { ...currFont, fontSize: preset.fontSize } }),
       patchAdvanced({
-        pageTitleFontSizePx: 17,
-        cardTitleFontSizePx: 16,
-        sidebarFontSizePx: 13,
-        rowFontSizePx: 14,
-        badgeFontSizePx: 12
+        pageTitleFontSizePx: preset.pageTitleFontSizePx,
+        cardTitleFontSizePx: preset.cardTitleFontSizePx,
+        sidebarFontSizePx: preset.sidebarFontSizePx,
+        rowFontSizePx: preset.rowFontSizePx,
+        badgeFontSizePx: preset.badgeFontSizePx
       })
     ])
-      .then(() => notify('ok', '已恢复各区域默认字号'))
+      .then(() => notify('ok', toastText))
       .catch(() => undefined)
+  }
+
+  const handleResetFontSizes = () => {
+    applyTypographyPreset(TYPOGRAPHY_PRESETS[1], '已恢复均衡标准默认字号')
   }
 
   const handleSidebarWidthChange = (next: number) => {
@@ -2397,6 +2437,38 @@ export function SettingsPage() {
                     <span>恢复默认字号</span>
                   </button>
                 </div>
+                <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="科学字号方案预设">
+                  {TYPOGRAPHY_PRESETS.map((tp) => {
+                    const active =
+                      fontSizeDraft === tp.fontSize &&
+                      pageTitleFontSizeDraft === tp.pageTitleFontSizePx &&
+                      cardTitleFontSizeDraft === tp.cardTitleFontSizePx &&
+                      sidebarFontSizeDraft === tp.sidebarFontSizePx &&
+                      rowFontSizeDraft === tp.rowFontSizePx &&
+                      badgeFontSizeDraft === tp.badgeFontSizePx
+                    return (
+                      <button
+                        key={tp.id}
+                        type="button"
+                        data-testid={`typography-preset-${tp.id}`}
+                        aria-pressed={active}
+                        onClick={() => applyTypographyPreset(tp, `已应用「${tp.label}」字号方案`)}
+                        className={`flex flex-col items-start gap-0.5 px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[var(--brand-soft)] border-[var(--brand)] text-[var(--brand-text)]'
+                            : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)] hover:border-[var(--brand-line)]'
+                        }`}
+                      >
+                        <span className="text-xs font-semibold leading-tight text-[var(--ink)]">
+                          {tp.label}
+                        </span>
+                        <span className="text-[10.5px] font-normal text-[var(--muted)] leading-tight">
+                          {tp.hint}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3">
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
@@ -2435,7 +2507,7 @@ export function SettingsPage() {
                           '--fs-page-title',
                           14,
                           24,
-                          17,
+                          16,
                           v,
                           setPageTitleFontSizeDraft,
                           pageTitleFontSizeTimerRef
@@ -2463,7 +2535,7 @@ export function SettingsPage() {
                           '--fs-card-title',
                           13,
                           22,
-                          16,
+                          15,
                           v,
                           setCardTitleFontSizeDraft,
                           cardTitleFontSizeTimerRef
@@ -2519,7 +2591,7 @@ export function SettingsPage() {
                           '--fs-row-text',
                           11,
                           18,
-                          14,
+                          13,
                           v,
                           setRowFontSizeDraft,
                           rowFontSizeTimerRef
@@ -2547,7 +2619,7 @@ export function SettingsPage() {
                           '--fs-row-badge',
                           10,
                           15,
-                          12,
+                          11,
                           v,
                           setBadgeFontSizeDraft,
                           badgeFontSizeTimerRef
@@ -3535,7 +3607,7 @@ export function SettingsPage() {
                   ]}
                 />
                 <p className="text-xs text-[var(--muted)] mt-2 leading-relaxed">
-                  自动同步局域网（LAN）与 Windows 拨号 / PPPoE 连接（如深澜 Srun、宽带连接等 RAS 连接）；运行期间新拨号会自动检测并同步。
+                  开启后自动同步局域网（LAN）与 Windows 拨号 / PPPoE 连接（如深澜 Srun、宽带连接等 RAS 连接）；运行期间新拨号会自动检测并同步。
                 </p>
               </div>
 

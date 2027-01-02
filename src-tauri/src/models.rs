@@ -188,7 +188,7 @@ pub fn default_toolbox_widgets() -> Vec<String> {
 }
 
 fn default_layout_schema_version() -> u8 {
-    6
+    7
 }
 
 fn default_log_max_lines() -> usize {
@@ -550,11 +550,11 @@ fn default_scale_pct() -> u16 {
 }
 
 fn default_page_title_font_size_px() -> u16 {
-    17
+    16
 }
 
 fn default_card_title_font_size_px() -> u16 {
-    16
+    15
 }
 
 fn default_sidebar_font_size_px() -> u16 {
@@ -562,11 +562,11 @@ fn default_sidebar_font_size_px() -> u16 {
 }
 
 fn default_row_font_size_px() -> u16 {
-    14
+    13
 }
 
 fn default_badge_font_size_px() -> u16 {
-    12
+    11
 }
 
 fn default_telemetry_interval_ms() -> u64 {
@@ -1212,6 +1212,23 @@ impl AdvancedCustomization {
                 }
             }
             self.layout_schema_version = 6;
+        }
+        if self.layout_schema_version < 7 {
+            if (
+                self.page_title_font_size_px,
+                self.card_title_font_size_px,
+                self.sidebar_font_size_px,
+                self.row_font_size_px,
+                self.badge_font_size_px,
+            ) == (17, 16, 13, 14, 12)
+            {
+                self.page_title_font_size_px = default_page_title_font_size_px();
+                self.card_title_font_size_px = default_card_title_font_size_px();
+                self.sidebar_font_size_px = default_sidebar_font_size_px();
+                self.row_font_size_px = default_row_font_size_px();
+                self.badge_font_size_px = default_badge_font_size_px();
+            }
+            self.layout_schema_version = 7;
         }
         if !self.nav_order.iter().any(|x| x == "node_monitor") {
             if let Some(pos) = self.nav_order.iter().position(|x| x == "proxies") {
@@ -4180,7 +4197,7 @@ mod tests {
         )
         .unwrap();
         adv.normalize();
-        assert_eq!(adv.layout_schema_version, 6);
+        assert_eq!(adv.layout_schema_version, 7);
         assert_eq!(
             adv.toolbox_widgets,
             vec![
@@ -4218,11 +4235,35 @@ mod tests {
     fn granular_font_sizes_default_fallback_and_clamp() {
         let mut legacy: AdvancedCustomization = serde_json::from_str("{}").unwrap();
         legacy.normalize();
-        assert_eq!(legacy.page_title_font_size_px, 17);
-        assert_eq!(legacy.card_title_font_size_px, 16);
+        assert_eq!(legacy.layout_schema_version, 7);
+        assert_eq!(legacy.page_title_font_size_px, 16);
+        assert_eq!(legacy.card_title_font_size_px, 15);
         assert_eq!(legacy.sidebar_font_size_px, 13);
-        assert_eq!(legacy.row_font_size_px, 14);
-        assert_eq!(legacy.badge_font_size_px, 12);
+        assert_eq!(legacy.row_font_size_px, 13);
+        assert_eq!(legacy.badge_font_size_px, 11);
+
+        // Uncustomized v6 defaults migrate cleanly to scientific v7 defaults.
+        let mut v6_default: AdvancedCustomization = serde_json::from_str(
+            r#"{"layoutSchemaVersion":6,"pageTitleFontSizePx":17,"cardTitleFontSizePx":16,"sidebarFontSizePx":13,"rowFontSizePx":14,"badgeFontSizePx":12}"#,
+        )
+        .unwrap();
+        v6_default.normalize();
+        assert_eq!(v6_default.layout_schema_version, 7);
+        assert_eq!(v6_default.page_title_font_size_px, 16);
+        assert_eq!(v6_default.card_title_font_size_px, 15);
+        assert_eq!(v6_default.sidebar_font_size_px, 13);
+        assert_eq!(v6_default.row_font_size_px, 13);
+        assert_eq!(v6_default.badge_font_size_px, 11);
+
+        // Any user-customized v6 font size tuple is preserved intact.
+        let mut v6_custom: AdvancedCustomization = serde_json::from_str(
+            r#"{"layoutSchemaVersion":6,"pageTitleFontSizePx":17,"cardTitleFontSizePx":16,"sidebarFontSizePx":13,"rowFontSizePx":16,"badgeFontSizePx":12}"#,
+        )
+        .unwrap();
+        v6_custom.normalize();
+        assert_eq!(v6_custom.layout_schema_version, 7);
+        assert_eq!(v6_custom.page_title_font_size_px, 17);
+        assert_eq!(v6_custom.row_font_size_px, 16);
 
         let mut extreme = AdvancedCustomization {
             page_title_font_size_px: 0,
@@ -4233,7 +4274,7 @@ mod tests {
             ..Default::default()
         };
         extreme.normalize();
-        assert_eq!(extreme.page_title_font_size_px, 17);
+        assert_eq!(extreme.page_title_font_size_px, 16);
         assert_eq!(extreme.card_title_font_size_px, 22);
         assert_eq!(extreme.sidebar_font_size_px, 11);
         assert_eq!(extreme.row_font_size_px, 16);
