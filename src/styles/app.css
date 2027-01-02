@@ -285,6 +285,12 @@
     line-height: 1.25;
   }
 
+  .sx-sidebar-font {
+    font-size: calc(var(--fs-sidebar-nav, 13px) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-weight: clamp(500, calc(var(--app-font-weight) + 100), 700);
+    line-height: 1.2;
+  }
+
   .sx-log-row-compact {
     font-size: calc(max(10px, calc(var(--fs-row-text, 14px) - 1.5px)) * var(--ui-scale, 1) * var(--font-scale, 1));
   }

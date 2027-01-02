@@ -127,6 +127,17 @@ describe('r161 granular typography, preset card alignment, and v0.9.0 release pa
       }
 
       expect(view.getByTestId('typography-live-preview')).toBeInTheDocument()
+      expect(view.getByTestId('preview-base-font')).toBeInTheDocument()
+      const sidebarPreview = view.getByTestId('preview-sidebar-nav')
+      expect(sidebarPreview.className).toContain('sx-sidebar-font')
+
+      fireEvent.click(view.getByRole('tab', { name: /代理与网络/ }))
+      const pacCard = await view.findByTestId('settings-pac-card')
+      expect(pacCard.textContent).toContain('PPPoE')
+      expect(pacCard.textContent).toContain('Srun')
+
+      fireEvent.click(view.getByRole('tab', { name: /常规与外观/ }))
+      await view.findByTestId('reset-font-sizes-btn')
 
       fireEvent.click(view.getByTestId('reset-font-sizes-btn'))
       await waitFor(() => {
@@ -166,5 +177,27 @@ describe('r161 granular typography, preset card alignment, and v0.9.0 release pa
     expect(tauri.version).toBe('0.9.0')
     expect(cargo).toMatch(/name = "prismline"\r?\nversion = "0\.9\.0"/)
     expect(lock).toMatch(/name = "prismline"\r?\nversion = "0\.9\.0"/)
+
+    const layoutSrc = readFileSync(path.join(repoRoot, 'src/components/Layout.tsx'), 'utf8')
+    expect(layoutSrc).toContain('sx-row-badge font-medium text-[var(--muted)]/80">状态摘要')
+    expect(layoutSrc).not.toContain('text-[10px] font-medium text-[var(--muted)]/80">状态摘要')
+
+    const logsSrc = readFileSync(path.join(repoRoot, 'src/pages/Logs.tsx'), 'utf8')
+    expect(logsSrc).toContain('sx-row-badge min-w-[44px]')
+    expect(logsSrc).toContain('sx-row-badge min-w-[52px]')
+    expect(logsSrc).not.toContain('text-[12.5px]')
+
+    const appCss = readFileSync(path.join(repoRoot, 'src/styles/app.css'), 'utf8')
+    expect(appCss).toContain('.sx-sidebar-font')
+    expect(appCss).toContain('var(--fs-sidebar-nav')
+
+    const sysproxySrc = readFileSync(path.join(repoRoot, 'src-tauri/src/sysproxy.rs'), 'utf8')
+    expect(sysproxySrc).toContain('RasEnumConnectionsW')
+    expect(sysproxySrc).toContain('RasEnumEntriesW')
+    expect(sysproxySrc).toContain('INTERNET_OPTION_PER_CONNECTION_OPTION')
+    expect(sysproxySrc).toContain('GlobalFree')
+    expect(sysproxySrc).toContain('dialup_snapshots')
+    const cargoSrc = readFileSync(path.join(repoRoot, 'src-tauri/Cargo.toml'), 'utf8')
+    expect(cargoSrc).toContain('"Win32_NetworkManagement_Rras"')
   })
 })

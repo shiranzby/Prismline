@@ -338,7 +338,7 @@ const GENERAL_SECTION_DEFS = [
   { id: 'brand_accent', label: '主题强调色与品牌图标', estimatedHeight: 270 },
   { id: 'sidebar_style', label: '侧边栏样式与状态卡', estimatedHeight: 210 },
   { id: 'custom_fonts', label: '本地字体导入与管理', estimatedHeight: 190 },
-  { id: 'font_scale', label: '界面字体与排版', estimatedHeight: 560 },
+  { id: 'font_scale', label: '界面字体与排版', estimatedHeight: 760 },
   { id: 'nav_order', label: '侧边栏导航排序与显隐', estimatedHeight: 450 },
   { id: 'page_module_switches', label: '页面模块显示开关', estimatedHeight: 340 },
   { id: 'proxy_card_layout', label: '代理卡片排版与测速参数', estimatedHeight: 280 },
@@ -2606,14 +2606,18 @@ export function SettingsPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="sx-card-title text-[var(--ink)]">卡片标题 · 代理组与规则</span>
                   <span
-                    className="inline-flex items-center px-2.5 py-1 rounded-md bg-[var(--brand-soft)] text-[var(--brand-text)] border border-[var(--brand-line)] font-medium"
-                    style={{
-                      fontSize: `calc(${sidebarFontSizeDraft}px * var(--ui-scale, 1) * var(--font-scale, 1))`,
-                      lineHeight: 1.2
-                    }}
+                    data-testid="preview-sidebar-nav"
+                    className="sx-sidebar-font inline-flex items-center px-2.5 py-1 rounded-md bg-[var(--brand-soft)] text-[var(--brand-text)] border border-[var(--brand-line)]"
                   >
                     侧边栏导航项
                   </span>
+                </div>
+                <div
+                  data-testid="preview-base-font"
+                  className="text-[var(--ink)] leading-snug"
+                  style={{ fontSize: '1rem', fontWeight: fontWeightDraft }}
+                >
+                  基础正文 · 按钮、输入框与常规说明文字
                 </div>
                 <div
                   className="sx-row-text text-[var(--ink-2)] leading-relaxed"
@@ -3530,6 +3534,9 @@ export function SettingsPage() {
                     { value: 'pac', label: 'PAC 自动脚本' }
                   ]}
                 />
+                <p className="text-xs text-[var(--muted)] mt-2 leading-relaxed">
+                  自动同步局域网（LAN）与 Windows 拨号 / PPPoE 连接（如深澜 Srun、宽带连接等 RAS 连接）；运行期间新拨号会自动检测并同步。
+                </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-[130px_1fr] gap-2.5 items-start">
@@ -4485,58 +4492,7 @@ export function SettingsPage() {
               className="sx-btn bg-[var(--red-solid)] text-white border-transparent hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
               onClick={() => {
                 setResetConfirmOpen(false)
-                if (uiScaleTimerRef.current) {
-                  clearTimeout(uiScaleTimerRef.current)
-                  uiScaleTimerRef.current = null
-                }
-                if (fontScaleTimerRef.current) {
-                  clearTimeout(fontScaleTimerRef.current)
-                  fontScaleTimerRef.current = null
-                }
-                if (pageTitleFontSizeTimerRef.current) {
-                  clearTimeout(pageTitleFontSizeTimerRef.current)
-                  pageTitleFontSizeTimerRef.current = null
-                }
-                if (cardTitleFontSizeTimerRef.current) {
-                  clearTimeout(cardTitleFontSizeTimerRef.current)
-                  cardTitleFontSizeTimerRef.current = null
-                }
-                if (sidebarFontSizeTimerRef.current) {
-                  clearTimeout(sidebarFontSizeTimerRef.current)
-                  sidebarFontSizeTimerRef.current = null
-                }
-                if (rowFontSizeTimerRef.current) {
-                  clearTimeout(rowFontSizeTimerRef.current)
-                  rowFontSizeTimerRef.current = null
-                }
-                if (badgeFontSizeTimerRef.current) {
-                  clearTimeout(badgeFontSizeTimerRef.current)
-                  badgeFontSizeTimerRef.current = null
-                }
-                if (sidebarWidthTimerRef.current) {
-                  clearTimeout(sidebarWidthTimerRef.current)
-                  sidebarWidthTimerRef.current = null
-                }
-                if (wpOpacityTimerRef.current) {
-                  clearTimeout(wpOpacityTimerRef.current)
-                  wpOpacityTimerRef.current = null
-                }
-                if (wpBlurTimerRef.current) {
-                  clearTimeout(wpBlurTimerRef.current)
-                  wpBlurTimerRef.current = null
-                }
-                if (cardOpacityTimerRef.current) {
-                  clearTimeout(cardOpacityTimerRef.current)
-                  cardOpacityTimerRef.current = null
-                }
-                if (cardBlurTimerRef.current) {
-                  clearTimeout(cardBlurTimerRef.current)
-                  cardBlurTimerRef.current = null
-                }
-                if (shellOpacityTimerRef.current) {
-                  clearTimeout(shellOpacityTimerRef.current)
-                  shellOpacityTimerRef.current = null
-                }
+                clearAppearanceTimers()
                 void patchSettings({ advanced: structuredClone(DEFAULT_ADVANCED_CUSTOMIZATION) })
                   .then(() => notify('ok', '已恢复界面与高级默认参数'))
                   .catch(() => undefined)

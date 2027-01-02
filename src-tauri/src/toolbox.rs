@@ -1166,6 +1166,7 @@ pub fn execute_safe_repair(base: &Path, action_id: &str) -> Result<RepairSnapsho
                     key.set_value("ProxyEnable", &0u32)
                         .map_err(|e| format!("重置 ProxyEnable 失败: {}", e))?;
                     delete_reg_value_if_exists(&key, "AutoConfigURL", "Internet Settings")?;
+                    crate::sysproxy::clear_all_dialup_proxies_windows();
                     notify_wininet_settings_changed();
                 }
                 let _ = std::fs::remove_file(base.join("system-proxy-lease.json"));

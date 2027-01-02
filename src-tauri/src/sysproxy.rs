@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -9,6 +10,38 @@ use crate::storage::{atomic_write_str, read_json_or_default};
 use crate::toolbox::{notify_wininet_settings_changed, parse_windows_proxy_server_loopback_http};
 
 pub const SYSTEM_PROXY_LEASE_FILE: &str = "system-proxy-lease.json";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DialupProxySnapshot {
+    pub prev_enable: u32,
+    #[serde(default)]
+    pub prev_server: Option<String>,
+    #[serde(default)]
+    pub prev_override: Option<String>,
+    #[serde(default)]
+    pub prev_auto_config_url: Option<String>,
+}
+
+impl DialupProxySnapshot {
+    fn from_state(state: &RegistryProxyState) -> Self {
+        Self {
+            prev_enable: state.enable,
+            prev_server: state.server.clone(),
+            prev_override: state.proxy_override.clone(),
+            prev_auto_config_url: state.auto_config_url.clone(),
+        }
+    }
+
+    fn to_registry_state(&self) -> RegistryProxyState {
+        RegistryProxyState {
+            enable: self.prev_enable,
+            server: self.prev_server.clone(),
+            proxy_override: self.prev_override.clone(),
+            auto_config_url: self.prev_auto_config_url.clone(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +56,8 @@ pub struct SystemProxyLease {
     pub prev_override: Option<String>,
     #[serde(default)]
     pub prev_auto_config_url: Option<String>,
+    #[serde(default)]
+    pub dialup_snapshots: BTreeMap<String, DialupProxySnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +79,363 @@ pub trait ProxyRegistryOps {
     fn read(&self) -> Result<RegistryProxyState, String>;
     fn write(&self, state: &RegistryProxyState) -> Result<(), String>;
     fn notify(&self);
+    fn list_dialup_connections(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn read_connection(&self, _name: &str) -> Result<RegistryProxyState, String> {
+        Ok(RegistryProxyState::default())
+    }
+    fn write_connection(&self, _name: &str, _state: &RegistryProxyState) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Filters empty entries and WinINet pseudo-entries, then deduplicates case-insensitively while preserving order.
+pub fn dedup_connection_names(lists: &[Vec<String>]) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for list in lists {
+        for raw in list {
+            let clean = raw.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            let lower = clean.to_lowercase();
+            if lower == "defaultconnectionsettings" || lower == "savedlegacysettings" {
+                continue;
+            }
+            if seen.insert(lower) {
+                out.push(clean.to_string());
+            }
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(target_os = "windows")]
+fn wide_buf_to_string(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end]).trim().to_string()
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn pwstr_to_string_and_free(p: windows::core::PWSTR) -> Option<String> {
+    use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
+    if p.0.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    while len < 32768 && unsafe { *p.0.add(len) } != 0 {
+        len += 1;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(p.0, len) };
+    let val = String::from_utf16_lossy(slice).trim().to_string();
+    let _ = unsafe { GlobalFree(Some(HGLOBAL(p.0 as *mut core::ffi::c_void))) };
+    if val.is_empty() {
+        None
+    } else {
+        Some(val)
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn enumerate_active_ras_connections() -> Vec<String> {
+    use windows::Win32::NetworkManagement::Rras::{
+        RasEnumConnectionsW, ERROR_BUFFER_TOO_SMALL, RASCONNW,
+    };
+    let elem_size = std::mem::size_of::<RASCONNW>();
+    let mut buf: Vec<RASCONNW> = vec![RASCONNW::default(); 16];
+    buf[0].dwSize = elem_size as u32;
+    let mut cb = (buf.len() * elem_size) as u32;
+    let mut count: u32 = 0;
+
+    let mut rc = unsafe { RasEnumConnectionsW(Some(buf.as_mut_ptr()), &mut cb, &mut count) };
+    if rc == ERROR_BUFFER_TOO_SMALL && cb > 0 {
+        let needed = (cb as usize).div_ceil(elem_size).clamp(1, 4096);
+        buf = vec![RASCONNW::default(); needed];
+        buf[0].dwSize = elem_size as u32;
+        cb = (buf.len() * elem_size) as u32;
+        count = 0;
+        rc = unsafe { RasEnumConnectionsW(Some(buf.as_mut_ptr()), &mut cb, &mut count) };
+    }
+    if rc != 0 {
+        return Vec::new();
+    }
+    let valid = (count as usize).min(buf.len());
+    let raw: Vec<String> = buf
+        .iter()
+        .take(valid)
+        .map(|entry| wide_buf_to_string(&entry.szEntryName))
+        .collect();
+    dedup_connection_names(&[raw])
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn enumerate_active_ras_connections() -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(target_os = "windows")]
+fn enumerate_ras_phonebook_entries() -> Vec<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::NetworkManagement::Rras::{
+        RasEnumEntriesW, ERROR_BUFFER_TOO_SMALL, RASENTRYNAMEW,
+    };
+    let elem_size = std::mem::size_of::<RASENTRYNAMEW>();
+    let mut buf: Vec<RASENTRYNAMEW> = vec![RASENTRYNAMEW::default(); 16];
+    buf[0].dwSize = elem_size as u32;
+    let mut cb = (buf.len() * elem_size) as u32;
+    let mut count: u32 = 0;
+
+    let mut rc = unsafe {
+        RasEnumEntriesW(
+            PCWSTR::null(),
+            PCWSTR::null(),
+            Some(buf.as_mut_ptr()),
+            &mut cb,
+            &mut count,
+        )
+    };
+    if rc == ERROR_BUFFER_TOO_SMALL && cb > 0 {
+        let needed = (cb as usize).div_ceil(elem_size).clamp(1, 4096);
+        buf = vec![RASENTRYNAMEW::default(); needed];
+        buf[0].dwSize = elem_size as u32;
+        cb = (buf.len() * elem_size) as u32;
+        count = 0;
+        rc = unsafe {
+            RasEnumEntriesW(
+                PCWSTR::null(),
+                PCWSTR::null(),
+                Some(buf.as_mut_ptr()),
+                &mut cb,
+                &mut count,
+            )
+        };
+    }
+    if rc != 0 {
+        return Vec::new();
+    }
+    let valid = (count as usize).min(buf.len());
+    let raw: Vec<String> = buf
+        .iter()
+        .take(valid)
+        .map(|entry| wide_buf_to_string(&entry.szEntryName))
+        .collect();
+    dedup_connection_names(&[raw])
+}
+
+#[cfg(target_os = "windows")]
+fn enumerate_wininet_connection_registry_names() -> Vec<String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(key) =
+        hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections")
+    else {
+        return Vec::new();
+    };
+    let names: Vec<String> = key
+        .enum_values()
+        .filter_map(|res| res.ok().map(|(name, _)| name))
+        .collect();
+    dedup_connection_names(&[names])
+}
+
+#[cfg(target_os = "windows")]
+fn list_all_dialup_connections_windows() -> Vec<String> {
+    dedup_connection_names(&[
+        enumerate_active_ras_connections(),
+        enumerate_ras_phonebook_entries(),
+        enumerate_wininet_connection_registry_names(),
+    ])
+}
+
+#[cfg(target_os = "windows")]
+fn query_wininet_per_connection(conn: Option<&str>) -> Result<RegistryProxyState, String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Networking::WinInet::{
+        InternetQueryOptionW, INTERNET_OPTION_PER_CONNECTION_OPTION,
+        INTERNET_PER_CONN_AUTOCONFIG_URL, INTERNET_PER_CONN_FLAGS, INTERNET_PER_CONN_OPTIONW,
+        INTERNET_PER_CONN_OPTION_LISTW, INTERNET_PER_CONN_PROXY_BYPASS,
+        INTERNET_PER_CONN_PROXY_SERVER, PROXY_TYPE_AUTO_PROXY_URL, PROXY_TYPE_PROXY,
+    };
+
+    let mut conn_w = conn.map(to_wide_null);
+    let mut options = [
+        INTERNET_PER_CONN_OPTIONW::default(),
+        INTERNET_PER_CONN_OPTIONW::default(),
+        INTERNET_PER_CONN_OPTIONW::default(),
+        INTERNET_PER_CONN_OPTIONW::default(),
+    ];
+    options[0].dwOption = INTERNET_PER_CONN_FLAGS;
+    options[1].dwOption = INTERNET_PER_CONN_PROXY_SERVER;
+    options[2].dwOption = INTERNET_PER_CONN_PROXY_BYPASS;
+    options[3].dwOption = INTERNET_PER_CONN_AUTOCONFIG_URL;
+
+    let mut list = INTERNET_PER_CONN_OPTION_LISTW {
+        dwSize: std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
+        pszConnection: match conn_w.as_mut() {
+            Some(buf) => PWSTR(buf.as_mut_ptr()),
+            None => PWSTR::null(),
+        },
+        dwOptionCount: options.len() as u32,
+        dwOptionError: 0,
+        pOptions: options.as_mut_ptr(),
+    };
+    let mut list_size = list.dwSize;
+
+    let res = unsafe {
+        InternetQueryOptionW(
+            None,
+            INTERNET_OPTION_PER_CONNECTION_OPTION,
+            Some(&mut list as *mut _ as *mut core::ffi::c_void),
+            &mut list_size,
+        )
+    };
+
+    // Always consume & GlobalFree any PWSTR buffers returned by WinINet even on partial failure.
+    let flags = unsafe { options[0].Value.dwValue };
+    let server = unsafe { pwstr_to_string_and_free(options[1].Value.pszValue) };
+    let proxy_override = unsafe { pwstr_to_string_and_free(options[2].Value.pszValue) };
+    let raw_pac = unsafe { pwstr_to_string_and_free(options[3].Value.pszValue) };
+
+    if let Err(e) = res {
+        return Err(format!(
+            "查询 WinINet 连接代理失败 ({}): {}",
+            conn.unwrap_or("LAN"),
+            e
+        ));
+    }
+
+    let enable = if (flags & PROXY_TYPE_PROXY) != 0 { 1 } else { 0 };
+    let auto_config_url = if (flags & PROXY_TYPE_AUTO_PROXY_URL) != 0 {
+        raw_pac
+    } else {
+        None
+    };
+
+    Ok(RegistryProxyState {
+        enable,
+        server,
+        proxy_override,
+        auto_config_url,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn apply_wininet_per_connection(
+    conn: Option<&str>,
+    state: &RegistryProxyState,
+) -> Result<(), String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Networking::WinInet::{
+        InternetSetOptionW, INTERNET_OPTION_PER_CONNECTION_OPTION,
+        INTERNET_PER_CONN_AUTOCONFIG_URL, INTERNET_PER_CONN_FLAGS, INTERNET_PER_CONN_OPTIONW,
+        INTERNET_PER_CONN_OPTION_LISTW, INTERNET_PER_CONN_PROXY_BYPASS,
+        INTERNET_PER_CONN_PROXY_SERVER, PROXY_TYPE_AUTO_PROXY_URL, PROXY_TYPE_DIRECT,
+        PROXY_TYPE_PROXY,
+    };
+
+    let server_clean = state
+        .server
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let bypass_clean = state
+        .proxy_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let pac_clean = state
+        .auto_config_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut flags = PROXY_TYPE_DIRECT;
+    if state.enable != 0 && server_clean.is_some() {
+        flags |= PROXY_TYPE_PROXY;
+    }
+    if pac_clean.is_some() {
+        flags |= PROXY_TYPE_AUTO_PROXY_URL;
+    }
+
+    let mut conn_w = conn.map(to_wide_null);
+    let mut server_w = server_clean.map(to_wide_null);
+    let mut bypass_w = bypass_clean.map(to_wide_null);
+    let mut pac_w = pac_clean.map(to_wide_null);
+
+    let mut options = [
+        INTERNET_PER_CONN_OPTIONW::default(),
+        INTERNET_PER_CONN_OPTIONW::default(),
+        INTERNET_PER_CONN_OPTIONW::default(),
+        INTERNET_PER_CONN_OPTIONW::default(),
+    ];
+    options[0].dwOption = INTERNET_PER_CONN_FLAGS;
+    options[0].Value.dwValue = flags;
+
+    options[1].dwOption = INTERNET_PER_CONN_PROXY_SERVER;
+    options[1].Value.pszValue = match server_w.as_mut() {
+        Some(buf) => PWSTR(buf.as_mut_ptr()),
+        None => PWSTR::null(),
+    };
+
+    options[2].dwOption = INTERNET_PER_CONN_PROXY_BYPASS;
+    options[2].Value.pszValue = match bypass_w.as_mut() {
+        Some(buf) => PWSTR(buf.as_mut_ptr()),
+        None => PWSTR::null(),
+    };
+
+    options[3].dwOption = INTERNET_PER_CONN_AUTOCONFIG_URL;
+    options[3].Value.pszValue = match pac_w.as_mut() {
+        Some(buf) => PWSTR(buf.as_mut_ptr()),
+        None => PWSTR::null(),
+    };
+
+    let list = INTERNET_PER_CONN_OPTION_LISTW {
+        dwSize: std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
+        pszConnection: match conn_w.as_mut() {
+            Some(buf) => PWSTR(buf.as_mut_ptr()),
+            None => PWSTR::null(),
+        },
+        dwOptionCount: options.len() as u32,
+        dwOptionError: 0,
+        pOptions: options.as_mut_ptr(),
+    };
+
+    unsafe {
+        InternetSetOptionW(
+            None,
+            INTERNET_OPTION_PER_CONNECTION_OPTION,
+            Some(&list as *const _ as *const core::ffi::c_void),
+            list.dwSize,
+        )
+    }
+    .map_err(|e| {
+        format!(
+            "写入 WinINet 连接代理失败 ({}): {}",
+            conn.unwrap_or("LAN"),
+            e
+        )
+    })
+}
+
+/// Resets proxy settings to direct on all discovered Windows RAS/dial-up connections.
+pub fn clear_all_dialup_proxies_windows() {
+    #[cfg(target_os = "windows")]
+    {
+        let direct = RegistryProxyState::default();
+        for name in list_all_dialup_connections_windows() {
+            if let Err(e) = apply_wininet_per_connection(Some(&name), &direct) {
+                eprintln!("[Prismline][sysproxy] 清理拨号连接代理失败 ({}): {}", name, e);
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -85,6 +477,10 @@ impl ProxyRegistryOps for WindowsProxyRegistryOps {
     fn write(&self, state: &RegistryProxyState) -> Result<(), String> {
         use winreg::enums::HKEY_CURRENT_USER;
         use winreg::RegKey;
+        // Best-effort sync of WinINet's DefaultConnectionSettings binary blob alongside flat keys.
+        if let Err(e) = apply_wininet_per_connection(None, state) {
+            eprintln!("[Prismline][sysproxy] {}", e);
+        }
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let (key, _) = hkcu
             .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
@@ -126,6 +522,24 @@ impl ProxyRegistryOps for WindowsProxyRegistryOps {
 
     fn notify(&self) {
         notify_wininet_settings_changed();
+    }
+
+    fn list_dialup_connections(&self) -> Vec<String> {
+        list_all_dialup_connections_windows()
+    }
+
+    fn read_connection(&self, name: &str) -> Result<RegistryProxyState, String> {
+        match query_wininet_per_connection(Some(name)) {
+            Ok(st) => Ok(st),
+            Err(e) => {
+                eprintln!("[Prismline][sysproxy] {}", e);
+                Ok(RegistryProxyState::default())
+            }
+        }
+    }
+
+    fn write_connection(&self, name: &str, state: &RegistryProxyState) -> Result<(), String> {
+        apply_wininet_per_connection(Some(name), state)
     }
 }
 
@@ -199,8 +613,57 @@ fn lease_owns_live_state(live: &RegistryProxyState, lease: &SystemProxyLease) ->
     }
 }
 
-/// Reconciles Windows System Proxy (`Off`, `Manual`, or `Pac`) using a lease file so SparkleX
-/// never clobbers an external proxy and cleanly restores all 4 WinINet values on disable or exit.
+fn build_dialup_desired_state(
+    target_port: u16,
+    target_pac_url: Option<&str>,
+    snap: &DialupProxySnapshot,
+    live_conn: &RegistryProxyState,
+    default_override: &str,
+) -> RegistryProxyState {
+    if let Some(pac) = target_pac_url {
+        RegistryProxyState {
+            enable: 0,
+            server: snap.prev_server.clone(),
+            proxy_override: snap.prev_override.clone(),
+            auto_config_url: Some(pac.to_string()),
+        }
+    } else {
+        let next_override = snap
+            .prev_override
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| live_conn.proxy_override.clone().filter(|s| !s.trim().is_empty()))
+            .or_else(|| Some(default_override.to_string()));
+        RegistryProxyState {
+            enable: 1,
+            server: Some(format!("127.0.0.1:{}", target_port)),
+            proxy_override: next_override,
+            auto_config_url: None,
+        }
+    }
+}
+
+fn dialup_matches_target(
+    live_conn: &RegistryProxyState,
+    target_port: u16,
+    target_pac_url: Option<&str>,
+) -> bool {
+    if let Some(pac) = target_pac_url {
+        live_conn.enable == 0
+            && live_conn
+                .auto_config_url
+                .as_deref()
+                .is_some_and(|u| u.trim().eq_ignore_ascii_case(pac.trim()))
+    } else {
+        live_conn.enable != 0
+            && live_points_to_port(live_conn, target_port)
+            && live_conn.auto_config_url.is_none()
+    }
+}
+
+/// Reconciles Windows System Proxy (`Off`, `Manual`, or `Pac`) across both LAN and
+/// discovered RAS/PPPoE dial-up connections using a lease file so Prismline never
+/// clobbers an external proxy and cleanly restores original settings on disable or exit.
 pub fn reconcile_system_proxy_target_with_ops(
     base: &Path,
     target: SystemProxyTarget,
@@ -213,14 +676,40 @@ pub fn reconcile_system_proxy_target_with_ops(
         let Some(lease) = existing else {
             return Ok(());
         };
+        let mut any_changed = false;
         let live = ops.read()?;
         if lease_owns_live_state(&live, &lease) {
             ops.write(&RegistryProxyState {
                 enable: lease.prev_enable,
-                server: lease.prev_server,
-                proxy_override: lease.prev_override,
-                auto_config_url: lease.prev_auto_config_url,
+                server: lease.prev_server.clone(),
+                proxy_override: lease.prev_override.clone(),
+                auto_config_url: lease.prev_auto_config_url.clone(),
             })?;
+            any_changed = true;
+        }
+        for (conn_name, snap) in &lease.dialup_snapshots {
+            match ops.read_connection(conn_name) {
+                Ok(live_conn) => {
+                    if lease_owns_live_state(&live_conn, &lease) {
+                        if let Err(e) = ops.write_connection(conn_name, &snap.to_registry_state()) {
+                            eprintln!(
+                                "[Prismline][sysproxy] 恢复拨号连接代理失败 ({}): {}",
+                                conn_name, e
+                            );
+                        } else {
+                            any_changed = true;
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[Prismline][sysproxy] 读取拨号连接代理失败 ({}): {}",
+                        conn_name, e
+                    );
+                }
+            }
+        }
+        if any_changed {
             ops.notify();
         }
         remove_lease(base);
@@ -234,7 +723,7 @@ pub fn reconcile_system_proxy_target_with_ops(
                 .proxy_override
                 .clone()
                 .filter(|s| !s.trim().is_empty())
-                .or_else(|| Some(default_override));
+                .or_else(|| Some(default_override.clone()));
             (
                 mixed_port,
                 None,
@@ -262,7 +751,11 @@ pub fn reconcile_system_proxy_target_with_ops(
         SystemProxyTarget::Off => unreachable!(),
     };
 
-    let write_with_rollback =
+    let mut any_changed = false;
+    let prev_lease_for_dialup = existing.clone();
+    let mut active_lease: SystemProxyLease;
+
+    let write_lan_with_rollback =
         |prev_lease: Option<&SystemProxyLease>, new_lease: &SystemProxyLease| -> Result<(), String> {
             save_lease(base, new_lease)?;
             if let Err(err) = ops.write(&desired_reg) {
@@ -276,7 +769,6 @@ pub fn reconcile_system_proxy_target_with_ops(
                 }
                 return Err(err);
             }
-            ops.notify();
             Ok(())
         };
 
@@ -284,13 +776,16 @@ pub fn reconcile_system_proxy_target_with_ops(
         None => {
             let lease = SystemProxyLease {
                 leased_port: next_port,
-                leased_pac_url: next_pac_url,
+                leased_pac_url: next_pac_url.clone(),
                 prev_enable: live.enable,
                 prev_server: live.server.clone(),
                 prev_override: live.proxy_override.clone(),
                 prev_auto_config_url: live.auto_config_url.clone(),
+                dialup_snapshots: BTreeMap::new(),
             };
-            write_with_rollback(None, &lease)?;
+            write_lan_with_rollback(None, &lease)?;
+            active_lease = lease;
+            any_changed = true;
         }
         Some(lease) => {
             let owns_live = lease_owns_live_state(&live, &lease);
@@ -300,12 +795,13 @@ pub fn reconcile_system_proxy_target_with_ops(
                 if next_pac_url.is_none() && lease.leased_pac_url.is_some() {
                     updated.leased_port = next_port;
                     updated.leased_pac_url = None;
-                    write_with_rollback(Some(&lease), &updated)?;
+                    write_lan_with_rollback(Some(&lease), &updated)?;
+                    any_changed = true;
                 // Transitioning Manual -> PAC (or updating PAC URL): restore original server/override while leased.
                 } else if next_pac_url.is_some() {
                     let pac_changed = updated.leased_pac_url != next_pac_url;
                     updated.leased_port = 0;
-                    updated.leased_pac_url = next_pac_url;
+                    updated.leased_pac_url = next_pac_url.clone();
                     if pac_changed {
                         let mut reg = desired_reg.clone();
                         reg.server = lease.prev_server.clone();
@@ -315,26 +811,107 @@ pub fn reconcile_system_proxy_target_with_ops(
                             let _ = save_lease(base, &lease);
                             return Err(err);
                         }
-                        ops.notify();
+                        any_changed = true;
                     }
                 } else if updated.leased_port != next_port {
                     updated.leased_port = next_port;
                     updated.leased_pac_url = None;
-                    write_with_rollback(Some(&lease), &updated)?;
+                    write_lan_with_rollback(Some(&lease), &updated)?;
+                    any_changed = true;
                 }
+                active_lease = updated;
             } else {
                 // External tool superseded or cleared the proxy; snapshot live state anew.
                 let fresh_lease = SystemProxyLease {
                     leased_port: next_port,
-                    leased_pac_url: next_pac_url,
+                    leased_pac_url: next_pac_url.clone(),
                     prev_enable: live.enable,
                     prev_server: live.server.clone(),
                     prev_override: live.proxy_override.clone(),
                     prev_auto_config_url: live.auto_config_url.clone(),
+                    dialup_snapshots: lease.dialup_snapshots.clone(),
                 };
-                write_with_rollback(Some(&lease), &fresh_lease)?;
+                write_lan_with_rollback(Some(&lease), &fresh_lease)?;
+                active_lease = fresh_lease;
+                any_changed = true;
             }
         }
+    }
+
+    // Reconcile every discovered RAS / PPPoE / WinINet dial-up connection alongside LAN.
+    let dialup_names = ops.list_dialup_connections();
+    for conn_name in dialup_names {
+        let live_conn = match ops.read_connection(&conn_name) {
+            Ok(st) => st,
+            Err(e) => {
+                eprintln!(
+                    "[Prismline][sysproxy] 读取拨号连接代理失败 ({}): {}",
+                    conn_name, e
+                );
+                continue;
+            }
+        };
+
+        if let Some(snap) = active_lease.dialup_snapshots.get(&conn_name).cloned() {
+            if dialup_matches_target(&live_conn, next_port, next_pac_url.as_deref()) {
+                continue;
+            }
+            let owned_by_prev = prev_lease_for_dialup
+                .as_ref()
+                .is_some_and(|prev| lease_owns_live_state(&live_conn, prev));
+            let reset_to_direct = live_conn.enable == 0 && live_conn.auto_config_url.is_none();
+            if owned_by_prev || reset_to_direct {
+                let desired_conn = build_dialup_desired_state(
+                    next_port,
+                    next_pac_url.as_deref(),
+                    &snap,
+                    &live_conn,
+                    &default_override,
+                );
+                if let Err(e) = ops.write_connection(&conn_name, &desired_conn) {
+                    eprintln!(
+                        "[Prismline][sysproxy] 同步拨号连接代理失败 ({}): {}",
+                        conn_name, e
+                    );
+                } else {
+                    any_changed = true;
+                }
+            }
+        } else {
+            let snap = DialupProxySnapshot::from_state(&live_conn);
+            let desired_conn = build_dialup_desired_state(
+                next_port,
+                next_pac_url.as_deref(),
+                &snap,
+                &live_conn,
+                &default_override,
+            );
+            active_lease
+                .dialup_snapshots
+                .insert(conn_name.clone(), snap);
+            if let Err(e) = save_lease(base, &active_lease) {
+                active_lease.dialup_snapshots.remove(&conn_name);
+                eprintln!(
+                    "[Prismline][sysproxy] 保存拨号连接代理快照失败 ({}): {}",
+                    conn_name, e
+                );
+                continue;
+            }
+            if let Err(e) = ops.write_connection(&conn_name, &desired_conn) {
+                active_lease.dialup_snapshots.remove(&conn_name);
+                let _ = save_lease(base, &active_lease);
+                eprintln!(
+                    "[Prismline][sysproxy] 写入拨号连接代理失败 ({}): {}",
+                    conn_name, e
+                );
+            } else {
+                any_changed = true;
+            }
+        }
+    }
+
+    if any_changed {
+        ops.notify();
     }
     Ok(())
 }
@@ -430,6 +1007,212 @@ mod tests {
         fn notify(&self) {
             *self.notifies.borrow_mut() += 1;
         }
+    }
+
+    struct MultiConnMockRegistry {
+        lan: RefCell<RegistryProxyState>,
+        conns: RefCell<BTreeMap<String, RegistryProxyState>>,
+        writes: RefCell<usize>,
+        notifies: RefCell<usize>,
+    }
+
+    impl MultiConnMockRegistry {
+        fn new(
+            lan: RegistryProxyState,
+            conns: impl IntoIterator<Item = (&'static str, RegistryProxyState)>,
+        ) -> Self {
+            let map = conns
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            Self {
+                lan: RefCell::new(lan),
+                conns: RefCell::new(map),
+                writes: RefCell::new(0),
+                notifies: RefCell::new(0),
+            }
+        }
+    }
+
+    impl ProxyRegistryOps for MultiConnMockRegistry {
+        fn read(&self) -> Result<RegistryProxyState, String> {
+            Ok(self.lan.borrow().clone())
+        }
+        fn write(&self, state: &RegistryProxyState) -> Result<(), String> {
+            *self.lan.borrow_mut() = state.clone();
+            *self.writes.borrow_mut() += 1;
+            Ok(())
+        }
+        fn notify(&self) {
+            *self.notifies.borrow_mut() += 1;
+        }
+        fn list_dialup_connections(&self) -> Vec<String> {
+            self.conns.borrow().keys().cloned().collect()
+        }
+        fn read_connection(&self, name: &str) -> Result<RegistryProxyState, String> {
+            self.conns
+                .borrow()
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("missing conn {name}"))
+        }
+        fn write_connection(&self, name: &str, state: &RegistryProxyState) -> Result<(), String> {
+            self.conns
+                .borrow_mut()
+                .insert(name.to_string(), state.clone());
+            *self.writes.borrow_mut() += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn dedup_connection_names_filters_pseudo_entries_and_case_dups() {
+        let out = dedup_connection_names(&[
+            vec![
+                "DefaultConnectionSettings".into(),
+                "  SrunPPPoE  ".into(),
+                "".into(),
+                "SavedLegacySettings".into(),
+            ],
+            vec![
+                "srunpppoe".into(),
+                "宽带连接".into(),
+                "SAVEDLEGACYSETTINGS".into(),
+                "defaultconnectionsettings".into(),
+            ],
+        ]);
+        assert_eq!(out, vec!["SrunPPPoE", "宽带连接"]);
+    }
+
+    #[test]
+    fn dialup_connections_sync_late_join_transition_and_restore_without_clobbering_takeover() {
+        let dir = std::env::temp_dir().join(format!("prismline-sysproxy-ras-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let reg = MultiConnMockRegistry::new(
+            RegistryProxyState {
+                enable: 0,
+                server: None,
+                proxy_override: None,
+                auto_config_url: None,
+            },
+            [
+                (
+                    "SrunPPPoE",
+                    RegistryProxyState {
+                        enable: 1,
+                        server: Some("127.0.0.1:8888".into()),
+                        proxy_override: Some("*.edu.cn".into()),
+                        auto_config_url: None,
+                    },
+                ),
+                ("宽带连接", RegistryProxyState::default()),
+            ],
+        );
+
+        // 1. Enable Manual :17890 -> LAN + both dial-up connections updated.
+        reconcile_system_proxy_target_with_ops(
+            &dir,
+            SystemProxyTarget::Manual { mixed_port: 17890 },
+            &reg,
+        )
+        .unwrap();
+        assert_eq!(reg.lan.borrow().server.as_deref(), Some("127.0.0.1:17890"));
+        assert_eq!(
+            reg.conns.borrow()["SrunPPPoE"].server.as_deref(),
+            Some("127.0.0.1:17890")
+        );
+        assert_eq!(
+            reg.conns.borrow()["SrunPPPoE"].proxy_override.as_deref(),
+            Some("*.edu.cn")
+        );
+        assert_eq!(
+            reg.conns.borrow()["宽带连接"].server.as_deref(),
+            Some("127.0.0.1:17890")
+        );
+        assert_eq!(reg.conns.borrow()["宽带连接"].enable, 1);
+
+        // 2. Late dial-up appears while already running -> automatically snapshotted & synced.
+        reg.conns
+            .borrow_mut()
+            .insert("CampusDialup".into(), RegistryProxyState::default());
+        reconcile_system_proxy_target_with_ops(
+            &dir,
+            SystemProxyTarget::Manual { mixed_port: 17890 },
+            &reg,
+        )
+        .unwrap();
+        assert_eq!(
+            reg.conns.borrow()["CampusDialup"].server.as_deref(),
+            Some("127.0.0.1:17890")
+        );
+
+        // 3. Port change updates LAN and every leased dial-up connection.
+        reconcile_system_proxy_target_with_ops(
+            &dir,
+            SystemProxyTarget::Manual { mixed_port: 17895 },
+            &reg,
+        )
+        .unwrap();
+        assert_eq!(reg.lan.borrow().server.as_deref(), Some("127.0.0.1:17895"));
+        assert_eq!(
+            reg.conns.borrow()["SrunPPPoE"].server.as_deref(),
+            Some("127.0.0.1:17895")
+        );
+        assert_eq!(
+            reg.conns.borrow()["CampusDialup"].server.as_deref(),
+            Some("127.0.0.1:17895")
+        );
+
+        // 4. Manual -> PAC restores each connection's own prior server/override and sets PAC URL.
+        reconcile_system_proxy_target_with_ops(
+            &dir,
+            SystemProxyTarget::Pac {
+                pac_url: "http://127.0.0.1:17899/proxy.pac".into(),
+            },
+            &reg,
+        )
+        .unwrap();
+        assert_eq!(
+            reg.conns.borrow()["SrunPPPoE"].auto_config_url.as_deref(),
+            Some("http://127.0.0.1:17899/proxy.pac")
+        );
+        assert_eq!(
+            reg.conns.borrow()["SrunPPPoE"].server.as_deref(),
+            Some("127.0.0.1:8888")
+        );
+        assert_eq!(reg.conns.borrow()["宽带连接"].enable, 0);
+        assert_eq!(
+            reg.conns.borrow()["宽带连接"].auto_config_url.as_deref(),
+            Some("http://127.0.0.1:17899/proxy.pac")
+        );
+
+        // 5. External tool takes over 宽带连接; Off must NOT clobber it, while restoring LAN/SrunPPPoE/CampusDialup.
+        reg.conns.borrow_mut().insert(
+            "宽带连接".into(),
+            RegistryProxyState {
+                enable: 1,
+                server: Some("127.0.0.1:7890".into()),
+                proxy_override: None,
+                auto_config_url: None,
+            },
+        );
+        reconcile_system_proxy_target_with_ops(&dir, SystemProxyTarget::Off, &reg).unwrap();
+        assert_eq!(reg.lan.borrow().enable, 0);
+        assert_eq!(
+            reg.conns.borrow()["SrunPPPoE"].server.as_deref(),
+            Some("127.0.0.1:8888")
+        );
+        assert_eq!(reg.conns.borrow()["SrunPPPoE"].enable, 1);
+        assert!(reg.conns.borrow()["SrunPPPoE"].auto_config_url.is_none());
+        assert_eq!(reg.conns.borrow()["CampusDialup"].enable, 0);
+        assert!(reg.conns.borrow()["CampusDialup"].auto_config_url.is_none());
+        // External takeover preserved!
+        assert_eq!(
+            reg.conns.borrow()["宽带连接"].server.as_deref(),
+            Some("127.0.0.1:7890")
+        );
+        assert!(!lease_path(&dir).is_file());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

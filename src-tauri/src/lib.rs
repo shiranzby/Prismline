@@ -574,6 +574,7 @@ pub fn run() {
             let base_for_conn = base_for_setup.clone();
             tauri::async_runtime::spawn(async move {
                 let mut was_running = false;
+                let mut last_active_ras: Vec<String> = Vec::new();
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                     let state = app_handle_for_conn.state::<AppState>();
@@ -607,6 +608,71 @@ pub fn run() {
                         was_running = running;
                         (settings, running)
                     };
+                    if running && settings.effective_system_proxy_mode() != "off" {
+                        let active_ras_raw =
+                            tokio::task::spawn_blocking(sysproxy::enumerate_active_ras_connections)
+                                .await
+                                .unwrap_or_default();
+                        let mut active_ras_norm: Vec<String> = active_ras_raw
+                            .iter()
+                            .map(|s| s.to_lowercase())
+                            .collect();
+                        active_ras_norm.sort();
+                        active_ras_norm.dedup();
+                        let added_names: Vec<String> = active_ras_raw
+                            .iter()
+                            .filter(|name| !last_active_ras.contains(&name.to_lowercase()))
+                            .cloned()
+                            .collect();
+                        if !added_names.is_empty() {
+                            if let Ok(_tx) = state.tx_lock.try_lock() {
+                                let latest_settings = storage::load_settings(&base_for_conn);
+                                let still_running =
+                                    state.mihomo.status(&base_for_conn, &latest_settings).running;
+                                if still_running
+                                    && latest_settings.effective_system_proxy_mode() != "off"
+                                {
+                                    let base_sync = base_for_conn.clone();
+                                    let settings_sync = latest_settings.clone();
+                                    let sync_res = tokio::task::spawn_blocking(move || {
+                                        sysproxy::reconcile_system_proxy_if_live_app_dir(
+                                            &base_sync,
+                                            &settings_sync,
+                                            true,
+                                        )
+                                    })
+                                    .await;
+                                    match sync_res {
+                                        Ok(Ok(())) => {
+                                            state.mihomo.push_log(format!(
+                                                "[Prismline] 检测到新拨号连接（{}），已自动同步系统代理",
+                                                added_names.join("、")
+                                            ));
+                                        }
+                                        Ok(Err(e)) => {
+                                            state.mihomo.push_log(format!(
+                                                "[Prismline] 自动同步拨号连接系统代理失败: {}",
+                                                e
+                                            ));
+                                        }
+                                        Err(e) => {
+                                            state.mihomo.push_log(format!(
+                                                "[Prismline] 自动同步拨号连接任务异常: {}",
+                                                e
+                                            ));
+                                        }
+                                    }
+                                    last_active_ras = active_ras_norm;
+                                } else {
+                                    last_active_ras.clear();
+                                }
+                            }
+                        } else {
+                            last_active_ras = active_ras_norm;
+                        }
+                    } else if !last_active_ras.is_empty() {
+                        last_active_ras.clear();
+                    }
                     if running {
                         if let Ok(_guard) = state.conn_poll_lock.try_lock() {
                             let _ = commands::poll_and_reconcile_core_connections_unlocked(
