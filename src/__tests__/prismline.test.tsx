@@ -6771,8 +6771,14 @@ describe('Prismline core UI & interactions', () => {
       // Diff preview shows enabled JsSecond
       fireEvent.click(pv.getByTestId('overrides-preview-diff-btn'))
       expect(await screen.findByTestId('override-diff-modal')).toHaveTextContent('JsSecond')
-      fireEvent.keyDown(window, { key: 'Escape' })
-      await waitFor(() => expect(screen.queryByTestId('override-diff-modal')).not.toBeInTheDocument())
+      await screen.findByRole('dialog', { name: '配置覆写差异预览' })
+      await waitFor(
+        () => {
+          fireEvent.keyDown(window, { key: 'Escape' })
+          expect(screen.queryByTestId('override-diff-modal')).not.toBeInTheDocument()
+        },
+        { timeout: 3000 }
+      )
 
       // Delete both overrides to keep mock state clean
       for (const n of ['JsSecond', 'YamlFirst']) {

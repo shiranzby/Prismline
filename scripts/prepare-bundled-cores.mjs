@@ -102,7 +102,14 @@ function runChecked(cmd, args, opts = {}) {
 function extractZip(zipPath, outDir) {
   mkdirSync(outDir, { recursive: true })
   if (process.platform === 'win32') {
-    runChecked('powershell.exe', [
+    const tarRes = spawnSync('tar.exe', ['-xf', zipPath, '-C', outDir], { stdio: 'inherit' })
+    if (!tarRes.error && tarRes.status === 0) {
+      return
+    }
+    console.warn(
+      `[prepare-cores] tar.exe failed (${tarRes.error?.message ?? `exit ${tarRes.status}`}), falling back to pwsh Expand-Archive`
+    )
+    runChecked('pwsh', [
       '-NoProfile',
       '-NonInteractive',
       '-Command',

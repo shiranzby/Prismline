@@ -152,6 +152,8 @@ describe('r161 granular typography, preset card alignment, and v0.9.0 release pa
     expect(prepareScript).toContain('tailscale.com/version.longStamp=')
     expect(prepareScript).toContain("hostname === 'api.github.com'")
     expect(prepareScript).toContain('SEMVER_TAG_RE')
+    expect(prepareScript).toContain("'tar.exe'")
+    expect(prepareScript).not.toContain("'powershell.exe'")
 
     const releaseYml = readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8')
     expect(releaseYml).toContain('GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}')
