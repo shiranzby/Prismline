@@ -338,7 +338,7 @@ const GENERAL_SECTION_DEFS = [
   { id: 'brand_accent', label: '主题强调色与品牌图标', estimatedHeight: 270 },
   { id: 'sidebar_style', label: '侧边栏样式与状态卡', estimatedHeight: 210 },
   { id: 'custom_fonts', label: '本地字体导入与管理', estimatedHeight: 190 },
-  { id: 'font_scale', label: '界面字体与排版', estimatedHeight: 370 },
+  { id: 'font_scale', label: '界面字体与排版', estimatedHeight: 560 },
   { id: 'nav_order', label: '侧边栏导航排序与显隐', estimatedHeight: 450 },
   { id: 'page_module_switches', label: '页面模块显示开关', estimatedHeight: 340 },
   { id: 'proxy_card_layout', label: '代理卡片排版与测速参数', estimatedHeight: 280 },
@@ -451,6 +451,11 @@ export function SettingsPage() {
   const [fontWeightDraft, setFontWeightDraft] = useState(settings?.font.fontWeight ?? 400)
   const [uiScaleDraft, setUiScaleDraft] = useState(adv.uiScalePct)
   const [fontScaleDraft, setFontScaleDraft] = useState(adv.fontScalePct)
+  const [pageTitleFontSizeDraft, setPageTitleFontSizeDraft] = useState(adv.pageTitleFontSizePx)
+  const [cardTitleFontSizeDraft, setCardTitleFontSizeDraft] = useState(adv.cardTitleFontSizePx)
+  const [sidebarFontSizeDraft, setSidebarFontSizeDraft] = useState(adv.sidebarFontSizePx)
+  const [rowFontSizeDraft, setRowFontSizeDraft] = useState(adv.rowFontSizePx)
+  const [badgeFontSizeDraft, setBadgeFontSizeDraft] = useState(adv.badgeFontSizePx)
   const [sidebarWidthDraft, setSidebarWidthDraft] = useState(adv.sidebarWidth)
   const [wallpaperOpacityDraft, setWallpaperOpacityDraft] = useState(adv.wallpaperOpacityPct)
   const [wallpaperBlurDraft, setWallpaperBlurDraft] = useState(adv.wallpaperBlurPx)
@@ -491,6 +496,11 @@ export function SettingsPage() {
   const fontWeightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const uiScaleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const fontScaleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pageTitleFontSizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cardTitleFontSizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const sidebarFontSizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const rowFontSizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const badgeFontSizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const sidebarWidthTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const wpOpacityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const wpBlurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -511,6 +521,11 @@ export function SettingsPage() {
     fontWeightDraft,
     uiScaleDraft,
     fontScaleDraft,
+    pageTitleFontSizeDraft,
+    cardTitleFontSizeDraft,
+    sidebarFontSizeDraft,
+    rowFontSizeDraft,
+    badgeFontSizeDraft,
     sidebarWidthDraft,
     wallpaperOpacityDraft,
     wallpaperBlurDraft,
@@ -532,6 +547,11 @@ export function SettingsPage() {
     fontWeightDraft,
     uiScaleDraft,
     fontScaleDraft,
+    pageTitleFontSizeDraft,
+    cardTitleFontSizeDraft,
+    sidebarFontSizeDraft,
+    rowFontSizeDraft,
+    badgeFontSizeDraft,
     sidebarWidthDraft,
     wallpaperOpacityDraft,
     wallpaperBlurDraft,
@@ -576,6 +596,11 @@ export function SettingsPage() {
     if (fontWeightTimerRef.current === null) setFontWeightDraft(settings.font.fontWeight)
     if (uiScaleTimerRef.current === null) setUiScaleDraft(adv.uiScalePct)
     if (fontScaleTimerRef.current === null) setFontScaleDraft(adv.fontScalePct)
+    if (pageTitleFontSizeTimerRef.current === null) setPageTitleFontSizeDraft(adv.pageTitleFontSizePx)
+    if (cardTitleFontSizeTimerRef.current === null) setCardTitleFontSizeDraft(adv.cardTitleFontSizePx)
+    if (sidebarFontSizeTimerRef.current === null) setSidebarFontSizeDraft(adv.sidebarFontSizePx)
+    if (rowFontSizeTimerRef.current === null) setRowFontSizeDraft(adv.rowFontSizePx)
+    if (badgeFontSizeTimerRef.current === null) setBadgeFontSizeDraft(adv.badgeFontSizePx)
     if (sidebarWidthTimerRef.current === null) setSidebarWidthDraft(adv.sidebarWidth)
     if (wpOpacityTimerRef.current === null) setWallpaperOpacityDraft(adv.wallpaperOpacityPct)
     if (wpBlurTimerRef.current === null) setWallpaperBlurDraft(adv.wallpaperBlurPx)
@@ -583,7 +608,7 @@ export function SettingsPage() {
     if (cardBlurTimerRef.current === null) setCardBlurDraft(adv.cardBlurPx)
     if (shellOpacityTimerRef.current === null) setShellOpacityDraft(adv.shellOpacityPct)
     if (focusedFieldRef.current !== 'tunMtu') setTunMtuDraft(String(adv.tunMtu))
-  }, [settings, adv.customCss, adv.accentColor, adv.uiScalePct, adv.fontScalePct, adv.sidebarWidth, adv.wallpaperOpacityPct, adv.wallpaperBlurPx, adv.cardOpacityPct, adv.cardBlurPx, adv.shellOpacityPct, adv.tunMtu])
+  }, [settings, adv.customCss, adv.accentColor, adv.uiScalePct, adv.fontScalePct, adv.pageTitleFontSizePx, adv.cardTitleFontSizePx, adv.sidebarFontSizePx, adv.rowFontSizePx, adv.badgeFontSizePx, adv.sidebarWidth, adv.wallpaperOpacityPct, adv.wallpaperBlurPx, adv.cardOpacityPct, adv.cardBlurPx, adv.shellOpacityPct, adv.tunMtu])
 
   useEffect(() => {
     return () => {
@@ -681,6 +706,31 @@ export function SettingsPage() {
         clearTimeout(fontScaleTimerRef.current)
         fontScaleTimerRef.current = null
         advPatch.fontScalePct = d.fontScaleDraft
+      }
+      if (pageTitleFontSizeTimerRef.current) {
+        clearTimeout(pageTitleFontSizeTimerRef.current)
+        pageTitleFontSizeTimerRef.current = null
+        advPatch.pageTitleFontSizePx = d.pageTitleFontSizeDraft
+      }
+      if (cardTitleFontSizeTimerRef.current) {
+        clearTimeout(cardTitleFontSizeTimerRef.current)
+        cardTitleFontSizeTimerRef.current = null
+        advPatch.cardTitleFontSizePx = d.cardTitleFontSizeDraft
+      }
+      if (sidebarFontSizeTimerRef.current) {
+        clearTimeout(sidebarFontSizeTimerRef.current)
+        sidebarFontSizeTimerRef.current = null
+        advPatch.sidebarFontSizePx = d.sidebarFontSizeDraft
+      }
+      if (rowFontSizeTimerRef.current) {
+        clearTimeout(rowFontSizeTimerRef.current)
+        rowFontSizeTimerRef.current = null
+        advPatch.rowFontSizePx = d.rowFontSizeDraft
+      }
+      if (badgeFontSizeTimerRef.current) {
+        clearTimeout(badgeFontSizeTimerRef.current)
+        badgeFontSizeTimerRef.current = null
+        advPatch.badgeFontSizePx = d.badgeFontSizeDraft
       }
       if (sidebarWidthTimerRef.current) {
         clearTimeout(sidebarWidthTimerRef.current)
@@ -1183,7 +1233,12 @@ export function SettingsPage() {
       shellOpacityTimerRef,
       sidebarWidthTimerRef,
       uiScaleTimerRef,
-      fontScaleTimerRef
+      fontScaleTimerRef,
+      pageTitleFontSizeTimerRef,
+      cardTitleFontSizeTimerRef,
+      sidebarFontSizeTimerRef,
+      rowFontSizeTimerRef,
+      badgeFontSizeTimerRef
     ]) {
       if (ref.current) {
         clearTimeout(ref.current)
@@ -1512,6 +1567,84 @@ export function SettingsPage() {
     }
   }
 
+  const handleGranularFontSizeChange = (
+    field:
+      | 'pageTitleFontSizePx'
+      | 'cardTitleFontSizePx'
+      | 'sidebarFontSizePx'
+      | 'rowFontSizePx'
+      | 'badgeFontSizePx',
+    cssVar: string,
+    min: number,
+    max: number,
+    fallback: number,
+    next: number,
+    setDraft: (v: number) => void,
+    timerRef: { current: ReturnType<typeof setTimeout> | null }
+  ) => {
+    const clamped = Math.min(max, Math.max(min, Math.round(next)))
+    setDraft(clamped)
+    if (typeof document !== 'undefined') {
+      document.documentElement.style.setProperty(cssVar, `${clamped}px`)
+    }
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null
+      void patchAdvanced({ [field]: clamped }).catch(() => {
+        if (timerRef.current !== null) return
+        const fb = normalizeAdvancedCustomization(useAppStore.getState().settings?.advanced)[field] ?? fallback
+        setDraft(fb)
+        if (typeof document !== 'undefined') {
+          document.documentElement.style.setProperty(cssVar, `${fb}px`)
+        }
+      })
+    }, 120)
+  }
+
+  const handleResetFontSizes = () => {
+    for (const ref of [
+      fontSizeTimerRef,
+      pageTitleFontSizeTimerRef,
+      cardTitleFontSizeTimerRef,
+      sidebarFontSizeTimerRef,
+      rowFontSizeTimerRef,
+      badgeFontSizeTimerRef
+    ]) {
+      if (ref.current) {
+        clearTimeout(ref.current)
+        ref.current = null
+      }
+    }
+    setFontSizeDraft(14)
+    setPageTitleFontSizeDraft(17)
+    setCardTitleFontSizeDraft(16)
+    setSidebarFontSizeDraft(13)
+    setRowFontSizeDraft(14)
+    setBadgeFontSizeDraft(12)
+    if (typeof document !== 'undefined') {
+      const s = document.documentElement.style
+      s.setProperty('--app-font-size', '14px')
+      s.setProperty('--fs-page-title', '17px')
+      s.setProperty('--fs-card-title', '16px')
+      s.setProperty('--fs-sidebar-nav', '13px')
+      s.setProperty('--fs-row-text', '14px')
+      s.setProperty('--fs-row-badge', '12px')
+    }
+    const currFont = useAppStore.getState().settings?.font ?? settings.font
+    void Promise.all([
+      patchSettings({ font: { ...currFont, fontSize: 14 } }),
+      patchAdvanced({
+        pageTitleFontSizePx: 17,
+        cardTitleFontSizePx: 16,
+        sidebarFontSizePx: 13,
+        rowFontSizePx: 14,
+        badgeFontSizePx: 12
+      })
+    ])
+      .then(() => notify('ok', '已恢复各区域默认字号'))
+      .catch(() => undefined)
+  }
+
   const handleSidebarWidthChange = (next: number) => {
     setSidebarWidthDraft(next)
     if (typeof document !== 'undefined') {
@@ -1739,7 +1872,7 @@ export function SettingsPage() {
                       type="button"
                       data-testid={`workspace-preset-${item.id}`}
                       aria-pressed={isActive}
-                      className={`text-left p-2.5 rounded-lg border transition-all cursor-pointer active:scale-[0.98] ${
+                      className={`flex flex-col items-start justify-start gap-1 text-left p-3 rounded-xl border transition-all cursor-pointer active:scale-[0.98] ${
                         isActive
                           ? 'border-[var(--brand)] ring-1 ring-[var(--brand)]/25 bg-[var(--brand-soft)]/50'
                           : 'border-[var(--line)] bg-[var(--surface-2)] hover:border-[var(--brand)]'
@@ -1761,8 +1894,10 @@ export function SettingsPage() {
                           .catch((e) => notify('err', String(e)))
                       }}
                     >
-                      <div className="sx-row-text font-semibold text-[var(--ink)]">{item.name}</div>
-                      <div className="text-[11px] text-[var(--ink-2)] mt-0.5 leading-snug">
+                      <div className="sx-row-text font-semibold text-[var(--ink)] leading-snug">
+                        {item.name}
+                      </div>
+                      <div className="sx-row-badge font-normal text-[var(--muted)] leading-relaxed">
                         {item.description}
                       </div>
                     </button>
@@ -2249,22 +2384,178 @@ export function SettingsPage() {
                 />
               </div>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-[var(--muted)]">基础字号</span>
-                  <span className="font-mono font-semibold text-[var(--ink)] num">
-                    {fontSizeDraft} px
-                  </span>
+              <div className="space-y-3 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[var(--ink)]">分区域字号自定义</span>
+                  <button
+                    type="button"
+                    data-testid="reset-font-sizes-btn"
+                    className="sx-btn-sm text-xs"
+                    onClick={handleResetFontSizes}
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>恢复默认字号</span>
+                  </button>
                 </div>
-                <RangeSlider
-                  value={fontSizeDraft}
-                  min={12}
-                  max={18}
-                  step={1}
-                  ariaLabel="基础字号"
-                  testId="font-size-slider"
-                  onChange={handleFontSizeChange}
-                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[var(--muted)]">基础正文字号</span>
+                      <span className="font-mono font-semibold text-[var(--ink)] num">
+                        {fontSizeDraft} px
+                      </span>
+                    </div>
+                    <RangeSlider
+                      value={fontSizeDraft}
+                      min={12}
+                      max={18}
+                      step={1}
+                      ariaLabel="基础正文字号"
+                      testId="font-size-slider"
+                      onChange={handleFontSizeChange}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[var(--muted)]">顶栏页面标题</span>
+                      <span className="font-mono font-semibold text-[var(--ink)] num">
+                        {pageTitleFontSizeDraft} px
+                      </span>
+                    </div>
+                    <RangeSlider
+                      value={pageTitleFontSizeDraft}
+                      min={14}
+                      max={24}
+                      step={1}
+                      ariaLabel="顶栏页面标题字号"
+                      testId="page-title-font-size-slider"
+                      onChange={(v) =>
+                        handleGranularFontSizeChange(
+                          'pageTitleFontSizePx',
+                          '--fs-page-title',
+                          14,
+                          24,
+                          17,
+                          v,
+                          setPageTitleFontSizeDraft,
+                          pageTitleFontSizeTimerRef
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[var(--muted)]">卡片标题字号</span>
+                      <span className="font-mono font-semibold text-[var(--ink)] num">
+                        {cardTitleFontSizeDraft} px
+                      </span>
+                    </div>
+                    <RangeSlider
+                      value={cardTitleFontSizeDraft}
+                      min={13}
+                      max={22}
+                      step={1}
+                      ariaLabel="卡片标题字号"
+                      testId="card-title-font-size-slider"
+                      onChange={(v) =>
+                        handleGranularFontSizeChange(
+                          'cardTitleFontSizePx',
+                          '--fs-card-title',
+                          13,
+                          22,
+                          16,
+                          v,
+                          setCardTitleFontSizeDraft,
+                          cardTitleFontSizeTimerRef
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[var(--muted)]">侧边栏导航字号</span>
+                      <span className="font-mono font-semibold text-[var(--ink)] num">
+                        {sidebarFontSizeDraft} px
+                      </span>
+                    </div>
+                    <RangeSlider
+                      value={sidebarFontSizeDraft}
+                      min={11}
+                      max={18}
+                      step={1}
+                      ariaLabel="侧边栏导航字号"
+                      testId="sidebar-font-size-slider"
+                      onChange={(v) =>
+                        handleGranularFontSizeChange(
+                          'sidebarFontSizePx',
+                          '--fs-sidebar-nav',
+                          11,
+                          18,
+                          13,
+                          v,
+                          setSidebarFontSizeDraft,
+                          sidebarFontSizeTimerRef
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[var(--muted)]">列表与单行字号</span>
+                      <span className="font-mono font-semibold text-[var(--ink)] num">
+                        {rowFontSizeDraft} px
+                      </span>
+                    </div>
+                    <RangeSlider
+                      value={rowFontSizeDraft}
+                      min={11}
+                      max={18}
+                      step={1}
+                      ariaLabel="列表与单行字号"
+                      testId="row-font-size-slider"
+                      onChange={(v) =>
+                        handleGranularFontSizeChange(
+                          'rowFontSizePx',
+                          '--fs-row-text',
+                          11,
+                          18,
+                          14,
+                          v,
+                          setRowFontSizeDraft,
+                          rowFontSizeTimerRef
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[var(--muted)]">标签与说明字号</span>
+                      <span className="font-mono font-semibold text-[var(--ink)] num">
+                        {badgeFontSizeDraft} px
+                      </span>
+                    </div>
+                    <RangeSlider
+                      value={badgeFontSizeDraft}
+                      min={10}
+                      max={15}
+                      step={1}
+                      ariaLabel="标签与说明字号"
+                      testId="badge-font-size-slider"
+                      onChange={(v) =>
+                        handleGranularFontSizeChange(
+                          'badgeFontSizePx',
+                          '--fs-row-badge',
+                          10,
+                          15,
+                          12,
+                          v,
+                          setBadgeFontSizeDraft,
+                          badgeFontSizeTimerRef
+                        )
+                      }
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="space-y-2">
@@ -2305,25 +2596,38 @@ export function SettingsPage() {
                 </div>
               </div>
 
-              <div className="sx-card-subtle p-3.5 space-y-1">
-                <div className="text-[11px] text-[var(--muted)]">实时效果预览</div>
-                <div
-                  className="text-[var(--ink)] leading-relaxed"
-                  style={{
-                    fontSize: `calc(${fontSizeDraft}px * var(--ui-scale, 1) * var(--font-scale, 1))`,
-                    fontWeight: fontWeightDraft
-                  }}
-                >
-                  Prismline 代理组 · 应用分流 · 链式代理 · 智能出口检测
+              <div className="sx-card-subtle p-3.5 space-y-2" data-testid="typography-live-preview">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[var(--line)]">
+                  <span className="sx-page-title text-[var(--ink)]">顶栏页面标题</span>
+                  <span className="sx-row-badge font-normal px-2 py-0.5 rounded-full bg-[var(--brand-soft)] text-[var(--brand-text)]">
+                    实时效果预览
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="sx-card-title text-[var(--ink)]">卡片标题 · 代理组与规则</span>
+                  <span
+                    className="inline-flex items-center px-2.5 py-1 rounded-md bg-[var(--brand-soft)] text-[var(--brand-text)] border border-[var(--brand-line)] font-medium"
+                    style={{
+                      fontSize: `calc(${sidebarFontSizeDraft}px * var(--ui-scale, 1) * var(--font-scale, 1))`,
+                      lineHeight: 1.2
+                    }}
+                  >
+                    侧边栏导航项
+                  </span>
                 </div>
                 <div
-                  className="text-[var(--ink-2)] num leading-relaxed"
-                  style={{
-                    fontSize: `calc(${Math.max(12, fontSizeDraft - 1)}px * var(--ui-scale, 1) * var(--font-scale, 1))`,
-                    fontWeight: fontWeightDraft
-                  }}
+                  className="sx-row-text text-[var(--ink-2)] leading-relaxed"
+                  style={{ fontWeight: fontWeightDraft }}
                 >
-                  127.0.0.1:17890 · 延迟 42 ms · ↓ 24.8 MB/s · ↑ 3.2 MB/s
+                  DOMAIN-SUFFIX,openai.com,AI 专用 · 单行规则与日志文本
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="sx-row-badge font-normal text-[var(--muted)] num">
+                    127.0.0.1:17890 · 延迟 42 ms · ↓ 24.8 MB/s · ↑ 3.2 MB/s
+                  </span>
+                  <span className="sx-row-badge font-normal px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--line)] text-[var(--ink-2)]">
+                    辅助徽章
+                  </span>
                 </div>
               </div>
             </div>
@@ -4188,6 +4492,26 @@ export function SettingsPage() {
                 if (fontScaleTimerRef.current) {
                   clearTimeout(fontScaleTimerRef.current)
                   fontScaleTimerRef.current = null
+                }
+                if (pageTitleFontSizeTimerRef.current) {
+                  clearTimeout(pageTitleFontSizeTimerRef.current)
+                  pageTitleFontSizeTimerRef.current = null
+                }
+                if (cardTitleFontSizeTimerRef.current) {
+                  clearTimeout(cardTitleFontSizeTimerRef.current)
+                  cardTitleFontSizeTimerRef.current = null
+                }
+                if (sidebarFontSizeTimerRef.current) {
+                  clearTimeout(sidebarFontSizeTimerRef.current)
+                  sidebarFontSizeTimerRef.current = null
+                }
+                if (rowFontSizeTimerRef.current) {
+                  clearTimeout(rowFontSizeTimerRef.current)
+                  rowFontSizeTimerRef.current = null
+                }
+                if (badgeFontSizeTimerRef.current) {
+                  clearTimeout(badgeFontSizeTimerRef.current)
+                  badgeFontSizeTimerRef.current = null
                 }
                 if (sidebarWidthTimerRef.current) {
                   clearTimeout(sidebarWidthTimerRef.current)

@@ -78,7 +78,7 @@ const STATIC_SEARCH_ENTRIES: GlobalSearchEntry[] = [
     category: 'section',
     group: '设置 · 常规与外观',
     label: '界面字体与排版',
-    keywords: '字体 字号 字重 缩放 清晰度 ClearType 苹方 鸿蒙 雅黑 scale font weight size',
+    keywords: '字体 字号 字重 缩放 清晰度 ClearType 苹方 鸿蒙 雅黑 卡片标题 侧边栏 顶栏 列表 徽章 拆分字号 scale font weight size',
     page: 'settings',
     settingsTab: 'general',
     sectionId: 'font_scale'

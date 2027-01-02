@@ -262,27 +262,39 @@
     transition: background-color 160ms ease, border-color 160ms ease;
   }
 
-  /* Semantic typography scale: readable floor even when base font size is lowered to 12px */
+  /* Semantic typography scale: independently customizable per UI surface */
   .sx-page-title {
-    font-size: calc(max(17px, calc(var(--app-font-size) + 3px)) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-size: calc(var(--fs-page-title, 17px) * var(--ui-scale, 1) * var(--font-scale, 1));
     font-weight: 600;
     line-height: 1.2;
   }
 
   .sx-card-title {
-    font-size: calc(max(15.5px, calc(var(--app-font-size) + 2px)) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-size: calc(var(--fs-card-title, 16px) * var(--ui-scale, 1) * var(--font-scale, 1));
     font-weight: 600;
     line-height: 1.35;
   }
 
   .sx-row-text {
-    font-size: calc(max(13px, calc(var(--app-font-size) * 0.9643)) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-size: calc(var(--fs-row-text, 14px) * var(--ui-scale, 1) * var(--font-scale, 1));
     line-height: 1.45;
   }
 
   .sx-row-badge {
-    font-size: calc(max(11.5px, calc(var(--app-font-size) * 0.82)) * var(--ui-scale, 1) * var(--font-scale, 1));
+    font-size: calc(var(--fs-row-badge, 12px) * var(--ui-scale, 1) * var(--font-scale, 1));
     line-height: 1.25;
+  }
+
+  .sx-log-row-compact {
+    font-size: calc(max(10px, calc(var(--fs-row-text, 14px) - 1.5px)) * var(--ui-scale, 1) * var(--font-scale, 1));
+  }
+
+  .sx-log-row-normal {
+    font-size: calc(var(--fs-row-text, 14px) * var(--ui-scale, 1) * var(--font-scale, 1));
+  }
+
+  .sx-log-row-large {
+    font-size: calc(calc(var(--fs-row-text, 14px) + 1.5px) * var(--ui-scale, 1) * var(--font-scale, 1));
   }
 
   .sx-traffic-tooltip {
@@ -433,7 +445,7 @@
     border: none;
     background: transparent;
     color: var(--ink-2);
-    font-size: 0.9286rem;
+    font-size: calc(var(--fs-sidebar-nav, 13px) * var(--ui-scale, 1) * var(--font-scale, 1));
     font-weight: clamp(500, calc(var(--app-font-weight) + 100), 700);
     line-height: 1;
     cursor: pointer;

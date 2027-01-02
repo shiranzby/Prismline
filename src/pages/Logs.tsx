@@ -959,7 +959,11 @@ export function LogsPage() {
             setAtTop(top < 48)
           }}
           className={`flex-1 min-h-0 overflow-y-auto divide-y divide-[var(--line)]/60 font-mono leading-relaxed ${
-            logFontSize === 'compact' ? 'text-[12px]' : logFontSize === 'large' ? 'text-[15px]' : 'text-[13.5px]'
+            logFontSize === 'compact'
+              ? 'sx-log-row-compact'
+              : logFontSize === 'large'
+                ? 'sx-log-row-large'
+                : 'sx-log-row-normal'
           } ${logWrap ? '' : 'overflow-x-auto whitespace-nowrap'}`}
         >
           {filteredNewestFirst.length === 0 ? (

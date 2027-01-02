@@ -51,6 +51,8 @@ jobs:
 
       - name: Prepare bundled open-source cores
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
           node scripts/prepare-bundled-cores.mjs --arch '${{ matrix.arch }}'

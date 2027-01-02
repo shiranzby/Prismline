@@ -1,6 +1,6 @@
 [package]
 name = "prismline"
-version = "0.8.0"
+version = "0.9.0"
 default-run = "prismline"
 description = "Prismline - Windows Per-App & Chained Mihomo Proxy Manager"
 authors = ["shiranzby"]

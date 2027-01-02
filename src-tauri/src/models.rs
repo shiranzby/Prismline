@@ -549,6 +549,26 @@ fn default_scale_pct() -> u16 {
     100
 }
 
+fn default_page_title_font_size_px() -> u16 {
+    17
+}
+
+fn default_card_title_font_size_px() -> u16 {
+    16
+}
+
+fn default_sidebar_font_size_px() -> u16 {
+    13
+}
+
+fn default_row_font_size_px() -> u16 {
+    14
+}
+
+fn default_badge_font_size_px() -> u16 {
+    12
+}
+
 fn default_telemetry_interval_ms() -> u64 {
     1000
 }
@@ -860,6 +880,16 @@ pub struct AdvancedCustomization {
     pub ui_scale_pct: u16,
     #[serde(default = "default_scale_pct")]
     pub font_scale_pct: u16,
+    #[serde(default = "default_page_title_font_size_px")]
+    pub page_title_font_size_px: u16,
+    #[serde(default = "default_card_title_font_size_px")]
+    pub card_title_font_size_px: u16,
+    #[serde(default = "default_sidebar_font_size_px")]
+    pub sidebar_font_size_px: u16,
+    #[serde(default = "default_row_font_size_px")]
+    pub row_font_size_px: u16,
+    #[serde(default = "default_badge_font_size_px")]
+    pub badge_font_size_px: u16,
     #[serde(default)]
     pub proxy_group_order: Vec<String>,
     #[serde(default)]
@@ -959,6 +989,11 @@ impl Default for AdvancedCustomization {
             custom_css: String::new(),
             ui_scale_pct: default_scale_pct(),
             font_scale_pct: default_scale_pct(),
+            page_title_font_size_px: default_page_title_font_size_px(),
+            card_title_font_size_px: default_card_title_font_size_px(),
+            sidebar_font_size_px: default_sidebar_font_size_px(),
+            row_font_size_px: default_row_font_size_px(),
+            badge_font_size_px: default_badge_font_size_px(),
             proxy_group_order: Vec::new(),
             hidden_proxy_groups: Vec::new(),
             hidden_proxy_nodes: HashMap::new(),
@@ -1095,6 +1130,23 @@ impl AdvancedCustomization {
         let clamp_scale = |v: u16| if v == 0 { 100 } else { v.clamp(85, 135) };
         self.ui_scale_pct = clamp_scale(self.ui_scale_pct);
         self.font_scale_pct = clamp_scale(self.font_scale_pct);
+        let clamp_fs = |v: u16, min: u16, max: u16, def: u16| {
+            if v == 0 {
+                def
+            } else {
+                v.clamp(min, max)
+            }
+        };
+        self.page_title_font_size_px =
+            clamp_fs(self.page_title_font_size_px, 14, 24, default_page_title_font_size_px());
+        self.card_title_font_size_px =
+            clamp_fs(self.card_title_font_size_px, 13, 22, default_card_title_font_size_px());
+        self.sidebar_font_size_px =
+            clamp_fs(self.sidebar_font_size_px, 11, 18, default_sidebar_font_size_px());
+        self.row_font_size_px =
+            clamp_fs(self.row_font_size_px, 11, 18, default_row_font_size_px());
+        self.badge_font_size_px =
+            clamp_fs(self.badge_font_size_px, 10, 15, default_badge_font_size_px());
 
         if self.toolbox_widgets.iter().any(|x| x == "terminal_kernel") {
             let mut migrated = Vec::with_capacity(self.toolbox_widgets.len() + 1);
@@ -4160,5 +4212,31 @@ mod tests {
 
         let ov = OverlayMeshConfig::default();
         assert!(!ov.tailscale_auto_start);
+    }
+
+    #[test]
+    fn granular_font_sizes_default_fallback_and_clamp() {
+        let mut legacy: AdvancedCustomization = serde_json::from_str("{}").unwrap();
+        legacy.normalize();
+        assert_eq!(legacy.page_title_font_size_px, 17);
+        assert_eq!(legacy.card_title_font_size_px, 16);
+        assert_eq!(legacy.sidebar_font_size_px, 13);
+        assert_eq!(legacy.row_font_size_px, 14);
+        assert_eq!(legacy.badge_font_size_px, 12);
+
+        let mut extreme = AdvancedCustomization {
+            page_title_font_size_px: 0,
+            card_title_font_size_px: 99,
+            sidebar_font_size_px: 5,
+            row_font_size_px: 16,
+            badge_font_size_px: 20,
+            ..Default::default()
+        };
+        extreme.normalize();
+        assert_eq!(extreme.page_title_font_size_px, 17);
+        assert_eq!(extreme.card_title_font_size_px, 22);
+        assert_eq!(extreme.sidebar_font_size_px, 11);
+        assert_eq!(extreme.row_font_size_px, 16);
+        assert_eq!(extreme.badge_font_size_px, 15);
     }
 }

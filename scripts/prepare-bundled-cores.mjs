@@ -40,19 +40,24 @@ function parseArgs(argv) {
   return { arch, goArch: arch === 'arm64' ? 'arm64' : 'amd64', skipTailscale }
 }
 
-function headers() {
+const SEMVER_TAG_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
+
+function headers(url) {
   const h = {
-    'User-Agent': 'Prismline-Build-Packager/1.0',
-    Accept: 'application/vnd.github+json'
+    'User-Agent': 'Prismline-Build-Packager/1.0'
   }
-  if (process.env.GITHUB_TOKEN) {
-    h.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`
+  const hostname = new URL(url).hostname.toLowerCase()
+  if (hostname === 'api.github.com') {
+    h.Accept = 'application/vnd.github+json'
+    if (process.env.GITHUB_TOKEN) {
+      h.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`
+    }
   }
   return h
 }
 
 async function fetchJson(url) {
-  const res = await fetch(url, { headers: headers() })
+  const res = await fetch(url, { headers: headers(url) })
   if (!res.ok) {
     throw new Error(`请求失败 HTTP ${res.status}: ${url}`)
   }
@@ -237,15 +242,17 @@ async function resolveTailscaleTag() {
   try {
     const stable = await fetchJson('https://pkgs.tailscale.com/stable/?mode=json')
     const ver = String(stable.Version || '').trim()
-    if (/^\d+\.\d+\.\d+/.test(ver)) {
-      return `v${ver}`
+    if (SEMVER_TAG_RE.test(ver)) {
+      return ver.startsWith('v') ? ver : `v${ver}`
     }
   } catch (err) {
     console.warn(`[prepare-cores] pkgs.tailscale.com lookup failed, falling back to GitHub API: ${err.message}`)
   }
   const latest = await fetchJson('https://api.github.com/repos/tailscale/tailscale/releases/latest')
   const tag = String(latest.tag_name || '').trim()
-  if (!tag) throw new Error('无法解析 Tailscale 最新稳定版本 tag')
+  if (!tag || !SEMVER_TAG_RE.test(tag)) {
+    throw new Error(`无法解析有效的 Tailscale 最新稳定版本 tag: ${tag}`)
+  }
   return tag
 }
 
@@ -262,7 +269,9 @@ async function prepareTailscale(workDir, goArch, manifestEntries) {
     rmSync(repoDir, { recursive: true, force: true })
     const latest = await fetchJson('https://api.github.com/repos/tailscale/tailscale/releases/latest')
     tag = String(latest.tag_name || '').trim()
-    if (!tag) throw new Error('无法克隆 Tailscale 源码仓库')
+    if (!tag || !SEMVER_TAG_RE.test(tag)) {
+      throw new Error(`无法克隆 Tailscale 源码仓库（无效 tag: ${tag}）`)
+    }
     console.log(`[prepare-cores] Retrying clone tailscale/tailscale @ ${tag}`)
     runChecked('git', [
       'clone',
@@ -275,12 +284,18 @@ async function prepareTailscale(workDir, goArch, manifestEntries) {
     ])
   }
 
+  if (!SEMVER_TAG_RE.test(tag)) {
+    throw new Error(`Tailscale tag 格式非法: ${tag}`)
+  }
+  const ver = tag.replace(/^v/, '')
   const goEnv = {
     ...process.env,
     GOOS: 'windows',
     GOARCH: goArch,
-    CGO_ENABLED: '0'
+    CGO_ENABLED: '0',
+    GOTOOLCHAIN: 'auto'
   }
+  const ldflags = `-s -w -X tailscale.com/version.shortStamp=${ver} -X tailscale.com/version.longStamp=${ver}`
   const targets = [
     { pkg: './cmd/tailscale', out: 'tailscale.exe' },
     { pkg: './cmd/tailscaled', out: 'tailscaled.exe' }
@@ -288,7 +303,7 @@ async function prepareTailscale(workDir, goArch, manifestEntries) {
   for (const t of targets) {
     const dst = path.join(sidecarDir, t.out)
     console.log(`[prepare-cores] Building ${t.out} (${goArch}) from tailscale ${tag}`)
-    runChecked('go', ['build', '-trimpath', '-ldflags=-s -w', '-o', dst, t.pkg], {
+    runChecked('go', ['build', '-trimpath', `-ldflags=${ldflags}`, '-o', dst, t.pkg], {
       cwd: repoDir,
       env: goEnv
     })

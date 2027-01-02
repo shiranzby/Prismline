@@ -3029,8 +3029,8 @@ export const api = {
     }
     return {
       app: {
-        currentVersion: '0.8.0',
-        latestVersion: '0.8.0',
+        currentVersion: '0.9.0',
+        latestVersion: '0.9.0',
         publishedAt: new Date().toISOString(),
         releaseUrl: 'https://github.com/shiranzby/Prismline/releases',
         hasUpdate: false,
@@ -3418,9 +3418,9 @@ export const api = {
   async checkAppRelease(useProxy: boolean): Promise<CoreReleaseCheck> {
     if (isTauriEnv()) return tauriInvoke('check_app_release_cmd', { useProxy })
     return {
-      currentVersion: '0.8.0',
-      latestVersion: 'v0.8.0',
-      publishedAt: '2026-12-22T00:00:00Z',
+      currentVersion: '0.9.0',
+      latestVersion: 'v0.9.0',
+      publishedAt: '2027-01-02T00:00:00Z',
       releaseUrl: 'https://github.com/shiranzby/Prismline/releases',
       downloadUrl: null,
       assetName: null,

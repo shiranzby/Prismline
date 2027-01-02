@@ -388,6 +388,11 @@ export interface AdvancedCustomization {
   customCss: string
   uiScalePct: number
   fontScalePct: number
+  pageTitleFontSizePx: number
+  cardTitleFontSizePx: number
+  sidebarFontSizePx: number
+  rowFontSizePx: number
+  badgeFontSizePx: number
   proxyGroupOrder: string[]
   hiddenProxyGroups: string[]
   hiddenProxyNodes: Record<string, string[]>
@@ -545,6 +550,11 @@ export const DEFAULT_ADVANCED_CUSTOMIZATION: AdvancedCustomization = {
   customCss: '',
   uiScalePct: 100,
   fontScalePct: 100,
+  pageTitleFontSizePx: 17,
+  cardTitleFontSizePx: 16,
+  sidebarFontSizePx: 13,
+  rowFontSizePx: 14,
+  badgeFontSizePx: 12,
   proxyGroupOrder: [],
   hiddenProxyGroups: [],
   hiddenProxyNodes: {},
@@ -686,6 +696,11 @@ export function normalizeAdvancedCustomization(
     const n = Number(v)
     if (!Number.isFinite(n) || n <= 0) return 100
     return Math.min(135, Math.max(85, Math.round(n)))
+  }
+  const clampFontSize = (v: unknown, min: number, max: number, fallback: number) => {
+    const n = Number(v)
+    if (!Number.isFinite(n) || n <= 0) return fallback
+    return Math.min(max, Math.max(min, Math.round(n)))
   }
 
   const rawToolboxWidgets = dedupStrings(
@@ -857,6 +872,11 @@ export function normalizeAdvancedCustomization(
     })(),
     uiScalePct: clampScale(merged.uiScalePct),
     fontScalePct: clampScale(merged.fontScalePct),
+    pageTitleFontSizePx: clampFontSize(merged.pageTitleFontSizePx, 14, 24, 17),
+    cardTitleFontSizePx: clampFontSize(merged.cardTitleFontSizePx, 13, 22, 16),
+    sidebarFontSizePx: clampFontSize(merged.sidebarFontSizePx, 11, 18, 13),
+    rowFontSizePx: clampFontSize(merged.rowFontSizePx, 11, 18, 14),
+    badgeFontSizePx: clampFontSize(merged.badgeFontSizePx, 10, 15, 12),
     proxyGroupOrder: dedupStrings(merged.proxyGroupOrder, []),
     hiddenProxyGroups: dedupStrings(merged.hiddenProxyGroups, []),
     hiddenProxyNodes,

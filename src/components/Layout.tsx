@@ -887,7 +887,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 label: FIELD_LABELS[d.id] ?? d.id
               }))
               return (
-                <div className="sx-card-subtle p-2.5 text-[11px] text-[var(--muted)] space-y-1.5 relative group">
+                <div className="sx-card-subtle p-2.5 sx-row-badge text-[var(--muted)] space-y-1.5 relative group">
                   <div className="flex items-center justify-between -mt-0.5 mb-0.5">
                     <span className="text-[10px] font-medium text-[var(--muted)]/80">状态摘要</span>
                     <ModuleCustomizerPopover

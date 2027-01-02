@@ -1,6 +1,12 @@
 # Changelog
 
-All notable changes to **Prismline** are documented here. Pre-1.0 versions (`v0.1.0`–`v0.8.0`) are milestone snapshots organized retroactively from the initial `2026-12-22` public release baseline to document architectural progression clearly.
+All notable changes to **Prismline** are documented here. Pre-1.0 versions (`v0.1.0`–`v0.9.0`) are milestone snapshots organized from the initial `2026-12-22` public release baseline to document architectural progression clearly.
+
+## [0.9.0] - 2027-01-02
+- Bundled open-source cores in both Setup installer and Portable archive (`x64` & `arm64`): automated packaging via `scripts/prepare-bundled-cores.mjs` with `manifest.json` SHA256 verification for **Mihomo**, **EasyTier** (`easytier-core.exe`, `easytier-cli.exe`, `wintun.dll`), and open-source **Tailscale** CLI/Daemon (`tailscale.exe`, `tailscaled.exe` built from official tagged source with `GOTOOLCHAIN=auto` and stamped version ldflags), plus `GITHUB_TOKEN` passthrough in `.github/workflows/release.yml`.
+- Fully granular per-surface typography controls: added 5 independent font size sliders (`pageTitleFontSizePx` 14–24px default 17, `cardTitleFontSizePx` 13–22px default 16, `sidebarFontSizePx` 11–18px default 13, `rowFontSizePx` 11–18px default 14, `badgeFontSizePx` 10–15px default 12) alongside base font size, synchronized across Rust/TS normalization, allowlist preset export/import, live multi-surface preview, Logs density offsets, and one-click reset.
+- Refined workspace appearance preset cards (`经典纯净` / `通透毛玻璃` / `液态蓝晶`): top-aligned flexbox layout, balanced concise descriptions free of orphan wrapping, and explicit normal font weight decoupled from global font weight overrides.
+- Inherited UI polish from `1567092`: merged wallpaper & frosted glass controls (removed redundant `极简紧凑` preset), fixed titlebar drag region, unified `.sx-card-title` / `.sx-row-text` / `.sx-ctrl-pill-sm` alignment, and added cursor-following translucent traffic tooltip.
 
 ## [0.8.0] - 2026-12-22
 - Unified single-binary architecture: integrated the optional privileged helper directly into `prismline.exe` (`--service` / `--install-service` / `--uninstall-service` / `--standalone-pipe`), copying itself to `%ProgramData%\PrismlineService\PrismlineService.exe` on install and removing the separate `service.exe` binary.

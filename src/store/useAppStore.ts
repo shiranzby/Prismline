@@ -100,6 +100,11 @@ export function applyVisualCustomizationToDocument(settings: AppSettings): void 
   root.style.setProperty('--sidebar-base-w', `${adv.sidebarWidth}px`)
   root.style.setProperty('--ui-scale', String((adv.uiScalePct || 100) / 100))
   root.style.setProperty('--font-scale', String((adv.fontScalePct || 100) / 100))
+  root.style.setProperty('--fs-page-title', `${adv.pageTitleFontSizePx}px`)
+  root.style.setProperty('--fs-card-title', `${adv.cardTitleFontSizePx}px`)
+  root.style.setProperty('--fs-sidebar-nav', `${adv.sidebarFontSizePx}px`)
+  root.style.setProperty('--fs-row-text', `${adv.rowFontSizePx}px`)
+  root.style.setProperty('--fs-row-badge', `${adv.badgeFontSizePx}px`)
   const cardAlpha = Math.max(0, Math.min(1, adv.cardOpacityPct / 100))
   const shellAlpha = Math.max(0, Math.min(1, adv.shellOpacityPct / 100))
   const blurCss = adv.cardBlurPx > 0 ? `blur(${adv.cardBlurPx}px)` : 'none'

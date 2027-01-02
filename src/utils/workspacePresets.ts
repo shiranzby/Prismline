@@ -12,6 +12,11 @@ export interface WorkspacePresetPatch {
   connectionLayout?: 'card' | 'table'
   uiScalePct?: number
   fontScalePct?: number
+  pageTitleFontSizePx?: number
+  cardTitleFontSizePx?: number
+  sidebarFontSizePx?: number
+  rowFontSizePx?: number
+  badgeFontSizePx?: number
   wallpaperMode?: 'none' | 'preset'
   wallpaperPreset?: 'aurora' | 'mist' | 'sunset' | 'grid' | 'prism'
   wallpaperOpacityPct?: number
@@ -39,7 +44,7 @@ export const WORKSPACE_PRESETS: ReadonlyArray<NamedWorkspacePreset> = [
   {
     id: 'classic-clean',
     name: '经典纯净',
-    description: '实心侧栏 · 标准密度 · 无壁纸高对比',
+    description: '实心侧栏 · 无壁纸高对比',
     preset: {
       accentColor: '#006FEE',
       sidebarStyle: 'solid',
@@ -60,7 +65,7 @@ export const WORKSPACE_PRESETS: ReadonlyArray<NamedWorkspacePreset> = [
   {
     id: 'glass-acrylic',
     name: '通透毛玻璃',
-    description: '柔和侧栏 · 极光壁纸 · 半透明模糊卡片',
+    description: '柔和侧栏 · 极光毛玻璃卡片',
     preset: {
       accentColor: '#006FEE',
       sidebarStyle: 'soft',
@@ -82,7 +87,7 @@ export const WORKSPACE_PRESETS: ReadonlyArray<NamedWorkspacePreset> = [
   {
     id: 'prism-liquid',
     name: '液态蓝晶',
-    description: '棱镜光网背景 · 镜面高光液态卡片 · 光标追光动效',
+    description: '棱镜光网 · 液态镜面追光',
     preset: {
       accentColor: '#38BDF8',
       sidebarStyle: 'soft',
@@ -114,6 +119,11 @@ const ALLOWED_PRESET_KEYS = new Set<string>([
   'connectionLayout',
   'uiScalePct',
   'fontScalePct',
+  'pageTitleFontSizePx',
+  'cardTitleFontSizePx',
+  'sidebarFontSizePx',
+  'rowFontSizePx',
+  'badgeFontSizePx',
   'wallpaperMode',
   'wallpaperPreset',
   'wallpaperOpacityPct',
@@ -148,6 +158,11 @@ export function exportWorkspacePresetJson(
       connectionLayout: adv.connectionLayout,
       uiScalePct: Math.max(85, Math.min(135, Math.round(adv.uiScalePct))),
       fontScalePct: Math.max(85, Math.min(135, Math.round(adv.fontScalePct))),
+      pageTitleFontSizePx: Math.max(14, Math.min(24, Math.round(adv.pageTitleFontSizePx))),
+      cardTitleFontSizePx: Math.max(13, Math.min(22, Math.round(adv.cardTitleFontSizePx))),
+      sidebarFontSizePx: Math.max(11, Math.min(18, Math.round(adv.sidebarFontSizePx))),
+      rowFontSizePx: Math.max(11, Math.min(18, Math.round(adv.rowFontSizePx))),
+      badgeFontSizePx: Math.max(10, Math.min(15, Math.round(adv.badgeFontSizePx))),
       // Never export custom wallpaper file paths or customCss/secrets.
       wallpaperMode: adv.wallpaperMode === 'preset' ? 'preset' : 'none',
       wallpaperPreset: adv.wallpaperPreset,
@@ -244,6 +259,36 @@ export function parseWorkspacePresetJson(rawJson: string): WorkspacePresetExport
   }
   if (rawPreset.fontScalePct !== undefined) {
     preset.fontScalePct = clampInt(rawPreset.fontScalePct, 85, 135, 'fontScalePct')
+  }
+  if (rawPreset.pageTitleFontSizePx !== undefined) {
+    preset.pageTitleFontSizePx = clampInt(
+      rawPreset.pageTitleFontSizePx,
+      14,
+      24,
+      'pageTitleFontSizePx'
+    )
+  }
+  if (rawPreset.cardTitleFontSizePx !== undefined) {
+    preset.cardTitleFontSizePx = clampInt(
+      rawPreset.cardTitleFontSizePx,
+      13,
+      22,
+      'cardTitleFontSizePx'
+    )
+  }
+  if (rawPreset.sidebarFontSizePx !== undefined) {
+    preset.sidebarFontSizePx = clampInt(
+      rawPreset.sidebarFontSizePx,
+      11,
+      18,
+      'sidebarFontSizePx'
+    )
+  }
+  if (rawPreset.rowFontSizePx !== undefined) {
+    preset.rowFontSizePx = clampInt(rawPreset.rowFontSizePx, 11, 18, 'rowFontSizePx')
+  }
+  if (rawPreset.badgeFontSizePx !== undefined) {
+    preset.badgeFontSizePx = clampInt(rawPreset.badgeFontSizePx, 10, 15, 'badgeFontSizePx')
   }
   if (rawPreset.wallpaperMode !== undefined) {
     if (rawPreset.wallpaperMode !== 'none' && rawPreset.wallpaperMode !== 'preset') {
