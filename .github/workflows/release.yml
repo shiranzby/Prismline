@@ -124,6 +124,40 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract curated release notes
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ver="${TAG_NAME#v}"
+          out="${RUNNER_TEMP}/release-notes.md"
+          python3 - "$ver" "$out" <<'PY'
+          import re, sys
+          ver, out = sys.argv[1], sys.argv[2]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          pattern = re.compile(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", re.M | re.S)
+          m = pattern.search(text)
+          if not m:
+              raise SystemExit(f"CHANGELOG.md is missing section for [{ver}]")
+          body = m.group(1).strip()
+          if not body:
+              raise SystemExit(f"CHANGELOG.md section for [{ver}] is empty")
+          notes = (
+              f"## Prismline v{ver}\n\n"
+              f"{body}\n\n"
+              f"### Checksums\n"
+              f"Verify downloaded installers and portable archives against `SHA256SUMS.txt`:\n\n"
+              f"```powershell\n"
+              f"Get-FileHash -Algorithm SHA256 .\\Prismline_{ver}_*\n"
+              f"```\n"
+          )
+          open(out, "w", encoding="utf-8").write(notes)
+          print(notes)
+          PY
+
       - name: Download all architecture artifacts
         uses: actions/download-artifact@v4
         with:
@@ -143,5 +177,6 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: ${{ runner.temp }}/release-notes.md
+          generate_release_notes: false
           files: dist-release/*

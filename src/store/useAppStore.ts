@@ -242,6 +242,10 @@ interface AppStoreState {
   updateSettings: (next: AppSettings) => Promise<void>
   patchSettings: (patch: Partial<AppSettings>) => Promise<void>
   patchAdvanced: (patch: Partial<AdvancedCustomization>) => Promise<void>
+  patchFontAndAdvanced: (
+    fontPatch: Partial<AppSettings['font']>,
+    advPatch: Partial<AdvancedCustomization>
+  ) => Promise<void>
   adoptSavedSettings: (savedRaw: AppSettings) => Promise<void>
   patchNodeDelays: (updates: Record<string, number>) => void
   refreshFontInventory: () => Promise<void>
@@ -741,6 +745,16 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         return {
           ...base,
           advanced: normalizeAdvancedCustomization({ ...prevAdv, ...patch })
+        }
+      }),
+
+    patchFontAndAdvanced: (fontPatch, advPatch) =>
+      commitSettingsSerialized((base) => {
+        const prevAdv = normalizeAdvancedCustomization(base.advanced)
+        return {
+          ...base,
+          font: { ...base.font, ...fontPatch },
+          advanced: normalizeAdvancedCustomization({ ...prevAdv, ...advPatch })
         }
       }),
 

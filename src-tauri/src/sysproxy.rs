@@ -661,6 +661,19 @@ fn dialup_matches_target(
     }
 }
 
+fn find_dialup_snapshot_key<'a>(
+    map: &'a BTreeMap<String, DialupProxySnapshot>,
+    name: &str,
+) -> Option<&'a str> {
+    map.get_key_value(name)
+        .map(|(k, _)| k.as_str())
+        .or_else(|| {
+            map.keys()
+                .find(|k| k.eq_ignore_ascii_case(name))
+                .map(String::as_str)
+        })
+}
+
 /// Reconciles Windows System Proxy (`Off`, `Manual`, or `Pac`) across both LAN and
 /// discovered RAS/PPPoE dial-up connections using a lease file so Prismline never
 /// clobbers an external proxy and cleanly restores original settings on disable or exit.
@@ -852,7 +865,10 @@ pub fn reconcile_system_proxy_target_with_ops(
             }
         };
 
-        if let Some(snap) = active_lease.dialup_snapshots.get(&conn_name).cloned() {
+        let existing_snap = find_dialup_snapshot_key(&active_lease.dialup_snapshots, &conn_name)
+            .and_then(|k| active_lease.dialup_snapshots.get(k))
+            .cloned();
+        if let Some(snap) = existing_snap {
             if dialup_matches_target(&live_conn, next_port, next_pac_url.as_deref()) {
                 continue;
             }
@@ -1082,6 +1098,98 @@ mod tests {
             ],
         ]);
         assert_eq!(out, vec!["SrunPPPoE", "宽带连接"]);
+    }
+
+    #[test]
+    fn dialup_snapshot_lookup_is_case_insensitive_and_preserves_original_state() {
+        struct CaseAliasRegistry {
+            lan: RefCell<RegistryProxyState>,
+            entry_state: RefCell<RegistryProxyState>,
+            listed_name: RefCell<String>,
+        }
+
+        impl ProxyRegistryOps for CaseAliasRegistry {
+            fn read(&self) -> Result<RegistryProxyState, String> {
+                Ok(self.lan.borrow().clone())
+            }
+            fn write(&self, state: &RegistryProxyState) -> Result<(), String> {
+                *self.lan.borrow_mut() = state.clone();
+                Ok(())
+            }
+            fn notify(&self) {}
+            fn list_dialup_connections(&self) -> Vec<String> {
+                vec![self.listed_name.borrow().clone()]
+            }
+            fn read_connection(&self, name: &str) -> Result<RegistryProxyState, String> {
+                assert!(name.eq_ignore_ascii_case("DialupA"));
+                Ok(self.entry_state.borrow().clone())
+            }
+            fn write_connection(
+                &self,
+                name: &str,
+                state: &RegistryProxyState,
+            ) -> Result<(), String> {
+                assert!(name.eq_ignore_ascii_case("DialupA"));
+                *self.entry_state.borrow_mut() = state.clone();
+                Ok(())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("prismline-sysproxy-case-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let reg = CaseAliasRegistry {
+            lan: RefCell::new(RegistryProxyState::default()),
+            entry_state: RefCell::new(RegistryProxyState {
+                enable: 1,
+                server: Some("127.0.0.1:9999".into()),
+                proxy_override: Some("*.internal.local".into()),
+                auto_config_url: None,
+            }),
+            listed_name: RefCell::new("DialupA".into()),
+        };
+
+        // 1. Initial lease stores snapshot under "DialupA".
+        reconcile_system_proxy_target_with_ops(
+            &dir,
+            SystemProxyTarget::Manual { mixed_port: 17890 },
+            &reg,
+        )
+        .unwrap();
+        assert_eq!(
+            reg.entry_state.borrow().server.as_deref(),
+            Some("127.0.0.1:17890")
+        );
+
+        // 2. Subsequent reconciliation sees lowercase alias "dialupa" and changes port.
+        *reg.listed_name.borrow_mut() = "dialupa".into();
+        reconcile_system_proxy_target_with_ops(
+            &dir,
+            SystemProxyTarget::Manual { mixed_port: 17896 },
+            &reg,
+        )
+        .unwrap();
+        let lease = load_lease(&dir).expect("lease must exist");
+        assert_eq!(lease.dialup_snapshots.len(), 1);
+        assert!(lease.dialup_snapshots.contains_key("DialupA"));
+        assert!(!lease.dialup_snapshots.contains_key("dialupa"));
+        assert_eq!(
+            reg.entry_state.borrow().server.as_deref(),
+            Some("127.0.0.1:17896")
+        );
+
+        // 3. Disabling restores the original pre-lease proxy state under "DialupA".
+        reconcile_system_proxy_target_with_ops(&dir, SystemProxyTarget::Off, &reg).unwrap();
+        assert_eq!(reg.entry_state.borrow().enable, 1);
+        assert_eq!(
+            reg.entry_state.borrow().server.as_deref(),
+            Some("127.0.0.1:9999")
+        );
+        assert_eq!(
+            reg.entry_state.borrow().proxy_override.as_deref(),
+            Some("*.internal.local")
+        );
+        assert!(!lease_path(&dir).is_file());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

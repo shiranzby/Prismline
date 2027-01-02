@@ -1,6 +1,11 @@
 # Changelog
 
-All notable changes to **Prismline** are documented here. Pre-1.0 versions (`v0.1.0`–`v0.9.0`) are milestone snapshots organized from the initial `2026-12-22` public release baseline to document architectural progression clearly.
+All notable changes to **Prismline** are documented here. Pre-1.0 versions (`v0.1.0`–`v0.9.1`) are milestone snapshots organized from the initial `2026-12-22` public release baseline to document architectural progression clearly.
+
+## [0.9.1] - 2027-01-02
+- Scientific default typography ramp (aligned with Microsoft Fluent 2 and Apple macOS HIG): recalibrated defaults to `16 / 15 / 13 / 13 / 11` px (page title / card title / sidebar nav / list row / badge, base `14px`), added `-1px` optical compensation for monospace log rows (`12px` default), and introduced optical ceiling guards for `.sx-log-badge`, `.sx-status-card`, `.sx-status-card-title`, and `.sx-status-card-speed`.
+- One-click typography presets & lossless migration: added 3 presets (`紧凑专业` / `均衡标准` / `舒适清晰`) in Settings with atomic single-save persistence (`patchFontAndAdvanced`) and full draft/CSS rollback on save failure; bumped `layout_schema_version` to `7` to migrate exact legacy defaults `(17, 16, 13, 14, 12)` without overwriting user-customized font sizes.
+- Readability, contrast & packaging polish: aligned Logs source/level badges using `ch` widths and `items-baseline`, lifted the sidebar status summary title contrast to WCAG AA by removing `/80` transparency, cleaned up redundant preset button text color classes, refined Settings preview and layout metrics, and kept bundled open-source cores (**Mihomo**, **EasyTier**, **Tailscale**) packaged across both `x64` and `arm64` Setup and Portable builds.
 
 ## [0.9.0] - 2027-01-02
 - Bundled open-source cores in both Setup installer and Portable archive (`x64` & `arm64`): automated packaging via `scripts/prepare-bundled-cores.mjs` with `manifest.json` SHA256 verification for **Mihomo**, **EasyTier** (`easytier-core.exe`, `easytier-cli.exe`, `wintun.dll`), and open-source **Tailscale** CLI/Daemon (`tailscale.exe`, `tailscaled.exe` built from official tagged source with `GOTOOLCHAIN=auto` and stamped version ldflags), plus `GITHUB_TOKEN` passthrough in `.github/workflows/release.yml`.

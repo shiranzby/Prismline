@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fireEvent, render, waitFor } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { api } from '../services/api'
 import { SettingsPage } from '../pages/Settings'
 import { applyVisualCustomizationToDocument, useAppStore } from '../store/useAppStore'
 import { normalizeAdvancedCustomization } from '../types/sparklex'
@@ -13,7 +14,7 @@ import {
 
 const repoRoot = path.resolve(__dirname, '../..')
 
-describe('r161 granular typography, preset card alignment, and v0.9.0 release packaging', () => {
+describe('r161 granular typography, preset card alignment, and v0.9.1 release packaging', () => {
   it('normalizes 5 granular font size fields with scientific defaults, v6->v7 migration, zero fallback, and range clamping', () => {
     const def = normalizeAdvancedCustomization({})
     expect(def.layoutSchemaVersion).toBe(7)
@@ -162,8 +163,8 @@ describe('r161 granular typography, preset card alignment, and v0.9.0 release pa
 
       fireEvent.click(view.getByRole('tab', { name: /代理与网络/ }))
       const pacCard = await view.findByTestId('settings-pac-card')
-      expect(pacCard.textContent).toContain('PPPoE')
-      expect(pacCard.textContent).toContain('Srun')
+      expect(pacCard.textContent).toContain('开启后自动同步当前系统网络代理配置')
+      expect(pacCard.textContent).not.toMatch(/Srun|深澜|PPPoE|拨号/i)
 
       fireEvent.click(view.getByRole('tab', { name: /常规与外观/ }))
       await view.findByTestId('reset-font-sizes-btn')
@@ -196,7 +197,65 @@ describe('r161 granular typography, preset card alignment, and v0.9.0 release pa
     }
   })
 
-  it('hardens bundled cores packaging and synchronizes v0.9.0 across manifests', () => {
+  it('persists typography preset in a single atomic save and rolls back drafts and CSS vars on failure', async () => {
+    const prevSettings = useAppStore.getState().settings
+    const saveSpy = vi.spyOn(api, 'saveSettings')
+    try {
+      await useAppStore.getState().bootstrap()
+      const base = useAppStore.getState().settings!
+      const baseAdv = normalizeAdvancedCustomization(base.advanced)
+      const view = render(<SettingsPage />)
+      const compactBtn = await view.findByTestId('typography-preset-compact')
+      saveSpy.mockClear()
+
+      fireEvent.click(compactBtn)
+      await waitFor(() => {
+        expect(saveSpy).toHaveBeenCalledTimes(1)
+        expect(useAppStore.getState().settings?.font.fontSize).toBe(13)
+      })
+      const savedAdv = normalizeAdvancedCustomization(useAppStore.getState().settings?.advanced)
+      expect(savedAdv.pageTitleFontSizePx).toBe(15)
+      expect(savedAdv.cardTitleFontSizePx).toBe(14)
+      expect(savedAdv.sidebarFontSizePx).toBe(12)
+      expect(savedAdv.rowFontSizePx).toBe(12)
+      expect(savedAdv.badgeFontSizePx).toBe(11)
+
+      // Now simulate save failure and confirm full rollback of all 6 drafts and CSS variables.
+      saveSpy.mockClear()
+      saveSpy.mockRejectedValueOnce(new Error('disk full'))
+      fireEvent.click(view.getByTestId('typography-preset-comfortable'))
+
+      await waitFor(() => {
+        expect(saveSpy).toHaveBeenCalledTimes(1)
+        expect(document.documentElement.style.getPropertyValue('--app-font-size')).toBe('13px')
+        expect(document.documentElement.style.getPropertyValue('--fs-page-title')).toBe('15px')
+        expect(document.documentElement.style.getPropertyValue('--fs-card-title')).toBe('14px')
+        expect(document.documentElement.style.getPropertyValue('--fs-sidebar-nav')).toBe('12px')
+        expect(document.documentElement.style.getPropertyValue('--fs-row-text')).toBe('12px')
+        expect(document.documentElement.style.getPropertyValue('--fs-row-badge')).toBe('11px')
+      })
+
+      expect(view.getByTestId('typography-preset-compact')).toHaveAttribute('aria-pressed', 'true')
+      expect(view.getByTestId('typography-preset-comfortable')).toHaveAttribute('aria-pressed', 'false')
+
+      // Reset back to baseline for clean isolation
+      saveSpy.mockClear()
+      fireEvent.click(view.getByTestId('reset-font-sizes-btn'))
+      await waitFor(() => {
+        expect(saveSpy).toHaveBeenCalledTimes(1)
+        expect(useAppStore.getState().settings?.font.fontSize).toBe(base.font.fontSize)
+        const resetAdv = normalizeAdvancedCustomization(useAppStore.getState().settings?.advanced)
+        expect(resetAdv.pageTitleFontSizePx).toBe(baseAdv.pageTitleFontSizePx)
+      })
+      view.unmount()
+    } finally {
+      saveSpy.mockRestore()
+      useAppStore.setState({ settings: prevSettings })
+      if (prevSettings) applyVisualCustomizationToDocument(prevSettings)
+    }
+  })
+
+  it('hardens bundled cores packaging and synchronizes v0.9.1 across manifests and curated release notes', () => {
     const prepareScript = readFileSync(path.join(repoRoot, 'scripts/prepare-bundled-cores.mjs'), 'utf8')
     expect(prepareScript).toContain("GOTOOLCHAIN: 'auto'")
     expect(prepareScript).toContain('tailscale.com/version.shortStamp=')
@@ -208,21 +267,43 @@ describe('r161 granular typography, preset card alignment, and v0.9.0 release pa
 
     const releaseYml = readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8')
     expect(releaseYml).toContain('GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}')
+    expect(releaseYml).toContain('body_path: ${{ runner.temp }}/release-notes.md')
+    expect(releaseYml).toContain('generate_release_notes: false')
+    expect(releaseYml).not.toContain('dist-release/release-notes.md')
+
+    const changelog = readFileSync(path.join(repoRoot, 'CHANGELOG.md'), 'utf8')
+    const sectionStart = changelog.indexOf('## [0.9.1]')
+    expect(sectionStart).toBeGreaterThanOrEqual(0)
+    const sectionBodyStart = changelog.indexOf('\n', sectionStart) + 1
+    const nextSectionIdx = changelog.indexOf('\n## [', sectionBodyStart)
+    const sectionBody = changelog.slice(sectionBodyStart, nextSectionIdx === -1 ? undefined : nextSectionIdx)
+    expect(sectionBody).toContain('Readability, contrast & packaging polish')
+    expect(sectionBody).not.toMatch(/Srun|深澜|PPPoE|\bRAS\b|拨号|dial-?up|Win10/i)
 
     const pkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
     const tauri = JSON.parse(readFileSync(path.join(repoRoot, 'src-tauri/tauri.conf.json'), 'utf8'))
     const cargo = readFileSync(path.join(repoRoot, 'src-tauri/Cargo.toml'), 'utf8')
     const lock = readFileSync(path.join(repoRoot, 'src-tauri/Cargo.lock'), 'utf8')
-    expect(pkg.version).toBe('0.9.0')
-    expect(tauri.version).toBe('0.9.0')
-    expect(cargo).toMatch(/name = "prismline"\r?\nversion = "0\.9\.0"/)
-    expect(lock).toMatch(/name = "prismline"\r?\nversion = "0\.9\.0"/)
+    const websiteHtml = readFileSync(path.join(repoRoot, 'website/index.html'), 'utf8')
+    const apiSrc = readFileSync(path.join(repoRoot, 'src/services/api.ts'), 'utf8')
+    expect(pkg.version).toBe('0.9.1')
+    expect(tauri.version).toBe('0.9.1')
+    expect(cargo).toMatch(/name = "prismline"\r?\nversion = "0\.9\.1"/)
+    expect(lock).toMatch(/name = "prismline"\r?\nversion = "0\.9\.1"/)
+    expect(websiteHtml).not.toContain('0.9.0')
+    expect(websiteHtml).toContain('Prismline_0.9.1_x64-setup.exe')
+    expect(apiSrc).toContain("currentVersion: '0.9.1'")
+    expect(apiSrc).toContain("latestVersion: 'v0.9.1'")
 
     const layoutSrc = readFileSync(path.join(repoRoot, 'src/components/Layout.tsx'), 'utf8')
     expect(layoutSrc).toContain('sx-status-card')
-    expect(layoutSrc).toContain('sx-status-card-title font-medium text-[var(--muted)]/80">状态摘要')
+    expect(layoutSrc).toContain('sx-status-card-title font-medium text-[var(--muted)]">状态摘要')
+    expect(layoutSrc).not.toContain('text-[var(--muted)]/80">状态摘要')
     expect(layoutSrc).toContain('sx-status-card-speed')
     expect(layoutSrc).not.toContain('text-[10px] font-medium text-[var(--muted)]/80">状态摘要')
+
+    const settingsSrc = readFileSync(path.join(repoRoot, 'src/pages/Settings.tsx'), 'utf8')
+    expect(settingsSrc).not.toMatch(/深澜|Srun/)
 
     const logsSrc = readFileSync(path.join(repoRoot, 'src/pages/Logs.tsx'), 'utf8')
     expect(logsSrc).toContain('sx-log-badge min-w-[4.4ch]')

@@ -412,6 +412,7 @@ export function SettingsPage() {
     settingsTabIntent,
     patchSettings,
     patchAdvanced,
+    patchFontAndAdvanced,
     fontInventory,
     refreshFontInventory,
     refreshCore,
@@ -1666,19 +1667,48 @@ export function SettingsPage() {
       s.setProperty('--fs-row-text', `${preset.rowFontSizePx}px`)
       s.setProperty('--fs-row-badge', `${preset.badgeFontSizePx}px`)
     }
-    const currFont = useAppStore.getState().settings?.font ?? settings.font
-    void Promise.all([
-      patchSettings({ font: { ...currFont, fontSize: preset.fontSize } }),
-      patchAdvanced({
+    void patchFontAndAdvanced(
+      { fontSize: preset.fontSize },
+      {
         pageTitleFontSizePx: preset.pageTitleFontSizePx,
         cardTitleFontSizePx: preset.cardTitleFontSizePx,
         sidebarFontSizePx: preset.sidebarFontSizePx,
         rowFontSizePx: preset.rowFontSizePx,
         badgeFontSizePx: preset.badgeFontSizePx
-      })
-    ])
+      }
+    )
       .then(() => notify('ok', toastText))
-      .catch(() => undefined)
+      .catch(() => {
+        const noPendingFontTimers = [
+          fontSizeTimerRef,
+          pageTitleFontSizeTimerRef,
+          cardTitleFontSizeTimerRef,
+          sidebarFontSizeTimerRef,
+          rowFontSizeTimerRef,
+          badgeFontSizeTimerRef
+        ].every((ref) => ref.current === null)
+        if (!noPendingFontTimers) return
+        const fb = useAppStore.getState().settings
+        if (!fb) return
+        const fbAdv = normalizeAdvancedCustomization(fb.advanced)
+        if (mountedRef.current) {
+          setFontSizeDraft(fb.font.fontSize)
+          setPageTitleFontSizeDraft(fbAdv.pageTitleFontSizePx)
+          setCardTitleFontSizeDraft(fbAdv.cardTitleFontSizePx)
+          setSidebarFontSizeDraft(fbAdv.sidebarFontSizePx)
+          setRowFontSizeDraft(fbAdv.rowFontSizePx)
+          setBadgeFontSizeDraft(fbAdv.badgeFontSizePx)
+        }
+        if (typeof document !== 'undefined') {
+          const s = document.documentElement.style
+          s.setProperty('--app-font-size', `${fb.font.fontSize}px`)
+          s.setProperty('--fs-page-title', `${fbAdv.pageTitleFontSizePx}px`)
+          s.setProperty('--fs-card-title', `${fbAdv.cardTitleFontSizePx}px`)
+          s.setProperty('--fs-sidebar-nav', `${fbAdv.sidebarFontSizePx}px`)
+          s.setProperty('--fs-row-text', `${fbAdv.rowFontSizePx}px`)
+          s.setProperty('--fs-row-badge', `${fbAdv.badgeFontSizePx}px`)
+        }
+      })
   }
 
   const handleResetFontSizes = () => {
@@ -2455,11 +2485,15 @@ export function SettingsPage() {
                         onClick={() => applyTypographyPreset(tp, `已应用「${tp.label}」字号方案`)}
                         className={`flex flex-col items-start gap-0.5 px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
                           active
-                            ? 'bg-[var(--brand-soft)] border-[var(--brand)] text-[var(--brand-text)]'
-                            : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)] hover:border-[var(--brand-line)]'
+                            ? 'bg-[var(--brand-soft)] border-[var(--brand)]'
+                            : 'bg-[var(--surface-2)] border-[var(--line)] hover:border-[var(--brand-line)]'
                         }`}
                       >
-                        <span className="text-xs font-semibold leading-tight text-[var(--ink)]">
+                        <span
+                          className={`text-xs font-semibold leading-tight ${
+                            active ? 'text-[var(--brand-text)]' : 'text-[var(--ink)]'
+                          }`}
+                        >
                           {tp.label}
                         </span>
                         <span className="text-[10.5px] font-normal text-[var(--muted)] leading-tight">
@@ -3607,7 +3641,7 @@ export function SettingsPage() {
                   ]}
                 />
                 <p className="text-xs text-[var(--muted)] mt-2 leading-relaxed">
-                  开启后自动同步局域网（LAN）与 Windows 拨号 / PPPoE 连接（如深澜 Srun、宽带连接等 RAS 连接）；运行期间新拨号会自动检测并同步。
+                  开启后自动同步当前系统网络代理配置，运行期间网络状态变化会自动保持同步。
                 </p>
               </div>
 

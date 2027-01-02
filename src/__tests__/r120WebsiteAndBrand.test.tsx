@@ -135,8 +135,8 @@ describe('Prismline website, product previews and distribution', () => {
     expect(html).toContain('THIRD_PARTY_NOTICES.md')
     expect(html).toContain('README_EN.md')
     expect(html).toContain('Get-FileHash')
-    expect(html).toContain('releases/download/v0.9.0/Prismline_0.9.0_x64-setup.exe')
-    expect(html).toContain('releases/download/v0.9.0/SHA256SUMS.txt')
+    expect(html).toContain('releases/download/v0.9.1/Prismline_0.9.1_x64-setup.exe')
+    expect(html).toContain('releases/download/v0.9.1/SHA256SUMS.txt')
 
     // Doc precision
     const secDoc = readRepoFile('SECURITY.md')
